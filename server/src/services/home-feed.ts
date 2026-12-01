@@ -1,6 +1,13 @@
-import type { CatalogBook, HomeFeed, HomeRow, LibraryItem } from '@audiostream/shared';
+import {
+  parseSeriesLabel,
+  type CatalogBook,
+  type HomeFeed,
+  type HomeRow,
+  type LibraryItem,
+} from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
+import { toAbsMatchCandidates } from './catalog.js';
 import {
   groupCatalogBooks,
   normalizeKey,
@@ -8,7 +15,7 @@ import {
 } from './grouping.js';
 
 function cleanSeriesTitle(seriesName: string): string {
-  return seriesName.replace(/\s*#\d+(?:\.\d+)?\s*$/, '').trim();
+  return parseSeriesLabel(seriesName).title;
 }
 
 function slugify(value: string): string {
@@ -140,11 +147,7 @@ async function resolveRecommendationRow(
 
   const absCandidates: AbsMatchCandidate[] = [
     ...baseAbsCandidates,
-    ...absRaw.map((item) => ({
-      id: item.id,
-      title: item.media?.metadata?.title ?? '',
-      authorName: item.media?.metadata?.authorName ?? '',
-    })),
+    ...toAbsMatchCandidates(absRaw),
   ];
 
   let items = groupCatalogBooks(spokarrRaw, absCandidates).filter(

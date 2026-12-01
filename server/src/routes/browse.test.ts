@@ -205,6 +205,7 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     } as unknown as SpokarrClient;
 
     const absStub = {
+      getLibraryItems: vi.fn().mockResolvedValue([]),
       searchLibrary: vi.fn().mockResolvedValue([
         {
           id: 'abs-elantris-7',

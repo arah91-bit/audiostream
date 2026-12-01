@@ -62,7 +62,6 @@ describe('AudioPlayer Now Playing sheet', () => {
         session={makeSession()}
         preferences={makePreferences()}
         expanded
-        hideMiniPlayer
         onClose={vi.fn()}
       />
     );
@@ -123,7 +122,6 @@ describe('AudioPlayer Now Playing sheet', () => {
         session={makeSession({ currentTime: 1300 })}
         preferences={makePreferences({ defaultSpeed: 1 })}
         expanded
-        hideMiniPlayer
         onClose={vi.fn()}
       />
     );
@@ -198,7 +196,6 @@ describe('AudioPlayer Now Playing sheet', () => {
         session={makeSession({ currentTime: 1300 })}
         preferences={makePreferences({ skipBackSeconds: 12, skipForwardSeconds: 40 })}
         expanded
-        hideMiniPlayer
         onClose={vi.fn()}
       />
     );
@@ -298,7 +295,6 @@ describe('AudioPlayer Now Playing sheet', () => {
         session={makeSession({ currentTime: 1300 })}
         preferences={makePreferences()}
         expanded
-        hideMiniPlayer
         onClose={vi.fn()}
       />
     );
@@ -398,7 +394,6 @@ describe('AudioPlayer Now Playing sheet', () => {
         session={makeSession()}
         preferences={makePreferences()}
         expanded
-        hideMiniPlayer
         onClose={vi.fn()}
         queue={[q1, q2]}
         onReorderQueue={onReorderQueue}
@@ -446,7 +441,6 @@ describe('AudioPlayer Now Playing sheet', () => {
         session={makeSession({ duration: 3600, currentTime: 0 })}
         preferences={makePreferences()}
         expanded
-        hideMiniPlayer
         onClose={vi.fn()}
         onNearEnd={onNearEnd}
         onBookEnded={onBookEnded}
@@ -462,5 +456,109 @@ describe('AudioPlayer Now Playing sheet', () => {
     // Simulate final track ending
     fireEvent.ended(audio);
     expect(onBookEnded).toHaveBeenCalledTimes(1);
+  });
+
+  it('syncs playback speed when preferences.defaultSpeed changes', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    );
+
+    const onClose = vi.fn();
+    const { container, rerender } = render(
+      <AudioPlayer
+        session={makeSession()}
+        preferences={makePreferences({ defaultSpeed: 1 })}
+        expanded
+        onClose={onClose}
+      />
+    );
+
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    expect(audio.playbackRate).toBe(1);
+    expect(screen.getByRole('button', { name: /1x speed/i })).toBeInTheDocument();
+
+    rerender(
+      <AudioPlayer
+        session={makeSession()}
+        preferences={makePreferences({ defaultSpeed: 1.75 })}
+        expanded
+        onClose={onClose}
+      />
+    );
+
+    expect(audio.playbackRate).toBe(1.75);
+    expect(screen.getByRole('button', { name: /1\.75x speed/i })).toBeInTheDocument();
+  });
+
+  it('searches the catalog inside the Queue drawer and adds a CatalogBook to the queue', async () => {
+    const heroBook: CatalogBook = {
+      id: 'hero-1',
+      title: 'The Hero of Ages',
+      subtitle: null,
+      authors: ['Brandon Sanderson'],
+      series: [{ title: 'Mistborn', seq: '3' }],
+      summary: null,
+      coverUrl: '/api/covers/hero-1',
+      inLibrary: false,
+      libraryItemId: null,
+      defaultEdition: {
+        asins: ['B002V0Q9C0'],
+        primaryAsin: 'B002V0Q9C0',
+        title: 'The Hero of Ages',
+        narrators: ['Michael Kramer'],
+        isGraphicAudio: false,
+        isUnabridged: true,
+        isUsaRegion: true,
+        releaseDate: null,
+        minutes: 1620,
+        partCount: 1,
+        coverUrl: '/api/covers/hero-1',
+        libraryItemId: null,
+      },
+      editions: [],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/search?q=hero')) {
+          return new Response(JSON.stringify({ items: [heroBook] }), {
+            status: 200,
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      })
+    );
+
+    const user = userEvent.setup();
+    const onAddToQueue = vi.fn();
+
+    render(
+      <AudioPlayer
+        session={makeSession()}
+        preferences={makePreferences()}
+        expanded
+        queue={[]}
+        onAddToQueue={onAddToQueue}
+        onClose={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /queue/i }));
+
+    const searchInput = screen.getByRole('searchbox', {
+      name: /search catalog to add to queue/i,
+    });
+    await user.type(searchInput, 'hero');
+    await user.click(screen.getByRole('button', { name: /^search$/i }));
+
+    const addBtn = await screen.findByRole('button', {
+      name: /add the hero of ages to queue/i,
+    });
+    await user.click(addBtn);
+
+    expect(onAddToQueue).toHaveBeenCalledWith(heroBook, heroBook.defaultEdition);
   });
 });

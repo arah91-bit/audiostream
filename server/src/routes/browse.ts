@@ -8,10 +8,8 @@ import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
-import {
-  groupCatalogBooks,
-  type AbsMatchCandidate,
-} from '../services/grouping.js';
+import { toAbsMatchCandidates } from '../services/catalog.js';
+import { groupCatalogBooks } from '../services/grouping.js';
 
 export const BROWSE_CATEGORIES: BrowseCategory[] = [
   { id: 'fantasy', label: 'Fantasy', query: 'fantasy' },
@@ -38,16 +36,10 @@ export function registerBrowseRoutes(
     const token = request.session!.absToken;
     const [discoverRaw, absItems] = await Promise.all([
       spokarr.discover().catch(() => []),
-      typeof abs.getLibraryItems === 'function'
-        ? abs.getLibraryItems(token).catch(() => [])
-        : Promise.resolve([]),
+      abs.getLibraryItems(token).catch(() => []),
     ]);
 
-    const absCandidates: AbsMatchCandidate[] = absItems.map((item) => ({
-      id: item.id,
-      title: item.media?.metadata?.title ?? '',
-      authorName: item.media?.metadata?.authorName ?? '',
-    }));
+    const absCandidates = toAbsMatchCandidates(absItems);
 
     const sections = discoverRaw
       .map((row) => ({
@@ -78,25 +70,14 @@ export function registerBrowseRoutes(
       const token = request.session!.absToken;
       const [spokarrRaw, absSearchRaw, absLibraryRaw] = await Promise.all([
         spokarr.search(category.query, 50).catch(() => []),
-        typeof abs.searchLibrary === 'function'
-          ? abs.searchLibrary(token, category.query).catch(() => [])
-          : Promise.resolve([]),
-        typeof abs.getLibraryItems === 'function'
-          ? abs.getLibraryItems(token).catch(() => [])
-          : Promise.resolve([]),
+        abs.searchLibrary(token, category.query).catch(() => []),
+        abs.getLibraryItems(token).catch(() => []),
       ]);
 
-      const seenAbsIds = new Set<string>();
-      const absCandidates: AbsMatchCandidate[] = [];
-      for (const item of [...absSearchRaw, ...absLibraryRaw]) {
-        if (seenAbsIds.has(item.id)) continue;
-        seenAbsIds.add(item.id);
-        absCandidates.push({
-          id: item.id,
-          title: item.media?.metadata?.title ?? '',
-          authorName: item.media?.metadata?.authorName ?? '',
-        });
-      }
+      const absCandidates = toAbsMatchCandidates([
+        ...absSearchRaw,
+        ...absLibraryRaw,
+      ]);
 
       const items = groupCatalogBooks(spokarrRaw, absCandidates);
       const response: BrowseCategoryResponse = {
