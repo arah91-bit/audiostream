@@ -1,11 +1,13 @@
 import type {
   AudioBookmark,
+  AuthorCatalogResponse,
   AuthUser,
   CatalogBook,
   GrabJob,
   HomeFeed,
   PlaybackSession,
   SavedBook,
+  SeriesCatalogResponse,
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
@@ -39,6 +41,14 @@ export const api = {
   search: (q: string) =>
     jsonFetch<{ items: CatalogBook[] }>(
       `/api/search?q=${encodeURIComponent(q)}`
+    ),
+  author: (name: string) =>
+    jsonFetch<AuthorCatalogResponse>(
+      `/api/authors/${encodeURIComponent(name)}`
+    ),
+  series: (title: string) =>
+    jsonFetch<SeriesCatalogResponse>(
+      `/api/series/${encodeURIComponent(title)}`
     ),
   startGrab: (title: string, asins: string[], book?: CatalogBook) =>
     jsonFetch<{ job: GrabJob }>('/api/jobs/grab', {
