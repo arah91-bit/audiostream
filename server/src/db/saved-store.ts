@@ -55,8 +55,11 @@ export class SavedStore {
     return row ? rowToSavedBook(row) : null;
   }
 
-  bookmark(userId: string, book: CatalogBook): SavedBook {
-    const now = Date.now();
+  bookmark(
+    userId: string,
+    book: CatalogBook,
+    now = Date.now()
+  ): SavedBook {
     const stmt = this.db.prepare(
       `INSERT INTO saved_books (
          user_id, book_id, book_json, is_bookmarked, saved_at, updated_at
@@ -70,12 +73,44 @@ export class SavedStore {
     return this.get(userId, book.id)!;
   }
 
-  unbookmark(userId: string, bookId: string): SavedBook | null {
+  reconcileUpsert(userId: string, item: SavedBook): SavedBook {
+    const grab = item.unstartedGrab;
+    this.db
+      .prepare(
+        `INSERT INTO saved_books (
+           user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, book_id) DO UPDATE SET
+           book_json = excluded.book_json,
+           is_bookmarked = excluded.is_bookmarked,
+           grab_job_id = COALESCE(excluded.grab_job_id, saved_books.grab_job_id),
+           grab_job_json = COALESCE(excluded.grab_job_json, saved_books.grab_job_json),
+           grab_library_item_id = COALESCE(excluded.grab_library_item_id, saved_books.grab_library_item_id),
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        userId,
+        item.id,
+        JSON.stringify(item.book),
+        item.isBookmarked ? 1 : 0,
+        grab?.id ?? null,
+        grab ? JSON.stringify(grab) : null,
+        grab?.libraryItemId ?? null,
+        item.savedAt,
+        item.updatedAt
+      );
+    return this.get(userId, item.id)!;
+  }
+
+  unbookmark(
+    userId: string,
+    bookId: string,
+    now = Date.now()
+  ): SavedBook | null {
     const existing = this.get(userId, bookId);
     if (!existing) return null;
 
     if (existing.unstartedGrab) {
-      const now = Date.now();
       this.db
         .prepare(
           `UPDATE saved_books

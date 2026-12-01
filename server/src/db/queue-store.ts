@@ -125,9 +125,9 @@ export class QueueStore {
   replace(
     userId: string,
     items: PlayQueueItem[],
-    overridden: boolean
+    overridden: boolean,
+    now = Date.now()
   ): PlayQueueState {
-    const now = Date.now();
     const seen = new Set<string>();
     const deduped: PlayQueueItem[] = [];
     for (const item of items) {

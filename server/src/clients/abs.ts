@@ -22,6 +22,7 @@ export interface AbsLoginResult {
 export interface AbsProgressUpdate {
   isFinished?: boolean;
   currentTime?: number;
+  duration?: number;
   progress?: number;
 }
 

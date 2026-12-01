@@ -28,7 +28,10 @@ interface Props {
   onToggleSave?: (book: CatalogBook) => void;
   isSaved?: boolean;
   onDownload?: (itemId: string) => void;
+  onRemoveDownload?: (itemId: string) => void;
   isDownloaded?: boolean;
+  downloading?: boolean;
+  downloadProgress?: number;
   onProgressUpdated?: (
     itemId: string,
     update: { isFinished: boolean }
@@ -48,7 +51,10 @@ export function BookDetailModal({
   onToggleSave,
   isSaved = false,
   onDownload,
+  onRemoveDownload,
   isDownloaded = false,
+  downloading = false,
+  downloadProgress = 0,
   onProgressUpdated,
 }: Props) {
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -294,12 +300,36 @@ export function BookDetailModal({
               {resolvedItemId && (
                 <button
                   type="button"
-                  onClick={() => onDownload?.(resolvedItemId)}
-                  disabled={!onDownload}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] py-2.5 px-3 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]/40 disabled:opacity-50 transition cursor-pointer"
+                  onClick={() => {
+                    if (isDownloaded && onRemoveDownload) {
+                      onRemoveDownload(resolvedItemId);
+                    } else {
+                      onDownload?.(resolvedItemId);
+                    }
+                  }}
+                  disabled={downloading || (!onDownload && !onRemoveDownload)}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer ${
+                    isDownloaded
+                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
+                      : 'bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40'
+                  }`}
                 >
-                  <Download className="w-4 h-4" />
-                  {isDownloaded ? 'Downloaded' : 'Download'}
+                  {downloading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      {downloadProgress > 0 ? `${downloadProgress}%` : 'Saving…'}
+                    </>
+                  ) : isDownloaded ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      Downloaded
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-4 h-4" />
+                      Download
+                    </>
+                  )}
                 </button>
               )}
             </div>

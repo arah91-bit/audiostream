@@ -47,14 +47,18 @@ export class PreferencesStore {
     };
   }
 
-  upsert(userId: string, patch: UserPreferencesPatch): UserPreferences {
+  upsert(
+    userId: string,
+    patch: UserPreferencesPatch,
+    updatedAt = Date.now()
+  ): UserPreferences {
     const current = this.get(userId);
     const next: UserPreferences = {
       theme: patch.theme ?? current.theme,
       defaultSpeed: patch.defaultSpeed ?? current.defaultSpeed,
       skipForwardSeconds: patch.skipForwardSeconds ?? current.skipForwardSeconds,
       skipBackSeconds: patch.skipBackSeconds ?? current.skipBackSeconds,
-      updatedAt: Date.now(),
+      updatedAt,
     };
 
     const stmt = this.db.prepare(

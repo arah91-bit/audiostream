@@ -196,3 +196,33 @@ export interface PlayQueueState {
   overridden: boolean;
   updatedAt: number;
 }
+
+export interface SavedSyncDeletion {
+  bookId: string;
+  deletedAt: number;
+}
+
+export interface SyncReconcileRequest {
+  preferences?: UserPreferences;
+  queue?: PlayQueueState;
+  saved?: {
+    items: SavedBook[];
+    deleted?: SavedSyncDeletion[];
+  };
+}
+
+export interface SyncReconcileResponse {
+  preferences: UserPreferences;
+  queue: PlayQueueState;
+  saved: SavedBook[];
+  syncedAt: number;
+}
+
+export interface OfflineDownloadRecord {
+  libraryItemId: string;
+  book: CatalogBook;
+  session: PlaybackSession;
+  trackUrls: string[];
+  totalBytes: number;
+  downloadedAt: number;
+}

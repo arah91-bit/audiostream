@@ -1,17 +1,38 @@
-import { Check, LogOut, Moon, RefreshCw, Sun, User } from 'lucide-react';
+import {
+  Check,
+  HardDrive,
+  LogOut,
+  Moon,
+  RefreshCw,
+  Sun,
+  Trash2,
+  User,
+  WifiOff,
+} from 'lucide-react';
 import type {
   AuthUser,
+  OfflineDownloadRecord,
   ThemeMode,
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
+import { formatBytes } from '../offline/downloadManager';
 
 interface SettingsViewProps {
   user: AuthUser;
   preferences: UserPreferences;
   syncing: boolean;
+  downloads?: OfflineDownloadRecord[];
+  storageUsage?: {
+    totalBytes: number;
+    downloadCount: number;
+    quotaBytes: number | null;
+  };
+  isOnline?: boolean;
+  pendingSyncCount?: number;
   onUpdatePreferences: (patch: UserPreferencesPatch) => void;
   onSyncNow: () => void;
+  onRemoveDownload?: (libraryItemId: string) => void;
   onLogout: () => void;
 }
 
@@ -23,8 +44,13 @@ export function SettingsView({
   user,
   preferences,
   syncing,
+  downloads = [],
+  storageUsage,
+  isOnline = true,
+  pendingSyncCount = 0,
   onUpdatePreferences,
   onSyncNow,
+  onRemoveDownload,
   onLogout,
 }: SettingsViewProps) {
   return (
@@ -201,16 +227,78 @@ export function SettingsView({
         </div>
       </section>
 
+      {/* Offline Storage */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <HardDrive className="w-4 h-4 text-[var(--accent)]" />
+              Offline Storage
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              {formatBytes(
+                storageUsage?.totalBytes ??
+                  downloads.reduce((sum, d) => sum + (d.totalBytes || 0), 0)
+              )}{' '}
+              used across {downloads.length}{' '}
+              {downloads.length === 1 ? 'book' : 'books'}
+              {storageUsage?.quotaBytes
+                ? ` · ${formatBytes(storageUsage.quotaBytes)} quota`
+                : ''}
+            </p>
+          </div>
+        </div>
+
+        {downloads.length > 0 && (
+          <div className="space-y-2 pt-1">
+            {downloads.map((dl) => (
+              <div
+                key={`settings-dl-${dl.libraryItemId}`}
+                className="flex items-center justify-between gap-3 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                    {dl.book.title}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    {formatBytes(dl.totalBytes)}
+                  </p>
+                </div>
+                {onRemoveDownload && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveDownload(dl.libraryItemId)}
+                    aria-label={`Remove ${dl.book.title} download`}
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-red-400 hover:bg-red-500/10 flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Profile Sync */}
       <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
             Profile Sync
+            {!isOnline && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-semibold text-amber-400">
+                <WifiOff className="w-3 h-3" />
+                Offline
+              </span>
+            )}
           </h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            {preferences.updatedAt > 0
-              ? `Last synced ${new Date(preferences.updatedAt).toLocaleTimeString()}`
-              : 'Using default preferences'}
+            {pendingSyncCount > 0
+              ? `${pendingSyncCount} pending ${pendingSyncCount === 1 ? 'change' : 'changes'} queued for reconnect`
+              : preferences.updatedAt > 0
+                ? `Last synced ${new Date(preferences.updatedAt).toLocaleTimeString()}`
+                : 'Using default preferences'}
           </p>
         </div>
         <button
