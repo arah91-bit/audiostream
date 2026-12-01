@@ -112,3 +112,20 @@ export interface PlaybackSession {
   chapters: Chapter[];
   tracks: AudioTrack[];
 }
+
+export type ThemeMode = 'dark' | 'light';
+
+export interface UserPreferences {
+  theme: ThemeMode;
+  defaultSpeed: number;
+  skipForwardSeconds: number;
+  skipBackSeconds: number;
+  updatedAt: number;
+}
+
+export type UserPreferencesPatch = Partial<
+  Pick<
+    UserPreferences,
+    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds'
+  >
+>;

@@ -1,0 +1,172 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../app.js';
+import type { AppConfig } from '../config.js';
+import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
+import { openDatabase } from '../db/sqlite.js';
+
+function makeTestConfig(): AppConfig {
+  return {
+    port: 0,
+    nodeEnv: 'test',
+    absUrl: 'http://abs.test',
+    absLibraryId: 'lib-1',
+    spokarrUrl: 'http://spokarr.test',
+    spokarrAdminUser: 'admin',
+    spokarrAdminPass: 'pass',
+    sessionSecret: 'test-secret-0123456789abcdef0123456789abcdef',
+    pushbulletApiKey: '',
+    dbPath: ':memory:',
+  };
+}
+
+function authCookie(config: AppConfig, userId: string, username = 'alice'): string {
+  const sealed = sealSession(
+    {
+      absToken: `token-${userId}`,
+      user: { id: userId, username, type: 'user' },
+    },
+    config.sessionSecret
+  );
+  return `${SESSION_COOKIE_NAME}=${sealed}`;
+}
+
+describe('preferences routes (SQLite + app.inject)', () => {
+  const apps: FastifyInstance[] = [];
+
+  afterEach(async () => {
+    while (apps.length > 0) {
+      const app = apps.pop();
+      await app?.close();
+    }
+  });
+
+  it('rejects unauthenticated requests and returns default preferences for authenticated users', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+
+    const unauth = await app.inject({
+      method: 'GET',
+      url: '/api/preferences',
+    });
+    expect(unauth.statusCode).toBe(401);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/preferences',
+      headers: { cookie: authCookie(config, 'user-1') },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      preferences: {
+        theme: 'dark',
+        defaultSpeed: 1,
+        skipForwardSeconds: 30,
+        skipBackSeconds: 15,
+        updatedAt: 0,
+      },
+    });
+  });
+
+  it('persists partial updates per user and isolates users from each other', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+
+    const aliceCookie = authCookie(config, 'alice-id', 'alice');
+    const bobCookie = authCookie(config, 'bob-id', 'bob');
+
+    const putTheme = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers: { cookie: aliceCookie },
+      payload: { theme: 'light', defaultSpeed: 1.5 },
+    });
+    expect(putTheme.statusCode).toBe(200);
+    const body1 = putTheme.json();
+    expect(body1.preferences.theme).toBe('light');
+    expect(body1.preferences.defaultSpeed).toBe(1.5);
+    expect(body1.preferences.skipForwardSeconds).toBe(30);
+    expect(body1.preferences.skipBackSeconds).toBe(15);
+    expect(body1.preferences.updatedAt).toBeGreaterThan(0);
+
+    const putSkips = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers: { cookie: aliceCookie },
+      payload: { skipForwardSeconds: 45, skipBackSeconds: 10 },
+    });
+    expect(putSkips.statusCode).toBe(200);
+    expect(putSkips.json().preferences).toMatchObject({
+      theme: 'light',
+      defaultSpeed: 1.5,
+      skipForwardSeconds: 45,
+      skipBackSeconds: 10,
+    });
+
+    // Alice's GET reflects persisted values
+    const aliceGet = await app.inject({
+      method: 'GET',
+      url: '/api/preferences',
+      headers: { cookie: aliceCookie },
+    });
+    expect(aliceGet.statusCode).toBe(200);
+    expect(aliceGet.json().preferences).toMatchObject({
+      theme: 'light',
+      defaultSpeed: 1.5,
+      skipForwardSeconds: 45,
+      skipBackSeconds: 10,
+    });
+
+    // Bob still has default preferences
+    const bobGet = await app.inject({
+      method: 'GET',
+      url: '/api/preferences',
+      headers: { cookie: bobCookie },
+    });
+    expect(bobGet.statusCode).toBe(200);
+    expect(bobGet.json().preferences).toEqual({
+      theme: 'dark',
+      defaultSpeed: 1,
+      skipForwardSeconds: 30,
+      skipBackSeconds: 15,
+      updatedAt: 0,
+    });
+  });
+
+  it('rejects invalid preference payloads with 400', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+
+    const cookie = authCookie(config, 'user-1');
+
+    const badTheme = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers: { cookie },
+      payload: { theme: 'sepia' },
+    });
+    expect(badTheme.statusCode).toBe(400);
+
+    const badSpeed = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers: { cookie },
+      payload: { defaultSpeed: 10 },
+    });
+    expect(badSpeed.statusCode).toBe(400);
+
+    const badSkip = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers: { cookie },
+      payload: { skipBackSeconds: -5 },
+    });
+    expect(badSkip.statusCode).toBe(400);
+  });
+});

@@ -1,0 +1,208 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import type { HomeFeed, PlaybackSession, UserPreferences } from '@audiostream/shared';
+import { App } from './App';
+
+function makeHomeFeed(): HomeFeed {
+  return {
+    continueListening: [
+      {
+        id: 'item-1',
+        title: 'Mistborn: The Final Empire',
+        subtitle: null,
+        authorName: 'Brandon Sanderson',
+        narratorName: 'Michael Kramer',
+        seriesName: 'Mistborn #1',
+        duration: 3600,
+        coverUrl: '/api/covers/item-1',
+        progress: {
+          currentTime: 900,
+          duration: 3600,
+          progress: 0.25,
+          isFinished: false,
+          lastUpdate: 1700000000,
+        },
+      },
+    ],
+    recentlyAdded: [],
+    discoverRows: [],
+  };
+}
+
+function makePlaybackSession(): PlaybackSession {
+  return {
+    sessionId: 'sess-1',
+    libraryItemId: 'item-1',
+    title: 'Mistborn: The Final Empire',
+    authorName: 'Brandon Sanderson',
+    narratorName: 'Michael Kramer',
+    coverUrl: '/api/covers/item-1',
+    duration: 3600,
+    currentTime: 900,
+    chapters: [{ id: 0, start: 0, end: 3600, title: 'Chapter 1' }],
+    tracks: [
+      {
+        index: 0,
+        ino: 'ino-1',
+        startOffset: 0,
+        duration: 3600,
+        mimeType: 'audio/mpeg',
+        streamUrl: '/api/player/stream/item-1/ino-1',
+      },
+    ],
+  };
+}
+
+function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
+  let prefs: UserPreferences = {
+    theme: 'dark',
+    defaultSpeed: 1,
+    skipForwardSeconds: 30,
+    skipBackSeconds: 15,
+    updatedAt: 0,
+    ...initialPrefs,
+  };
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+
+    if (url === '/api/auth/me') {
+      return new Response(
+        JSON.stringify({ user: { id: 'u1', username: 'alice', type: 'user' } }),
+        { status: 200 }
+      );
+    }
+
+    if (url === '/api/preferences' && (!init?.method || init.method === 'GET')) {
+      return new Response(JSON.stringify({ preferences: prefs }), { status: 200 });
+    }
+
+    if (url === '/api/preferences' && init?.method === 'PUT') {
+      const patch = JSON.parse(String(init.body ?? '{}')) as Partial<UserPreferences>;
+      prefs = { ...prefs, ...patch, updatedAt: Date.now() };
+      return new Response(JSON.stringify({ preferences: prefs }), { status: 200 });
+    }
+
+    if (url === '/api/home') {
+      return new Response(JSON.stringify(makeHomeFeed()), { status: 200 });
+    }
+
+    if (url === '/api/player/item-1/play' && init?.method === 'POST') {
+      return new Response(JSON.stringify({ session: makePlaybackSession() }), {
+        status: 200,
+      });
+    }
+
+    return new Response(JSON.stringify({}), { status: 200 });
+  });
+
+  vi.stubGlobal('fetch', fetchMock);
+  return { fetchMock, getPrefs: () => prefs };
+}
+
+describe('App phone-first shell, navigation, and themes', () => {
+  it('renders a 5-slot bottom navigation bar and switches between Home, Browse, Saved, and Settings', async () => {
+    stubApiFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    const nav = await screen.findByRole('navigation', { name: /primary/i });
+    expect(nav).toBeInTheDocument();
+
+    expect(screen.getByRole('button', { name: /^home$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^browse$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /now playing/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^saved$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^settings$/i })).toBeInTheDocument();
+
+    // Home shows Continue Listening
+    await waitFor(() => {
+      expect(screen.getByText('Continue Listening')).toBeInTheDocument();
+    });
+
+    // Switch to Browse -> shows search input
+    await user.click(screen.getByRole('button', { name: /^browse$/i }));
+    expect(screen.getByPlaceholderText(/search any audiobook/i)).toBeInTheDocument();
+
+    // Switch to Saved -> shows Saved heading
+    await user.click(screen.getByRole('button', { name: /^saved$/i }));
+    expect(screen.getByRole('heading', { name: /^saved$/i })).toBeInTheDocument();
+
+    // Switch to Settings -> shows Appearance & Playback Defaults
+    await user.click(screen.getByRole('button', { name: /^settings$/i }));
+    expect(screen.getByRole('heading', { name: /^settings$/i })).toBeInTheDocument();
+    expect(screen.getByText(/appearance/i)).toBeInTheDocument();
+  });
+
+  it('loads user theme on session start and switches themes and playback defaults without reload', async () => {
+    const { fetchMock, getPrefs } = stubApiFetch({ theme: 'light', defaultSpeed: 1.25 });
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(document.documentElement.dataset.theme).toBe('light');
+      expect(document.documentElement.classList.contains('light')).toBe(true);
+    });
+
+    await user.click(screen.getByRole('button', { name: /^settings$/i }));
+    await user.click(screen.getByRole('button', { name: /^dark$/i }));
+
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+    await waitFor(() => {
+      expect(getPrefs().theme).toBe('dark');
+    });
+
+    // Update playback defaults
+    await user.click(screen.getByRole('button', { name: '1.5x' }));
+    const skipBackGroup = screen.getByRole('group', { name: /skip back interval/i });
+    await user.click(within(skipBackGroup).getByRole('button', { name: '10s' }));
+    const skipFwdGroup = screen.getByRole('group', { name: /skip forward interval/i });
+    await user.click(within(skipFwdGroup).getByRole('button', { name: '45s' }));
+
+    await waitFor(() => {
+      expect(getPrefs()).toMatchObject({
+        theme: 'dark',
+        defaultSpeed: 1.5,
+        skipBackSeconds: 10,
+        skipForwardSeconds: 45,
+      });
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/preferences',
+      expect.objectContaining({ method: 'PUT' })
+    );
+  });
+
+  it('displays active cover thumbnail and progress ring in center Now Playing launcher and opens full-screen player', async () => {
+    stubApiFetch({ skipBackSeconds: 10, skipForwardSeconds: 45, defaultSpeed: 1.5 });
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    const bookCard = await screen.findByText('Mistborn: The Final Empire');
+    await user.click(bookCard);
+
+    const nowPlayingBtn = await screen.findByRole('button', {
+      name: /now playing: mistborn: the final empire/i,
+    });
+    expect(nowPlayingBtn).toBeInTheDocument();
+    expect(screen.getByTestId('now-playing-progress-ring')).toBeInTheDocument();
+    expect(screen.getByTestId('now-playing-state-badge')).toBeInTheDocument();
+
+    const thumb = nowPlayingBtn.querySelector('img');
+    expect(thumb).toHaveAttribute('src', '/api/covers/item-1');
+
+    // Clicking center launcher opens full-screen Now Playing sheet with user's skip intervals
+    await user.click(nowPlayingBtn);
+    const dialog = await screen.findByRole('dialog', { name: /now playing/i });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /back 10 seconds/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /forward 45 seconds/i })).toBeInTheDocument();
+    expect(screen.getByText('1.5x Speed')).toBeInTheDocument();
+  });
+});

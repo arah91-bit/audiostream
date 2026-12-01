@@ -1,8 +1,41 @@
 @import "tailwindcss";
 
+:root,
+html[data-theme="dark"] {
+  --bg-app: #090b10;
+  --bg-surface: #12151f;
+  --bg-surface-elevated: #191d2b;
+  --bg-nav: rgba(12, 15, 23, 0.92);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --accent: #f59e0b;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+  --accent-contrast: #090b10;
+  color-scheme: dark;
+}
+
+html[data-theme="light"] {
+  --bg-app: #f6f7fb;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #eef0f6;
+  --bg-nav: rgba(255, 255, 255, 0.92);
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #d97706;
+  --accent-soft: rgba(217, 119, 6, 0.14);
+  --accent-contrast: #ffffff;
+  color-scheme: light;
+}
+
 @layer base {
   html,
   body {
+    background-color: var(--bg-app);
+    color: var(--text-primary);
     overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
   }
