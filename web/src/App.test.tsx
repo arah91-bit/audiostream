@@ -32,7 +32,40 @@ function makeHomeFeed(): HomeFeed {
         },
       },
     ],
-    recentlyAdded: [],
+    recommendationRows: [
+      {
+        id: 'rec-series-mistborn',
+        title: 'Next in Mistborn',
+        items: [
+          {
+            id: 'brandon sanderson::the well of ascension',
+            title: 'The Well of Ascension',
+            subtitle: null,
+            authors: ['Brandon Sanderson'],
+            series: [{ title: 'Mistborn', seq: '2' }],
+            summary: '<p>Book two of Mistborn.</p>',
+            coverUrl: null,
+            inLibrary: false,
+            libraryItemId: null,
+            defaultEdition: {
+              asins: ['B002V0Q002'],
+              primaryAsin: 'B002V0Q002',
+              title: 'The Well of Ascension',
+              narrators: ['Michael Kramer'],
+              isGraphicAudio: false,
+              isUnabridged: true,
+              isUsaRegion: true,
+              releaseDate: '2007-08-21',
+              minutes: 1500,
+              partCount: 1,
+              coverUrl: null,
+              libraryItemId: null,
+            },
+            editions: [],
+          },
+        ],
+      },
+    ],
     discoverRows: [
       {
         id: 'row-1',
@@ -290,6 +323,61 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(within(dialog).getByRole('button', { name: /^Play$/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Mark Finished/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Reset Progress/i })).toBeInTheDocument();
+  });
+
+  it('renders Continue Listening at the top followed by personalized recommendation and discover shelves with green inLibrary checkmarks', async () => {
+    stubApiFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    const continueHeading = await screen.findByRole('heading', {
+      name: /Continue Listening/i,
+    });
+    const recHeading = await screen.findByRole('heading', {
+      name: /Next in Mistborn/i,
+    });
+    const discoverHeading = await screen.findByRole('heading', {
+      name: /Epic Fantasy/i,
+    });
+
+    // Continue Listening appears before recommendationRows, which appear before discoverRows
+    expect(
+      continueHeading.compareDocumentPosition(recHeading) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      recHeading.compareDocumentPosition(discoverHeading) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    // Recently Added is not rendered as a primary shelf
+    expect(
+      screen.queryByRole('heading', { name: /Recently Added/i })
+    ).not.toBeInTheDocument();
+
+    // inLibrary: true card shows subtle green checkmark; inLibrary: false card does not
+    const inLibCard = screen
+      .getByRole('button', { name: /The Way of Kings/i })
+      .closest('div');
+    expect(inLibCard).not.toBeNull();
+    expect(
+      within(inLibCard!).getByLabelText(/In Library/i)
+    ).toBeInTheDocument();
+
+    const notInLibBtn = screen.getByRole('button', {
+      name: /The Well of Ascension/i,
+    });
+    expect(
+      within(notInLibBtn).queryByLabelText(/In Library/i)
+    ).not.toBeInTheDocument();
+
+    // Tapping a recommendation CatalogBook card opens its detail sheet
+    await user.click(notInLibBtn);
+    const dialog = await screen.findByRole('dialog', {
+      name: /The Well of Ascension/i,
+    });
+    expect(dialog).toBeInTheDocument();
   });
 });
 

@@ -356,24 +356,26 @@ export function App() {
                   </section>
                 )}
 
+                {home?.recommendationRows?.map((row) => (
+                  <CatalogShelf
+                    key={row.id}
+                    title={row.title}
+                    items={row.items}
+                    onSelectBook={setSelectedBook}
+                    onSelectAuthor={handleSelectAuthor}
+                    onSelectSeries={handleSelectSeries}
+                  />
+                ))}
+
                 {home?.discoverRows.map((row) => (
-                  <section key={row.id}>
-                    <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
-                      {row.title}
-                    </h2>
-                    <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-                      {row.items.map((book) => (
-                        <div key={book.id} className="w-36 sm:w-40 shrink-0">
-                          <CatalogCard
-                            book={book}
-                            onClick={() => setSelectedBook(book)}
-                            onSelectAuthor={handleSelectAuthor}
-                            onSelectSeries={handleSelectSeries}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </section>
+                  <CatalogShelf
+                    key={row.id}
+                    title={row.title}
+                    items={row.items}
+                    onSelectBook={setSelectedBook}
+                    onSelectAuthor={handleSelectAuthor}
+                    onSelectSeries={handleSelectSeries}
+                  />
                 ))}
               </div>
             )}
@@ -500,6 +502,40 @@ export function App() {
         onOpenNowPlaying={handleOpenNowPlaying}
       />
     </div>
+  );
+}
+
+function CatalogShelf({
+  title,
+  items,
+  onSelectBook,
+  onSelectAuthor,
+  onSelectSeries,
+}: {
+  title: string;
+  items: CatalogBook[];
+  onSelectBook: (book: CatalogBook) => void;
+  onSelectAuthor: (author: string) => void;
+  onSelectSeries: (seriesTitle: string) => void;
+}) {
+  return (
+    <section>
+      <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
+        {title}
+      </h2>
+      <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
+        {items.map((book) => (
+          <div key={book.id} className="w-36 sm:w-40 shrink-0">
+            <CatalogCard
+              book={book}
+              onClick={() => onSelectBook(book)}
+              onSelectAuthor={onSelectAuthor}
+              onSelectSeries={onSelectSeries}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
