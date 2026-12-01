@@ -1,14 +1,19 @@
 import { useState } from 'react';
 import {
+  AlertCircle,
+  Bookmark,
+  Check,
   CheckCircle2,
+  Download,
+  ListPlus,
   Loader2,
   Play,
+  RotateCcw,
   Sparkles,
   X,
-  AlertCircle,
 } from 'lucide-react';
 import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
-import { formatDuration } from '../api';
+import { api, formatDuration } from '../api';
 
 interface Props {
   book: CatalogBook;
@@ -16,6 +21,17 @@ interface Props {
   onClose: () => void;
   onPlayLibraryItem: (itemId: string) => void;
   onGrabEdition: (title: string, edition: Edition) => void;
+  onSelectAuthor?: (authorName: string) => void;
+  onSelectSeries?: (seriesTitle: string) => void;
+  onAddToQueue?: (book: CatalogBook, edition: Edition) => void;
+  onToggleSave?: (book: CatalogBook) => void;
+  isSaved?: boolean;
+  onDownload?: (itemId: string) => void;
+  isDownloaded?: boolean;
+  onProgressUpdated?: (
+    itemId: string,
+    update: { isFinished: boolean }
+  ) => void;
 }
 
 export function BookDetailModal({
@@ -24,8 +40,22 @@ export function BookDetailModal({
   onClose,
   onPlayLibraryItem,
   onGrabEdition,
+  onSelectAuthor,
+  onSelectSeries,
+  onAddToQueue,
+  onToggleSave,
+  isSaved = false,
+  onDownload,
+  isDownloaded = false,
+  onProgressUpdated,
 }: Props) {
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [progressBusy, setProgressBusy] = useState<'finish' | 'reset' | null>(
+    null
+  );
+  const [progressNotice, setProgressNotice] = useState<string | null>(null);
+  const [progressError, setProgressError] = useState<string | null>(null);
+
   const editions =
     book.editions.length > 0 ? book.editions : [book.defaultEdition];
   const selected = editions[selectedIdx] ?? book.defaultEdition;
@@ -51,78 +81,158 @@ export function BookDetailModal({
     }
   }
 
+  async function handleProgressAction(action: 'finish' | 'reset') {
+    if (!resolvedItemId || progressBusy) return;
+    setProgressBusy(action);
+    setProgressNotice(null);
+    setProgressError(null);
+    try {
+      if (action === 'finish') {
+        await api.markFinished(resolvedItemId);
+        setProgressNotice('Marked as finished');
+        onProgressUpdated?.(resolvedItemId, { isFinished: true });
+      } else {
+        await api.resetProgress(resolvedItemId);
+        setProgressNotice('Progress reset');
+        onProgressUpdated?.(resolvedItemId, { isFinished: false });
+      }
+    } catch (err) {
+      setProgressError(
+        err instanceof Error ? err.message : 'Failed to update progress'
+      );
+    } finally {
+      setProgressBusy(null);
+    }
+  }
+
   return (
-    <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4">
-      <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#111520] border border-white/10 shadow-2xl pb-[env(safe-area-inset-bottom)]">
-        <div className="sticky top-0 z-10 flex justify-end p-4 bg-gradient-to-b from-[#111520] to-transparent">
+    <div
+      className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={book.title}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl pb-[calc(1rem+env(safe-area-inset-bottom))]"
+      >
+        <div className="sticky top-0 z-10 flex items-center justify-between px-4 pt-3 pb-2 bg-[var(--bg-surface)]/95 backdrop-blur">
+          <div className="w-9" aria-hidden="true" />
+          <div
+            className="w-10 h-1 rounded-full bg-[var(--border-subtle)] sm:hidden"
+            aria-hidden="true"
+          />
           <button
+            type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full bg-zinc-800/90 hover:bg-zinc-700 flex items-center justify-center text-zinc-300 cursor-pointer"
+            className="w-9 h-9 rounded-full bg-[var(--bg-surface-elevated)] hover:opacity-80 flex items-center justify-center text-[var(--text-secondary)] cursor-pointer"
             aria-label="Close"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="px-6 pb-8 -mt-4">
+        <div className="px-5 sm:px-6 pb-6">
           <div className="flex gap-4 items-start">
             <img
               src={selected.coverUrl ?? book.coverUrl ?? '/icon.svg'}
               alt={book.title}
-              className="w-28 h-28 sm:w-32 sm:h-32 rounded-2xl object-cover shadow-lg bg-zinc-800 shrink-0"
+              className="w-28 h-28 sm:w-32 sm:h-32 rounded-2xl object-cover shadow-lg bg-[var(--bg-surface-elevated)] shrink-0"
             />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap gap-1.5 mb-2">
                 {resolvedItemId ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-medium text-emerald-500">
                     <CheckCircle2 className="w-3 h-3" /> In Library
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent)]/30 px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)]">
                     <Sparkles className="w-3 h-3" /> On Demand
                   </span>
                 )}
                 {selected.isGraphicAudio && (
-                  <span className="rounded-full bg-purple-500/20 border border-purple-400/30 px-2.5 py-0.5 text-[11px] font-medium text-purple-200">
-                    GraphicAudio{selected.partCount > 1 ? ` · ${selected.partCount} Parts` : ''}
+                  <span className="rounded-full bg-purple-500/15 border border-purple-400/30 px-2.5 py-0.5 text-[11px] font-medium text-purple-400">
+                    GraphicAudio
+                    {selected.partCount > 1
+                      ? ` · ${selected.partCount} Parts`
+                      : ''}
                   </span>
                 )}
               </div>
 
-              <h2 className="text-xl font-bold text-white leading-snug">
+              <h2 className="text-xl font-bold text-[var(--text-primary)] leading-snug">
                 {book.title}
               </h2>
-              <p className="text-sm text-zinc-300 mt-0.5">
-                {book.authors.join(', ') || 'Unknown Author'}
-              </p>
+              {book.subtitle && (
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  {book.subtitle}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1">
+                {book.authors.length > 0 ? (
+                  book.authors.map((author) => (
+                    <button
+                      key={author}
+                      type="button"
+                      onClick={() => onSelectAuthor?.(author)}
+                      className="text-sm font-medium text-[var(--accent)] hover:underline text-left cursor-pointer"
+                    >
+                      {author}
+                    </button>
+                  ))
+                ) : (
+                  <span className="text-sm text-[var(--text-secondary)]">
+                    Unknown Author
+                  </span>
+                )}
+              </div>
+
+              {book.series.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  {book.series.map((s) => (
+                    <button
+                      key={`${s.title}-${s.seq ?? ''}`}
+                      type="button"
+                      onClick={() => onSelectSeries?.(s.title)}
+                      className="inline-flex items-center rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 transition cursor-pointer"
+                    >
+                      {s.title}
+                      {s.seq ? ` #${s.seq}` : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {selected.narrators.length > 0 && (
-                <p className="text-xs text-zinc-400 mt-1">
+                <p className="text-xs text-[var(--text-secondary)] mt-1.5">
                   Narrated by {selected.narrators.join(', ')}
                 </p>
               )}
               {selected.minutes && (
-                <p className="text-xs text-zinc-500 mt-0.5">
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
                   {formatDuration(selected.minutes * 60)}
                 </p>
               )}
             </div>
           </div>
 
-          <div className="mt-6">
+          <div className="mt-5 space-y-2.5">
             {isGrabbingThis ? (
-              <div className="rounded-2xl bg-zinc-900 border border-amber-500/30 p-4">
-                <div className="flex items-center justify-between text-sm font-medium text-amber-200 mb-2">
+              <div className="rounded-2xl bg-[var(--bg-surface-elevated)] border border-[var(--accent)]/30 p-4">
+                <div className="flex items-center justify-between text-sm font-medium text-[var(--text-primary)] mb-2">
                   <span className="flex items-center gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
                     {activeGrab.message ?? 'Preparing audiobook…'}
                   </span>
                   {activeGrab.status === 'downloading' && (
                     <span>{activeGrab.progress}%</span>
                   )}
                 </div>
-                <div className="h-2 w-full rounded-full bg-zinc-800 overflow-hidden">
+                <div className="h-2 w-full rounded-full bg-[var(--bg-app)] overflow-hidden">
                   <div
-                    className="h-full bg-amber-500 transition-all duration-300"
+                    className="h-full bg-[var(--accent)] transition-all duration-300"
                     style={{
                       width: `${
                         activeGrab.status === 'searching'
@@ -137,21 +247,105 @@ export function BookDetailModal({
               </div>
             ) : (
               <button
+                type="button"
                 onClick={handlePlayClick}
-                className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold py-3.5 text-base shadow-lg shadow-amber-500/20 transition cursor-pointer"
+                className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-[var(--accent)] hover:opacity-90 text-[var(--accent-contrast)] font-bold py-3.5 text-base shadow-lg transition cursor-pointer"
               >
                 <Play className="w-5 h-5 fill-current" />
-                {resolvedItemId ? 'Play Now' : 'Get & Play'}
+                {resolvedItemId ? 'Play' : 'Import & Play'}
               </button>
             )}
 
+            <div
+              className={`grid gap-2 ${
+                resolvedItemId ? 'grid-cols-3' : 'grid-cols-2'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => onAddToQueue?.(book, selected)}
+                disabled={!onAddToQueue}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] py-2.5 px-3 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]/40 disabled:opacity-50 transition cursor-pointer"
+              >
+                <ListPlus className="w-4 h-4" />+ Queue
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleSave?.(book)}
+                disabled={!onToggleSave}
+                className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer ${
+                  isSaved
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)]'
+                    : 'bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40'
+                }`}
+              >
+                <Bookmark
+                  className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`}
+                />
+                {isSaved ? 'Saved' : 'Save'}
+              </button>
+              {resolvedItemId && (
+                <button
+                  type="button"
+                  onClick={() => onDownload?.(resolvedItemId)}
+                  disabled={!onDownload}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] py-2.5 px-3 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]/40 disabled:opacity-50 transition cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  {isDownloaded ? 'Downloaded' : 'Download'}
+                </button>
+              )}
+            </div>
+
+            {resolvedItemId && (
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleProgressAction('finish')}
+                  disabled={progressBusy !== null}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] py-2.5 px-3 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)]/40 disabled:opacity-50 transition cursor-pointer"
+                >
+                  {progressBusy === 'finish' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  Mark Finished
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleProgressAction('reset')}
+                  disabled={progressBusy !== null}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] py-2.5 px-3 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)]/40 disabled:opacity-50 transition cursor-pointer"
+                >
+                  {progressBusy === 'reset' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  )}
+                  Reset Progress
+                </button>
+              </div>
+            )}
+
+            {progressNotice && (
+              <p className="text-xs font-medium text-emerald-500 text-center">
+                {progressNotice}
+              </p>
+            )}
+            {progressError && (
+              <p className="text-xs font-medium text-red-400 text-center">
+                {progressError}
+              </p>
+            )}
+
             {isFailedThis && (
-              <div className="mt-3 rounded-xl bg-red-500/10 border border-red-500/30 p-3 flex items-start gap-2.5 text-xs text-red-200">
+              <div className="mt-3 rounded-xl bg-red-500/10 border border-red-500/30 p-3 flex items-start gap-2.5 text-xs text-red-300">
                 <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-medium">{activeGrab.message}</p>
                   {editions.length > 1 && (
-                    <p className="text-red-300/80 mt-0.5">
+                    <p className="opacity-80 mt-0.5">
                       Try selecting another edition below.
                     </p>
                   )}
@@ -160,20 +354,21 @@ export function BookDetailModal({
             )}
           </div>
 
-          {editions.length > 1 && (
+          {editions.length > 0 && (
             <div className="mt-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-2.5">
-                Editions ({editions.length})
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2.5">
+                Edition ({editions.length})
               </h3>
               <div className="space-y-2">
                 {editions.map((ed, idx) => (
                   <button
                     key={ed.primaryAsin}
+                    type="button"
                     onClick={() => setSelectedIdx(idx)}
                     className={`w-full text-left rounded-xl p-3 border transition cursor-pointer ${
                       idx === selectedIdx
-                        ? 'bg-amber-500/10 border-amber-500/50 text-white'
-                        : 'bg-zinc-900/60 border-white/5 text-zinc-300 hover:border-white/15'
+                        ? 'bg-[var(--accent-soft)] border-[var(--accent)]/60 text-[var(--text-primary)]'
+                        : 'bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)]/30'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -186,13 +381,13 @@ export function BookDetailModal({
                         {ed.partCount > 1 ? ` · ${ed.partCount} Parts` : ''}
                       </span>
                       {ed.minutes && (
-                        <span className="text-xs text-zinc-400 shrink-0">
+                        <span className="text-xs text-[var(--text-muted)] shrink-0">
                           {formatDuration(ed.minutes * 60)}
                         </span>
                       )}
                     </div>
                     {ed.narrators.length > 0 && (
-                      <p className="text-xs text-zinc-400 mt-0.5 truncate">
+                      <p className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
                         {ed.narrators.join(', ')}
                       </p>
                     )}
@@ -204,11 +399,11 @@ export function BookDetailModal({
 
           {book.summary && (
             <div className="mt-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-2">
-                About
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2">
+                Synopsis
               </h3>
-              <p
-                className="text-sm text-zinc-300 leading-relaxed line-clamp-6"
+              <div
+                className="text-sm text-[var(--text-secondary)] leading-relaxed space-y-2"
                 dangerouslySetInnerHTML={{ __html: book.summary }}
               />
             </div>

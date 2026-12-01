@@ -1,0 +1,188 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import type { CatalogBook, Edition } from '@audiostream/shared';
+import { BookDetailModal } from './BookDetailModal';
+
+function makeEdition(overrides: Partial<Edition> = {}): Edition {
+  return {
+    asins: ['B001234567'],
+    primaryAsin: 'B001234567',
+    title: 'The Way of Kings',
+    narrators: ['Michael Kramer', 'Kate Reading'],
+    isGraphicAudio: false,
+    isUnabridged: true,
+    isUsaRegion: true,
+    releaseDate: '2010-08-31',
+    minutes: 2700,
+    partCount: 1,
+    coverUrl: 'https://example.com/cover.jpg',
+    libraryItemId: null,
+    ...overrides,
+  };
+}
+
+function makeCatalogBook(overrides: Partial<CatalogBook> = {}): CatalogBook {
+  const gaEdition = makeEdition({
+    primaryAsin: 'B00GA00001',
+    asins: ['B00GA00001', 'B00GA00002'],
+    isGraphicAudio: true,
+    partCount: 2,
+    narrators: ['Full Cast'],
+    minutes: 2400,
+  });
+  const unabridgedEdition = makeEdition();
+
+  return {
+    id: 'book-1',
+    title: 'The Way of Kings',
+    subtitle: 'Book One of the Stormlight Archive',
+    authors: ['Brandon Sanderson'],
+    series: [{ title: 'The Stormlight Archive', seq: '1' }],
+    summary:
+      '<p>Roshar is a world of stone and storms. Uncanny tempests of incredible power sweep across the rocky terrain.</p>',
+    coverUrl: 'https://example.com/cover.jpg',
+    inLibrary: false,
+    libraryItemId: null,
+    defaultEdition: gaEdition,
+    editions: [gaEdition, unabridgedEdition],
+    ...overrides,
+  };
+}
+
+describe('BookDetailModal (CatalogBook bottom sheet)', () => {
+  it('renders full synopsis, narrators, duration, Edition selector, Import & Play, and interactive Author/Series links for unowned books', async () => {
+    const user = userEvent.setup();
+    const book = makeCatalogBook();
+    const onPlayLibraryItem = vi.fn();
+    const onGrabEdition = vi.fn();
+    const onSelectAuthor = vi.fn();
+    const onSelectSeries = vi.fn();
+    const onAddToQueue = vi.fn();
+    const onToggleSave = vi.fn();
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={onPlayLibraryItem}
+        onGrabEdition={onGrabEdition}
+        onSelectAuthor={onSelectAuthor}
+        onSelectSeries={onSelectSeries}
+        onAddToQueue={onAddToQueue}
+        onToggleSave={onToggleSave}
+      />
+    );
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByText('The Way of Kings')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Roshar is a world of stone and storms/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Narrated by Full Cast/i)).toBeInTheDocument();
+    expect(screen.getAllByText('40h 0m').length).toBeGreaterThanOrEqual(1);
+
+    // Interactive Author and Series links
+    await user.click(screen.getByRole('button', { name: 'Brandon Sanderson' }));
+    expect(onSelectAuthor).toHaveBeenCalledWith('Brandon Sanderson');
+
+    await user.click(
+      screen.getByRole('button', { name: /The Stormlight Archive #1/i })
+    );
+    expect(onSelectSeries).toHaveBeenCalledWith('The Stormlight Archive');
+
+    // Secondary action hooks
+    await user.click(screen.getByRole('button', { name: /\+ Queue/i }));
+    expect(onAddToQueue).toHaveBeenCalledWith(book, book.editions[0]);
+
+    await user.click(screen.getByRole('button', { name: /^Save$/i }));
+    expect(onToggleSave).toHaveBeenCalledWith(book);
+
+    // Switch edition from GraphicAudio to Unabridged
+    await user.click(screen.getByRole('button', { name: /Unabridged/i }));
+    expect(
+      screen.getByText(/Narrated by Michael Kramer, Kate Reading/i)
+    ).toBeInTheDocument();
+
+    // Unowned action is Import & Play
+    await user.click(screen.getByRole('button', { name: /Import & Play/i }));
+    expect(onGrabEdition).toHaveBeenCalledWith(
+      'The Way of Kings',
+      book.editions[1]
+    );
+  });
+
+  it('renders Play, Download, Mark Finished, and Reset Progress for owned LibraryItem and calls BFF progress routes', async () => {
+    const user = userEvent.setup();
+    const ownedEdition = makeEdition({ libraryItemId: 'item-99' });
+    const book = makeCatalogBook({
+      inLibrary: true,
+      libraryItemId: 'item-99',
+      defaultEdition: ownedEdition,
+      editions: [ownedEdition],
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/items/item-99/progress/finish') {
+        return new Response(JSON.stringify({ ok: true, isFinished: true }), {
+          status: 200,
+        });
+      }
+      if (url === '/api/items/item-99/progress/reset') {
+        return new Response(JSON.stringify({ ok: true, isFinished: false }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onPlayLibraryItem = vi.fn();
+    const onDownload = vi.fn();
+    const onProgressUpdated = vi.fn();
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={onPlayLibraryItem}
+        onGrabEdition={vi.fn()}
+        onDownload={onDownload}
+        onProgressUpdated={onProgressUpdated}
+      />
+    );
+
+    expect(screen.getByText('In Library')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Play$/i }));
+    expect(onPlayLibraryItem).toHaveBeenCalledWith('item-99');
+
+    await user.click(screen.getByRole('button', { name: /Download/i }));
+    expect(onDownload).toHaveBeenCalledWith('item-99');
+
+    await user.click(screen.getByRole('button', { name: /Mark Finished/i }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/items/item-99/progress/finish',
+        expect.objectContaining({ method: 'POST' })
+      );
+    });
+    expect(onProgressUpdated).toHaveBeenCalledWith('item-99', {
+      isFinished: true,
+    });
+
+    await user.click(screen.getByRole('button', { name: /Reset Progress/i }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/items/item-99/progress/reset',
+        expect.objectContaining({ method: 'POST' })
+      );
+    });
+    expect(onProgressUpdated).toHaveBeenCalledWith('item-99', {
+      isFinished: false,
+    });
+  });
+});

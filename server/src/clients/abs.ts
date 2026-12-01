@@ -14,6 +14,12 @@ export interface AbsLoginResult {
   user: AuthUser;
 }
 
+export interface AbsProgressUpdate {
+  isFinished?: boolean;
+  currentTime?: number;
+  progress?: number;
+}
+
 interface AbsRawItem {
   id: string;
   media?: {
@@ -264,5 +270,23 @@ export class AbsClient {
     return fetch(`${this.baseUrl}/api/items/${itemId}/file/${ino}`, {
       headers,
     });
+  }
+
+  async updateProgress(
+    token: string,
+    itemId: string,
+    update: AbsProgressUpdate
+  ): Promise<void> {
+    const res = await fetch(
+      `${this.baseUrl}/api/me/progress/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PATCH',
+        headers: this.headers(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify(update),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`ABS progress update failed (${res.status})`);
+    }
   }
 }
