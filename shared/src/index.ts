@@ -150,3 +150,25 @@ export interface AudioBookmark {
   time: number;
   createdAt: number;
 }
+
+export interface BrowseCategory {
+  id: string;
+  label: string;
+  query: string;
+}
+
+export interface BrowseSection {
+  id: string;
+  title: string;
+  items: CatalogBook[];
+}
+
+export interface BrowseFeed {
+  categories: BrowseCategory[];
+  sections: BrowseSection[];
+}
+
+export interface BrowseCategoryResponse {
+  category: BrowseCategory;
+  items: CatalogBook[];
+}

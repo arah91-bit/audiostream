@@ -2,6 +2,8 @@ import type {
   AudioBookmark,
   AuthorCatalogResponse,
   AuthUser,
+  BrowseCategoryResponse,
+  BrowseFeed,
   CatalogBook,
   GrabJob,
   HomeFeed,
@@ -37,6 +39,11 @@ export const api = {
   logout: () =>
     jsonFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   home: () => jsonFetch<HomeFeed>('/api/home'),
+  browse: () => jsonFetch<BrowseFeed>('/api/browse'),
+  browseCategory: (categoryId: string) =>
+    jsonFetch<BrowseCategoryResponse>(
+      `/api/browse/categories/${encodeURIComponent(categoryId)}`
+    ),
   search: (q: string) =>
     jsonFetch<{ items: CatalogBook[] }>(
       `/api/search?q=${encodeURIComponent(q)}`

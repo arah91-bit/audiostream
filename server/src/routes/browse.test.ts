@@ -1,0 +1,282 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../app.js';
+import type { AbsClient } from '../clients/abs.js';
+import type { SpokarrClient, SpokarrDiscoverRow } from '../clients/spokarr.js';
+import type { AppConfig } from '../config.js';
+import { openDatabase } from '../db/sqlite.js';
+import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
+
+function makeTestConfig(): AppConfig {
+  return {
+    port: 0,
+    nodeEnv: 'test',
+    absUrl: 'http://abs.test',
+    absLibraryId: 'lib-1',
+    spokarrUrl: 'http://spokarr.test',
+    spokarrAdminUser: 'admin',
+    spokarrAdminPass: 'pass',
+    sessionSecret: 'test-secret-0123456789abcdef0123456789abcdef',
+    pushbulletApiKey: '',
+    dbPath: ':memory:',
+  };
+}
+
+function authCookie(config: AppConfig, userId = 'user-1'): string {
+  const sealed = sealSession(
+    {
+      absToken: `token-${userId}`,
+      user: { id: userId, username: 'alice', type: 'user' },
+    },
+    config.sessionSecret
+  );
+  return `${SESSION_COOKIE_NAME}=${sealed}`;
+}
+
+describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
+  const apps: FastifyInstance[] = [];
+
+  afterEach(async () => {
+    while (apps.length > 0) {
+      const app = apps.pop();
+      await app?.close();
+    }
+  });
+
+  it('requires authentication for browse endpoints', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: {} as unknown as AbsClient,
+      spokarr: {} as unknown as SpokarrClient,
+    });
+    apps.push(app);
+
+    const browseRes = await app.inject({ method: 'GET', url: '/api/browse' });
+    expect(browseRes.statusCode).toBe(401);
+
+    const catRes = await app.inject({
+      method: 'GET',
+      url: '/api/browse/categories/fantasy',
+    });
+    expect(catRes.statusCode).toBe(401);
+  });
+
+  it('serves full-catalog browse categories and discover sections with inLibrary annotation', async () => {
+    const config = makeTestConfig();
+    const discoverRows: SpokarrDiscoverRow[] = [
+      {
+        id: 'trending',
+        title: 'Trending Audiobooks',
+        items: [
+          {
+            asin: 'B003ZWFO7E',
+            title: 'The Way of Kings',
+            authors: ['Brandon Sanderson'],
+            narrators: ['Michael Kramer'],
+            minutes: 2700,
+            region: 'us',
+            series: [{ title: 'The Stormlight Archive', seq: '1' }],
+          },
+          {
+            asin: 'B09XYZ1234',
+            title: 'Project Hail Mary',
+            authors: ['Andy Weir'],
+            narrators: ['Ray Porter'],
+            minutes: 970,
+            region: 'us',
+          },
+          {
+            asin: 'B012345678',
+            title: 'Dungeon Crawler Carl',
+            authors: ['Matt Dinniman'],
+            narrators: ['Jeff Hays'],
+            minutes: 810,
+            region: 'us',
+            status: { state: 'available', absId: 'abs-dcc-1' },
+          },
+        ],
+      },
+    ];
+
+    const spokarrStub = {
+      discover: vi.fn().mockResolvedValue(discoverRows),
+    } as unknown as SpokarrClient;
+
+    const absStub = {
+      getLibraryItems: vi.fn().mockResolvedValue([
+        {
+          id: 'abs-wok-99',
+          media: {
+            metadata: {
+              title: 'The Way of Kings',
+              authorName: 'Brandon Sanderson',
+            },
+          },
+        },
+      ]),
+    } as unknown as AbsClient;
+
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+      spokarr: spokarrStub,
+    });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/browse',
+      headers: { cookie: authCookie(config) },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      categories: { id: string; label: string }[];
+      sections: {
+        id: string;
+        title: string;
+        items: {
+          title: string;
+          inLibrary: boolean;
+          libraryItemId: string | null;
+        }[];
+      }[];
+    };
+
+    expect(body.categories.length).toBeGreaterThanOrEqual(5);
+    expect(body.categories.some((c) => c.id === 'fantasy')).toBe(true);
+    expect(body.sections).toHaveLength(1);
+    expect(body.sections[0].title).toBe('Trending Audiobooks');
+
+    const wok = body.sections[0].items.find(
+      (b) => b.title === 'The Way of Kings'
+    );
+    expect(wok?.inLibrary).toBe(true);
+    expect(wok?.libraryItemId).toBe('abs-wok-99');
+
+    const dcc = body.sections[0].items.find(
+      (b) => b.title === 'Dungeon Crawler Carl'
+    );
+    expect(dcc?.inLibrary).toBe(true);
+    expect(dcc?.libraryItemId).toBe('abs-dcc-1');
+
+    const phm = body.sections[0].items.find(
+      (b) => b.title === 'Project Hail Mary'
+    );
+    expect(phm?.inLibrary).toBe(false);
+    expect(phm?.libraryItemId).toBeNull();
+  });
+
+  it('serves genre/category-filtered CatalogBook lists grouped, ranked, and annotated with inLibrary', async () => {
+    const config = makeTestConfig();
+    const searchMock = vi.fn().mockResolvedValue([
+      {
+        asin: 'B00STD1111',
+        title: 'Elantris',
+        authors: ['Brandon Sanderson'],
+        narrators: ['Jack Garrett'],
+        minutes: 1600,
+        region: 'us',
+      },
+      {
+        asin: 'B00GA22222',
+        title: 'Elantris (Dramatized Adaptation)',
+        authors: ['Brandon Sanderson'],
+        narrators: ['GraphicAudio Cast'],
+        publisher: 'GraphicAudio',
+        minutes: 1300,
+        region: 'us',
+      },
+      {
+        asin: 'B00UNOWNED',
+        title: 'The Name of the Wind',
+        authors: ['Patrick Rothfuss'],
+        narrators: ['Nick Podehl'],
+        minutes: 1670,
+        region: 'us',
+      },
+    ]);
+
+    const spokarrStub = {
+      search: searchMock,
+    } as unknown as SpokarrClient;
+
+    const absStub = {
+      searchLibrary: vi.fn().mockResolvedValue([
+        {
+          id: 'abs-elantris-7',
+          media: {
+            metadata: {
+              title: 'Elantris',
+              authorName: 'Brandon Sanderson',
+            },
+          },
+        },
+      ]),
+    } as unknown as AbsClient;
+
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+      spokarr: spokarrStub,
+    });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/browse/categories/fantasy',
+      headers: { cookie: authCookie(config) },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(searchMock).toHaveBeenCalledWith('fantasy', 50);
+
+    const body = res.json() as {
+      category: { id: string; label: string };
+      items: {
+        title: string;
+        inLibrary: boolean;
+        libraryItemId: string | null;
+        defaultEdition: { isGraphicAudio: boolean };
+        editions: { primaryAsin: string }[];
+      }[];
+    };
+
+    expect(body.category.id).toBe('fantasy');
+    expect(body.items).toHaveLength(2);
+
+    const elantris = body.items.find((b) => b.title === 'Elantris');
+    expect(elantris?.inLibrary).toBe(true);
+    expect(elantris?.libraryItemId).toBe('abs-elantris-7');
+    expect(elantris?.defaultEdition.isGraphicAudio).toBe(true);
+    expect(elantris?.editions).toHaveLength(2);
+
+    const notw = body.items.find((b) => b.title === 'The Name of the Wind');
+    expect(notw?.inLibrary).toBe(false);
+    expect(notw?.libraryItemId).toBeNull();
+  });
+
+  it('returns 404 for unknown browse category', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: {} as unknown as AbsClient,
+      spokarr: {} as unknown as SpokarrClient,
+    });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/browse/categories/unknown-genre',
+      headers: { cookie: authCookie(config) },
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: 'Category not found' });
+  });
+});
