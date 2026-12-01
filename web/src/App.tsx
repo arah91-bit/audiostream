@@ -23,6 +23,7 @@ import type {
 import { api, formatDuration } from './api';
 import { AudioPlayer } from './components/AudioPlayer';
 import { BookDetailModal } from './components/BookDetailModal';
+import { CatalogCollectionView } from './components/CatalogCollectionView';
 import {
   BottomNav,
   type ActivePlaybackState,
@@ -62,6 +63,13 @@ export function App() {
   const [searching, setSearching] = useState(false);
 
   const [selectedBook, setSelectedBook] = useState<CatalogBook | null>(null);
+  const [catalogView, setCatalogView] = useState<{
+    type: 'author' | 'series';
+    name: string;
+  } | null>(null);
+  const [catalogItems, setCatalogItems] = useState<CatalogBook[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [activeGrab, setActiveGrab] = useState<GrabJob | null>(null);
   const [session, setSession] = useState<PlaybackSession | null>(null);
   const [playerExpanded, setPlayerExpanded] = useState(false);
@@ -237,16 +245,49 @@ export function App() {
     }
   }
 
-  function handleSelectAuthor(author: string) {
+  const catalogRequestRef = useRef(0);
+
+  async function openCatalogCollection(type: 'author' | 'series', name: string) {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const reqId = ++catalogRequestRef.current;
     setSelectedBook(null);
-    setActiveTab('browse');
-    setQuery(author);
+    setCatalogView({ type, name: trimmed });
+    setCatalogItems([]);
+    setCatalogLoading(true);
+    setCatalogError(null);
+    try {
+      const items =
+        type === 'author'
+          ? (await api.author(trimmed)).items
+          : (await api.series(trimmed)).items;
+      if (catalogRequestRef.current === reqId) {
+        setCatalogItems(items);
+      }
+    } catch (err) {
+      if (catalogRequestRef.current === reqId) {
+        setCatalogError(
+          err instanceof Error ? err.message : 'Failed to load catalog'
+        );
+      }
+    } finally {
+      if (catalogRequestRef.current === reqId) {
+        setCatalogLoading(false);
+      }
+    }
+  }
+
+  function handleSelectAuthor(author: string) {
+    void openCatalogCollection('author', author);
   }
 
   function handleSelectSeries(seriesTitle: string) {
-    setSelectedBook(null);
-    setActiveTab('browse');
-    setQuery(seriesTitle);
+    void openCatalogCollection('series', seriesTitle);
+  }
+
+  function handleSelectTab(tab: NavTab) {
+    setCatalogView(null);
+    setActiveTab(tab);
   }
 
   if (!authChecked) {
@@ -264,7 +305,26 @@ export function App() {
   return (
     <div className="min-h-dvh bg-[var(--bg-app)] text-[var(--text-primary)] pb-28 transition-colors duration-200">
       <main className="max-w-5xl mx-auto px-4 pt-[calc(env(safe-area-inset-top)+1rem)] space-y-6">
-        {activeTab === 'home' && (
+        {catalogView ? (
+          <CatalogCollectionView
+            type={catalogView.type}
+            name={catalogView.name}
+            items={catalogItems}
+            loading={catalogLoading}
+            error={catalogError}
+            onBack={() => setCatalogView(null)}
+            renderCard={(book) => (
+              <CatalogCard
+                book={book}
+                onClick={() => setSelectedBook(book)}
+                onSelectAuthor={handleSelectAuthor}
+                onSelectSeries={handleSelectSeries}
+              />
+            )}
+          />
+        ) : (
+          <>
+            {activeTab === 'home' && (
           <>
             <header className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -440,6 +500,8 @@ export function App() {
             onLogout={() => void handleLogout()}
           />
         )}
+          </>
+        )}
       </main>
 
       {notice && (
@@ -508,7 +570,7 @@ export function App() {
 
       <BottomNav
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         session={session}
         playback={playbackState}
         onOpenNowPlaying={handleOpenNowPlaying}
@@ -630,7 +692,7 @@ function CatalogCard({
             loading="lazy"
             className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
           />
-          <div className="absolute top-2 left-2 flex gap-1">
+          <div className="absolute top-2 left-2 flex flex-wrap gap-1">
             {book.inLibrary ? (
               <span
                 aria-label="In Library"
@@ -642,6 +704,11 @@ function CatalogCard({
             ) : (
               <span className="rounded-full bg-zinc-950/85 border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold text-amber-300 flex items-center gap-1 backdrop-blur">
                 <Sparkles className="w-2.5 h-2.5" /> Play
+              </span>
+            )}
+            {book.progress?.isFinished && (
+              <span className="rounded-full bg-sky-950/90 border border-sky-400/40 px-2 py-0.5 text-[10px] font-semibold text-sky-200 backdrop-blur">
+                Finished
               </span>
             )}
           </div>
