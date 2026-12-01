@@ -1,6 +1,5 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
-import type { HomeFeed } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
@@ -11,7 +10,7 @@ import {
   mergeAndAnnotateCatalog,
   sortSeriesCatalogBooks,
 } from '../services/catalog.js';
-import { groupCatalogBooks } from '../services/grouping.js';
+import { buildHomeFeed } from '../services/home-feed.js';
 
 export function registerLibraryRoutes(
   app: FastifyInstance,
@@ -23,23 +22,7 @@ export function registerLibraryRoutes(
 
   app.get('/api/home', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
-    const [shelves, discoverRaw] = await Promise.all([
-      abs.getHomeShelves(token),
-      spokarr.discover().catch(() => []),
-    ]);
-
-    const discoverRows = discoverRaw.slice(0, 5).map((row) => ({
-      id: row.id,
-      title: row.title,
-      items: groupCatalogBooks(row.items).slice(0, 15),
-    }));
-
-    const feed: HomeFeed = {
-      continueListening: shelves.continueListening,
-      recentlyAdded: shelves.recentlyAdded,
-      discoverRows,
-    };
-    return feed;
+    return buildHomeFeed(abs, spokarr, token);
   });
 
   app.get<{ Querystring: { q?: string } }>(

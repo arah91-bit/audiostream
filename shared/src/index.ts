@@ -69,14 +69,16 @@ export interface LibraryItem {
   } | null;
 }
 
+export interface HomeRow {
+  id: string;
+  title: string;
+  items: CatalogBook[];
+}
+
 export interface HomeFeed {
   continueListening: LibraryItem[];
-  recentlyAdded: LibraryItem[];
-  discoverRows: {
-    id: string;
-    title: string;
-    items: CatalogBook[];
-  }[];
+  recommendationRows: HomeRow[];
+  discoverRows: HomeRow[];
 }
 
 export type GrabJobStatus =
