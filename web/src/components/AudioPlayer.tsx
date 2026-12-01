@@ -7,6 +7,8 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  SkipBack,
+  SkipForward,
   X,
 } from 'lucide-react';
 import type {
@@ -14,6 +16,12 @@ import type {
   PlaybackSession,
   UserPreferences,
 } from '@audiostream/shared';
+import {
+  applyAmbientAccent,
+  extractAmbientAccent,
+  getFallbackAmbientAccent,
+  type AmbientAccent,
+} from '../ambientColor';
 import { api, formatTimestamp } from '../api';
 import type { ActivePlaybackState } from './BottomNav';
 
@@ -27,7 +35,8 @@ interface Props {
   onPlaybackStateChange?: (state: ActivePlaybackState) => void;
 }
 
-const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+const SLEEP_PRESETS_MINUTES = [15, 30, 45, 60];
 
 export function AudioPlayer({
   session,
@@ -50,15 +59,38 @@ export function AudioPlayer({
   const skipForwardSeconds = preferences?.skipForwardSeconds ?? 30;
 
   const [showChapters, setShowChapters] = useState(false);
+  const [showSpeedPicker, setShowSpeedPicker] = useState(false);
+  const [showSleepPicker, setShowSleepPicker] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [globalTime, setGlobalTime] = useState(session.currentTime);
   const [speed, setSpeed] = useState(preferences?.defaultSpeed ?? 1);
   const [sleepUntilMs, setSleepUntilMs] = useState<number | null>(null);
   const [sleepEndOfChapter, setSleepEndOfChapter] = useState(false);
+  const [ambient, setAmbient] = useState<AmbientAccent>(() =>
+    getFallbackAmbientAccent(session.coverUrl)
+  );
 
   const lastSyncTimeRef = useRef(Date.now());
   const pendingSeekRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const initial = getFallbackAmbientAccent(session.coverUrl);
+    setAmbient(initial);
+    applyAmbientAccent(initial);
+
+    void extractAmbientAccent(session.coverUrl).then((extracted) => {
+      if (cancelled) return;
+      setAmbient(extracted);
+      applyAmbientAccent(extracted);
+    });
+
+    return () => {
+      cancelled = true;
+      applyAmbientAccent(null);
+    };
+  }, [session.coverUrl]);
 
   const activeTrackIndex = useMemo(() => {
     const idx = session.tracks.findIndex(
@@ -71,13 +103,20 @@ export function AudioPlayer({
 
   const activeTrack: AudioTrack | undefined = session.tracks[activeTrackIndex];
 
-  const activeChapter = useMemo(() => {
-    return (
-      session.chapters.find(
-        (c) => globalTime >= c.start && globalTime < c.end
-      ) ?? null
+  const activeChapterIndex = useMemo(() => {
+    if (session.chapters.length === 0) return -1;
+    const idx = session.chapters.findIndex(
+      (c) => globalTime >= c.start && globalTime < c.end
     );
+    if (idx >= 0) return idx;
+    if (globalTime >= session.chapters[session.chapters.length - 1].end) {
+      return session.chapters.length - 1;
+    }
+    return 0;
   }, [globalTime, session.chapters]);
+
+  const activeChapter =
+    activeChapterIndex >= 0 ? session.chapters[activeChapterIndex] : null;
 
   function syncProgress(time: number) {
     const now = Date.now();
@@ -183,38 +222,97 @@ export function AudioPlayer({
 
   // Lock-screen mediaSession controls
   useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
-    navigator.mediaSession.metadata = new MediaMetadata({
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+
+    const metadataInit: MediaMetadataInit = {
       title: session.title,
       artist: session.authorName,
       album: activeChapter?.title ?? session.narratorName ?? 'AudioStream',
       artwork: [{ src: session.coverUrl, sizes: '512x512', type: 'image/jpeg' }],
+    };
+    if (typeof MediaMetadata !== 'undefined') {
+      ms.metadata = new MediaMetadata(metadataInit);
+    }
+
+    ms.playbackState = playing ? 'playing' : 'paused';
+
+    if (session.duration > 0 && typeof ms.setPositionState === 'function') {
+      try {
+        ms.setPositionState({
+          duration: session.duration,
+          playbackRate: speed,
+          position: Math.max(0, Math.min(session.duration, globalTime)),
+        });
+      } catch {
+        // Ignore invalid position state on browsers with strict constraints
+      }
+    }
+
+    const safeSetHandler = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null
+    ) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // Ignore unsupported MediaSessionAction
+      }
+    };
+
+    safeSetHandler('play', () => {
+      void audioRef.current?.play().then(() => setNeedsTapToPlay(false)).catch(() => setNeedsTapToPlay(true));
     });
-    navigator.mediaSession.setActionHandler('play', () => void togglePlay());
-    navigator.mediaSession.setActionHandler('pause', () => {
+    safeSetHandler('pause', () => {
       audioRef.current?.pause();
       syncProgress(globalTime);
     });
-    navigator.mediaSession.setActionHandler('seekbackward', () =>
-      seekToGlobal(globalTime - skipBackSeconds)
-    );
-    navigator.mediaSession.setActionHandler('seekforward', () =>
-      seekToGlobal(globalTime + skipForwardSeconds)
-    );
+    safeSetHandler('seekbackward', (details) => {
+      seekToGlobal(globalTime - (details?.seekOffset ?? skipBackSeconds));
+    });
+    safeSetHandler('seekforward', (details) => {
+      seekToGlobal(globalTime + (details?.seekOffset ?? skipForwardSeconds));
+    });
+    safeSetHandler('previoustrack', handlePreviousChapter);
+    safeSetHandler('nexttrack', handleNextChapter);
+
+    return () => {
+      safeSetHandler('play', null);
+      safeSetHandler('pause', null);
+      safeSetHandler('seekbackward', null);
+      safeSetHandler('seekforward', null);
+      safeSetHandler('previoustrack', null);
+      safeSetHandler('nexttrack', null);
+    };
   });
 
-  function cycleSleepTimer() {
-    if (!sleepUntilMs && !sleepEndOfChapter) {
-      setSleepUntilMs(Date.now() + 15 * 60 * 1000);
-    } else if (sleepUntilMs && sleepUntilMs - Date.now() <= 16 * 60 * 1000) {
-      setSleepUntilMs(Date.now() + 30 * 60 * 1000);
-    } else if (sleepUntilMs) {
-      setSleepUntilMs(null);
-      setSleepEndOfChapter(true);
-    } else {
-      setSleepEndOfChapter(false);
+  function handlePreviousChapter() {
+    if (!activeChapter) {
+      seekToGlobal(0);
+      return;
+    }
+    if (globalTime - activeChapter.start > 3 || activeChapterIndex <= 0) {
+      seekToGlobal(activeChapter.start);
+      return;
+    }
+    seekToGlobal(session.chapters[activeChapterIndex - 1].start);
+  }
+
+  function handleNextChapter() {
+    if (
+      activeChapterIndex >= 0 &&
+      activeChapterIndex < session.chapters.length - 1
+    ) {
+      seekToGlobal(session.chapters[activeChapterIndex + 1].start);
     }
   }
+
+  const chapterDuration = activeChapter
+    ? Math.max(1, activeChapter.end - activeChapter.start)
+    : 0;
+  const chapterElapsed = activeChapter
+    ? Math.max(0, Math.min(chapterDuration, globalTime - activeChapter.start))
+    : 0;
 
   const sleepLabel = sleepEndOfChapter
     ? 'Ch. End'
@@ -346,9 +444,18 @@ export function AudioPlayer({
         <div
           role="dialog"
           aria-label="Now Playing"
-          className="fixed inset-0 z-50 bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+          className="fixed inset-0 z-50 bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden"
         >
-          <div className="flex items-center justify-between px-5 py-4">
+          <div
+            data-testid="now-playing-backdrop"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background: `radial-gradient(circle at 50% 18%, ${ambient.glow}, ${ambient.soft} 38%, transparent 72%)`,
+            }}
+          />
+
+          <div className="relative z-10 flex items-center justify-between px-5 py-4">
             <button
               onClick={() => setExpanded(false)}
               className="p-2 -ml-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
@@ -361,11 +468,10 @@ export function AudioPlayer({
             </span>
             <button
               onClick={() => setShowChapters((s) => !s)}
-              className={`p-2 -mr-2 cursor-pointer ${
-                showChapters
-                  ? 'text-[var(--accent)]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
+              className="p-2 -mr-2 cursor-pointer"
+              style={{
+                color: showChapters ? ambient.primary : 'var(--text-secondary)',
+              }}
               aria-label="Chapters"
             >
               <ListMusic className="w-5 h-5" />
@@ -373,8 +479,8 @@ export function AudioPlayer({
           </div>
 
           {showChapters ? (
-            <div className="flex-1 overflow-y-auto px-5 pb-6 space-y-1.5">
-              <h3 className="text-sm font-semibold text-zinc-400 mb-3">
+            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-1.5">
+              <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
                 Chapters ({session.chapters.length})
               </h3>
               {session.chapters.map((ch) => {
@@ -386,16 +492,24 @@ export function AudioPlayer({
                       seekToGlobal(ch.start);
                       setShowChapters(false);
                     }}
-                    className={`w-full text-left rounded-xl px-4 py-3 flex items-center justify-between gap-3 cursor-pointer ${
+                    className={`w-full text-left rounded-xl px-4 py-3 flex items-center justify-between gap-3 cursor-pointer border ${
                       isCurrent
-                        ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                        : 'bg-zinc-900/60 text-zinc-200 hover:bg-zinc-900'
+                        ? 'text-[var(--text-primary)]'
+                        : 'bg-[var(--bg-surface)]/80 border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-elevated)]'
                     }`}
+                    style={
+                      isCurrent
+                        ? {
+                            backgroundColor: ambient.soft,
+                            borderColor: ambient.primary,
+                          }
+                        : undefined
+                    }
                   >
                     <span className="text-sm font-medium truncate">
                       {ch.title}
                     </span>
-                    <span className="text-xs text-zinc-400 shrink-0">
+                    <span className="text-xs text-[var(--text-secondary)] shrink-0">
                       {formatTimestamp(ch.start)}
                     </span>
                   </button>
@@ -403,51 +517,102 @@ export function AudioPlayer({
               })}
             </div>
           ) : (
-            <div className="flex-1 flex flex-col justify-between px-6 pb-8 max-w-md w-full mx-auto">
-              <div className="flex-1 flex items-center justify-center py-4">
+            <div className="relative z-10 flex-1 flex flex-col justify-between px-6 pb-8 max-w-md w-full mx-auto">
+              <div className="flex-1 flex items-center justify-center py-3">
                 <img
                   src={session.coverUrl}
                   alt={session.title}
-                  className="w-64 h-64 sm:w-72 sm:h-72 rounded-3xl object-cover shadow-2xl border border-white/10 bg-zinc-900"
+                  className="w-60 h-60 sm:w-72 sm:h-72 rounded-3xl object-cover border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                  style={{
+                    boxShadow: `0 24px 60px -12px ${ambient.glow}`,
+                  }}
                 />
               </div>
 
               <div>
-                <div className="text-center mb-6">
-                  <h2 className="text-xl font-bold text-white line-clamp-2">
+                <div className="text-center mb-5">
+                  <h2 className="text-xl font-bold text-[var(--text-primary)] line-clamp-2">
                     {session.title}
                   </h2>
-                  <p className="text-sm text-zinc-400 mt-1">
+                  <p className="text-sm text-[var(--text-secondary)] mt-1">
                     {session.authorName}
                   </p>
                   {activeChapter && (
-                    <p className="text-xs text-amber-400/90 mt-1 truncate">
+                    <p
+                      className="text-xs font-medium mt-1 truncate"
+                      style={{ color: ambient.primary }}
+                    >
                       {activeChapter.title}
                     </p>
                   )}
                 </div>
 
-                {/* Scrubber */}
-                <div className="mb-6">
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(1, session.duration)}
-                    value={globalTime}
-                    onChange={(e) => seekToGlobal(Number(e.target.value))}
-                    className="w-full accent-amber-500 cursor-pointer"
-                  />
-                  <div className="flex justify-between text-xs text-zinc-400 mt-1.5 font-mono">
-                    <span>{formatTimestamp(globalTime)}</span>
-                    <span>-{formatTimestamp(Math.max(0, session.duration - globalTime))}</span>
+                {/* Chapter & Total Book Scrubbers */}
+                <div className="space-y-3 mb-5">
+                  {activeChapter && (
+                    <div>
+                      <div className="flex justify-between text-[11px] text-[var(--text-secondary)] mb-1">
+                        <span className="truncate pr-2">Chapter</span>
+                        <span className="font-mono shrink-0">
+                          {formatTimestamp(chapterElapsed)} / -
+                          {formatTimestamp(
+                            Math.max(0, chapterDuration - chapterElapsed)
+                          )}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Chapter progress"
+                        min={0}
+                        max={chapterDuration}
+                        value={chapterElapsed}
+                        onChange={(e) =>
+                          seekToGlobal(
+                            activeChapter.start + Number(e.target.value)
+                          )
+                        }
+                        style={{ accentColor: ambient.primary }}
+                        className="w-full cursor-pointer"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <input
+                      type="range"
+                      aria-label="Book progress"
+                      min={0}
+                      max={Math.max(1, session.duration)}
+                      value={globalTime}
+                      onChange={(e) => seekToGlobal(Number(e.target.value))}
+                      style={{ accentColor: ambient.primary }}
+                      className="w-full cursor-pointer"
+                    />
+                    <div className="flex justify-between text-xs text-[var(--text-secondary)] mt-1 font-mono">
+                      <span>{formatTimestamp(globalTime)}</span>
+                      <span>
+                        -{formatTimestamp(Math.max(0, session.duration - globalTime))}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
                 {/* Transport */}
-                <div className="flex items-center justify-center gap-8 mb-8">
+                <div className="flex items-center justify-center gap-4 mb-6">
                   <button
+                    type="button"
+                    onClick={handlePreviousChapter}
+                    disabled={session.chapters.length === 0}
+                    className="p-2.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+                    aria-label="Previous chapter"
+                  >
+                    <SkipBack className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => seekToGlobal(globalTime - skipBackSeconds)}
-                    className="p-3 text-[var(--text-primary)] cursor-pointer flex flex-col items-center"
+                    className="p-2.5 text-[var(--text-primary)] cursor-pointer flex flex-col items-center"
                     aria-label={`Back ${skipBackSeconds} seconds`}
                   >
                     <RotateCcw className="w-7 h-7" />
@@ -457,8 +622,13 @@ export function AudioPlayer({
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => void togglePlay()}
-                    className="w-16 h-16 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] flex items-center justify-center shadow-xl cursor-pointer"
+                    style={{
+                      backgroundColor: ambient.primary,
+                      color: 'var(--accent-contrast)',
+                    }}
+                    className="w-16 h-16 rounded-full flex items-center justify-center shadow-xl cursor-pointer"
                     aria-label={playing ? 'Pause' : 'Play'}
                   >
                     {playing ? (
@@ -469,8 +639,9 @@ export function AudioPlayer({
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => seekToGlobal(globalTime + skipForwardSeconds)}
-                    className="p-3 text-[var(--text-primary)] cursor-pointer flex flex-col items-center"
+                    className="p-2.5 text-[var(--text-primary)] cursor-pointer flex flex-col items-center"
                     aria-label={`Forward ${skipForwardSeconds} seconds`}
                   >
                     <RotateCw className="w-7 h-7" />
@@ -478,29 +649,152 @@ export function AudioPlayer({
                       {skipForwardSeconds}s
                     </span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={handleNextChapter}
+                    disabled={
+                      activeChapterIndex < 0 ||
+                      activeChapterIndex >= session.chapters.length - 1
+                    }
+                    className="p-2.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+                    aria-label="Next chapter"
+                  >
+                    <SkipForward className="w-5 h-5" />
+                  </button>
                 </div>
+
+                {/* Speed & Sleep Pickers */}
+                {showSpeedPicker && (
+                  <div
+                    role="region"
+                    aria-label="Playback speed"
+                    className="mb-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap gap-1.5 justify-center">
+                      {SPEEDS.map((s) => {
+                        const active = Math.abs(speed - s) < 0.01;
+                        return (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => {
+                              setSpeed(s);
+                              setShowSpeedPicker(false);
+                            }}
+                            style={
+                              active
+                                ? {
+                                    backgroundColor: ambient.soft,
+                                    borderColor: ambient.primary,
+                                    color: ambient.primary,
+                                  }
+                                : undefined
+                            }
+                            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border cursor-pointer ${
+                              active
+                                ? ''
+                                : 'bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {s}x
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Fine playback speed"
+                      min={0.5}
+                      max={3}
+                      step={0.05}
+                      value={speed}
+                      onChange={(e) => setSpeed(Number(e.target.value))}
+                      style={{ accentColor: ambient.primary }}
+                      className="w-full cursor-pointer"
+                    />
+                  </div>
+                )}
+
+                {showSleepPicker && (
+                  <div
+                    role="region"
+                    aria-label="Sleep timer"
+                    className="mb-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 flex flex-wrap gap-1.5 justify-center"
+                  >
+                    {SLEEP_PRESETS_MINUTES.map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => {
+                          setSleepEndOfChapter(false);
+                          setSleepUntilMs(Date.now() + mins * 60 * 1000);
+                          setShowSleepPicker(false);
+                        }}
+                        className="rounded-lg px-3 py-1.5 text-xs font-semibold border bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
+                      >
+                        {mins}m
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSleepUntilMs(null);
+                        setSleepEndOfChapter(true);
+                        setShowSleepPicker(false);
+                      }}
+                      className="rounded-lg px-3 py-1.5 text-xs font-semibold border bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
+                    >
+                      End of Chapter
+                    </button>
+                    {(sleepUntilMs || sleepEndOfChapter) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSleepUntilMs(null);
+                          setSleepEndOfChapter(false);
+                          setShowSleepPicker(false);
+                        }}
+                        className="rounded-lg px-3 py-1.5 text-xs font-semibold border border-red-500/40 text-red-400 cursor-pointer"
+                      >
+                        Off
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Speed & Sleep */}
                 <div className="flex items-center justify-between px-4">
                   <button
-                    onClick={() =>
-                      setSpeed((s) => {
-                        const idx = SPEEDS.indexOf(s);
-                        const next = idx >= 0 ? (idx + 1) % SPEEDS.length : 1;
-                        return SPEEDS[next];
-                      })
-                    }
+                    type="button"
+                    onClick={() => {
+                      setShowSleepPicker(false);
+                      setShowSpeedPicker((v) => !v);
+                    }}
                     className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
                   >
                     {speed}x Speed
                   </button>
 
                   <button
-                    onClick={cycleSleepTimer}
+                    type="button"
+                    onClick={() => {
+                      setShowSpeedPicker(false);
+                      setShowSleepPicker((v) => !v);
+                    }}
+                    style={
+                      sleepUntilMs || sleepEndOfChapter
+                        ? {
+                            backgroundColor: ambient.soft,
+                            borderColor: ambient.primary,
+                            color: ambient.primary,
+                          }
+                        : undefined
+                    }
                     className={`rounded-xl border px-4 py-2 text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
                       sleepUntilMs || sleepEndOfChapter
-                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                        : 'bg-zinc-900 border-white/10 text-zinc-200'
+                        ? ''
+                        : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)]'
                     }`}
                   >
                     <Moon className="w-3.5 h-3.5" />
