@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   ChevronDown,
   ListMusic,
   Moon,
@@ -9,9 +10,11 @@ import {
   RotateCw,
   SkipBack,
   SkipForward,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
+  AudioBookmark,
   AudioTrack,
   PlaybackSession,
   UserPreferences,
@@ -59,6 +62,12 @@ export function AudioPlayer({
   const skipForwardSeconds = preferences?.skipForwardSeconds ?? 30;
 
   const [showChapters, setShowChapters] = useState(false);
+  const [showBookmarks, setShowBookmarks] = useState(false);
+  const [bookmarks, setBookmarks] = useState<AudioBookmark[]>([]);
+  const [bookmarksLoading, setBookmarksLoading] = useState(false);
+  const [bookmarkError, setBookmarkError] = useState<string | null>(null);
+  const [bookmarkTitle, setBookmarkTitle] = useState('');
+  const [bookmarkSaving, setBookmarkSaving] = useState(false);
   const [showSpeedPicker, setShowSpeedPicker] = useState(false);
   const [showSleepPicker, setShowSleepPicker] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -91,6 +100,83 @@ export function AudioPlayer({
       applyAmbientAccent(null);
     };
   }, [session.coverUrl]);
+
+  useEffect(() => {
+    setShowBookmarks(false);
+    setBookmarks([]);
+    setBookmarkTitle('');
+    setBookmarkError(null);
+  }, [session.libraryItemId]);
+
+  useEffect(() => {
+    if (!showBookmarks) return;
+    let cancelled = false;
+    setBookmarksLoading(true);
+    setBookmarkError(null);
+
+    void api
+      .listBookmarks(session.libraryItemId)
+      .then((data) => {
+        if (!cancelled) {
+          setBookmarks(data.bookmarks);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setBookmarkError(
+            err instanceof Error ? err.message : 'Failed to load bookmarks'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setBookmarksLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showBookmarks, session.libraryItemId]);
+
+  const handleCreateBookmark = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (bookmarkSaving) return;
+    const time = Math.max(0, Math.floor(globalTime));
+    const title =
+      bookmarkTitle.trim() || `Bookmark at ${formatTimestamp(time)}`;
+    setBookmarkSaving(true);
+    setBookmarkError(null);
+    try {
+      const { bookmark } = await api.createBookmark(
+        session.libraryItemId,
+        title,
+        time
+      );
+      setBookmarks((prev) =>
+        [...prev.filter((b) => b.time !== bookmark.time), bookmark].sort(
+          (a, b) => a.time - b.time
+        )
+      );
+      setBookmarkTitle('');
+    } catch (err) {
+      setBookmarkError(
+        err instanceof Error ? err.message : 'Failed to create bookmark'
+      );
+    } finally {
+      setBookmarkSaving(false);
+    }
+  };
+
+  const handleDeleteBookmark = async (time: number) => {
+    setBookmarkError(null);
+    try {
+      await api.deleteBookmark(session.libraryItemId, time);
+      setBookmarks((prev) => prev.filter((b) => b.time !== time));
+    } catch (err) {
+      setBookmarkError(
+        err instanceof Error ? err.message : 'Failed to delete bookmark'
+      );
+    }
+  };
 
   const activeTrackIndex = useMemo(() => {
     const idx = session.tracks.findIndex(
@@ -466,19 +552,121 @@ export function AudioPlayer({
             <span className="text-xs font-medium uppercase tracking-widest text-[var(--text-secondary)]">
               Now Playing
             </span>
-            <button
-              onClick={() => setShowChapters((s) => !s)}
-              className="p-2 -mr-2 cursor-pointer"
-              style={{
-                color: showChapters ? ambient.primary : 'var(--text-secondary)',
-              }}
-              aria-label="Chapters"
-            >
-              <ListMusic className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1 -mr-2">
+              <button
+                onClick={() => {
+                  setShowChapters(false);
+                  setShowBookmarks((s) => !s);
+                }}
+                className="p-2 cursor-pointer"
+                style={{
+                  color: showBookmarks ? ambient.primary : 'var(--text-secondary)',
+                }}
+                aria-label="Bookmarks"
+              >
+                <Bookmark className="w-5 h-5" />
+              </button>
+              <button
+                onClick={() => {
+                  setShowBookmarks(false);
+                  setShowChapters((s) => !s);
+                }}
+                className="p-2 cursor-pointer"
+                style={{
+                  color: showChapters ? ambient.primary : 'var(--text-secondary)',
+                }}
+                aria-label="Chapters"
+              >
+                <ListMusic className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
-          {showChapters ? (
+          {showBookmarks ? (
+            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
+                  Bookmarks ({bookmarks.length})
+                </h3>
+                <span className="text-xs text-[var(--text-muted)]">
+                  Now at {formatTimestamp(globalTime)}
+                </span>
+              </div>
+
+              <form onSubmit={handleCreateBookmark} className="flex gap-2">
+                <input
+                  type="text"
+                  value={bookmarkTitle}
+                  onChange={(e) => setBookmarkTitle(e.target.value)}
+                  placeholder={`Note at ${formatTimestamp(globalTime)}`}
+                  aria-label="Bookmark title"
+                  className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={bookmarkSaving}
+                  aria-label="Add bookmark"
+                  style={{
+                    backgroundColor: ambient.primary,
+                    color: 'var(--accent-contrast)',
+                  }}
+                  className="rounded-xl px-4 py-2.5 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
+                >
+                  {bookmarkSaving ? 'Saving...' : 'Save'}
+                </button>
+              </form>
+
+              {bookmarkError && (
+                <p className="text-xs text-red-400">{bookmarkError}</p>
+              )}
+
+              {bookmarksLoading ? (
+                <p className="text-xs text-[var(--text-muted)] py-4 text-center">
+                  Loading bookmarks...
+                </p>
+              ) : bookmarks.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)] py-4 text-center">
+                  No bookmarks yet
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {bookmarks.map((bm) => (
+                    <div
+                      key={`${bm.libraryItemId}-${bm.time}`}
+                      className="rounded-xl bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] flex items-center gap-2 pr-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          seekToGlobal(bm.time);
+                          setShowBookmarks(false);
+                        }}
+                        className="flex-1 text-left px-4 py-3 flex items-center justify-between gap-3 cursor-pointer min-w-0"
+                      >
+                        <span className="text-sm font-medium truncate text-[var(--text-primary)]">
+                          {bm.title}
+                        </span>
+                        <span
+                          className="text-xs font-medium shrink-0"
+                          style={{ color: ambient.primary }}
+                        >
+                          {formatTimestamp(bm.time)}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBookmark(bm.time)}
+                        aria-label={`Delete bookmark ${bm.title}`}
+                        className="p-2 text-[var(--text-muted)] hover:text-red-400 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : showChapters ? (
             <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-1.5">
               <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
                 Chapters ({session.chapters.length})

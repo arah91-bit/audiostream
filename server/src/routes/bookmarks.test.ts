@@ -1,0 +1,215 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import type { AudioBookmark } from '@audiostream/shared';
+import { buildApp } from '../app.js';
+import type { AbsClient } from '../clients/abs.js';
+import type { AppConfig } from '../config.js';
+import { openDatabase } from '../db/sqlite.js';
+import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
+
+function makeTestConfig(): AppConfig {
+  return {
+    port: 0,
+    nodeEnv: 'test',
+    absUrl: 'http://abs.test',
+    absLibraryId: 'lib-1',
+    spokarrUrl: 'http://spokarr.test',
+    spokarrAdminUser: 'admin',
+    spokarrAdminPass: 'pass',
+    sessionSecret: 'test-secret-0123456789abcdef0123456789abcdef',
+    pushbulletApiKey: '',
+    dbPath: ':memory:',
+  };
+}
+
+function authCookie(config: AppConfig, userId = 'user-1'): string {
+  const sealed = sealSession(
+    {
+      absToken: `token-${userId}`,
+      user: { id: userId, username: 'alice', type: 'user' },
+    },
+    config.sessionSecret
+  );
+  return `${SESSION_COOKIE_NAME}=${sealed}`;
+}
+
+describe('bookmark proxy routes (app.inject + stubbed AbsClient)', () => {
+  const apps: FastifyInstance[] = [];
+
+  afterEach(async () => {
+    while (apps.length > 0) {
+      const app = apps.pop();
+      await app?.close();
+    }
+  });
+
+  it('requires authentication for bookmark endpoints', async () => {
+    const config = makeTestConfig();
+    const absStub = {
+      listBookmarks: vi.fn(),
+      createBookmark: vi.fn(),
+      deleteBookmark: vi.fn(),
+    } as unknown as AbsClient;
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+    });
+    apps.push(app);
+
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/items/item-1/bookmarks',
+    });
+    expect(listRes.statusCode).toBe(401);
+
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/items/item-1/bookmarks',
+      payload: { title: 'Quote', time: 120 },
+    });
+    expect(createRes.statusCode).toBe(401);
+
+    const deleteRes = await app.inject({
+      method: 'DELETE',
+      url: '/api/items/item-1/bookmarks/120',
+    });
+    expect(deleteRes.statusCode).toBe(401);
+    expect(absStub.listBookmarks).not.toHaveBeenCalled();
+  });
+
+  it('lists bookmarks for a LibraryItem via AbsClient', async () => {
+    const config = makeTestConfig();
+    const bookmarks: AudioBookmark[] = [
+      { libraryItemId: 'item-42', title: 'Bridge Four', time: 615, createdAt: 1700000000000 },
+    ];
+    const listBookmarks = vi.fn().mockResolvedValue(bookmarks);
+    const absStub = { listBookmarks } as unknown as AbsClient;
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+    });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/items/item-42/bookmarks',
+      headers: { cookie: authCookie(config, 'user-1') },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ bookmarks });
+    expect(listBookmarks).toHaveBeenCalledWith('token-user-1', 'item-42');
+  });
+
+  it('creates a bookmark for a LibraryItem and validates timestamp', async () => {
+    const config = makeTestConfig();
+    const created: AudioBookmark = {
+      libraryItemId: 'item-42',
+      title: 'Great quote',
+      time: 1245,
+      createdAt: 1700000001000,
+    };
+    const createBookmark = vi.fn().mockResolvedValue(created);
+    const absStub = { createBookmark } as unknown as AbsClient;
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+    });
+    apps.push(app);
+
+    const badRes = await app.inject({
+      method: 'POST',
+      url: '/api/items/item-42/bookmarks',
+      headers: { cookie: authCookie(config, 'user-1') },
+      payload: { title: 'Bad', time: -5 },
+    });
+    expect(badRes.statusCode).toBe(400);
+    expect(createBookmark).not.toHaveBeenCalled();
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/items/item-42/bookmarks',
+      headers: { cookie: authCookie(config, 'user-1') },
+      payload: { title: '  Great quote  ', time: 1245 },
+    });
+
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toEqual({ bookmark: created });
+    expect(createBookmark).toHaveBeenCalledWith(
+      'token-user-1',
+      'item-42',
+      'Great quote',
+      1245
+    );
+  });
+
+  it('deletes a bookmark for a LibraryItem and validates timestamp', async () => {
+    const config = makeTestConfig();
+    const deleteBookmark = vi.fn().mockResolvedValue(undefined);
+    const absStub = { deleteBookmark } as unknown as AbsClient;
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+    });
+    apps.push(app);
+
+    const badRes = await app.inject({
+      method: 'DELETE',
+      url: '/api/items/item-42/bookmarks/not-a-number',
+      headers: { cookie: authCookie(config, 'user-1') },
+    });
+    expect(badRes.statusCode).toBe(400);
+    expect(deleteBookmark).not.toHaveBeenCalled();
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/items/item-42/bookmarks/615',
+      headers: { cookie: authCookie(config, 'user-1') },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(deleteBookmark).toHaveBeenCalledWith('token-user-1', 'item-42', 615);
+  });
+
+  it('returns 502 when Audiobookshelf bookmark requests fail', async () => {
+    const config = makeTestConfig();
+    const absStub = {
+      listBookmarks: vi.fn().mockRejectedValue(new Error('ABS error')),
+      createBookmark: vi.fn().mockRejectedValue(new Error('ABS error')),
+      deleteBookmark: vi.fn().mockRejectedValue(new Error('ABS error')),
+    } as unknown as AbsClient;
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+    });
+    apps.push(app);
+
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/items/item-42/bookmarks',
+      headers: { cookie: authCookie(config, 'user-1') },
+    });
+    expect(listRes.statusCode).toBe(502);
+
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/items/item-42/bookmarks',
+      headers: { cookie: authCookie(config, 'user-1') },
+      payload: { title: 'Note', time: 10 },
+    });
+    expect(createRes.statusCode).toBe(502);
+
+    const deleteRes = await app.inject({
+      method: 'DELETE',
+      url: '/api/items/item-42/bookmarks/10',
+      headers: { cookie: authCookie(config, 'user-1') },
+    });
+    expect(deleteRes.statusCode).toBe(502);
+  });
+});
