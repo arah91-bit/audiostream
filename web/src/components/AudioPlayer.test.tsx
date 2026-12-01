@@ -1,7 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { PlaybackSession, UserPreferences } from '@audiostream/shared';
+import type {
+  CatalogBook,
+  PlaybackSession,
+  PlayQueueItem,
+  UserPreferences,
+} from '@audiostream/shared';
 import { AudioPlayer } from './AudioPlayer';
 
 function makeSession(overrides?: Partial<PlaybackSession>): PlaybackSession {
@@ -337,5 +342,125 @@ describe('AudioPlayer Now Playing sheet', () => {
     await user.click(screen.getByRole('button', { name: /^bridge four/i }));
     expect(audio.currentTime).toBe(1300);
     expect(screen.getByLabelText(/book progress/i)).toBeInTheDocument();
+  });
+
+  it('opens Queue drawer in Now Playing, reorders, removes, and clears queued items', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    );
+
+    const makeQueueItem = (
+      id: string,
+      title: string,
+      inLibrary: boolean
+    ): PlayQueueItem => {
+      const edition = {
+        asins: [`ASIN-${id}`],
+        primaryAsin: `ASIN-${id}`,
+        title,
+        narrators: ['Michael Kramer'],
+        isGraphicAudio: false,
+        isUnabridged: true,
+        isUsaRegion: true,
+        releaseDate: '2010-01-01',
+        minutes: 1000,
+        partCount: 1,
+        coverUrl: null,
+        libraryItemId: inLibrary ? `lib-${id}` : null,
+      };
+      const book: CatalogBook = {
+        id,
+        title,
+        subtitle: null,
+        authors: ['Brandon Sanderson'],
+        series: [{ title: 'Mistborn', seq: '2' }],
+        summary: null,
+        coverUrl: null,
+        inLibrary,
+        libraryItemId: inLibrary ? `lib-${id}` : null,
+        defaultEdition: edition,
+        editions: [edition],
+      };
+      return { book, edition, addedAt: 1000, source: 'series' };
+    };
+
+    const q1 = makeQueueItem('q-1', 'The Well of Ascension', false);
+    const q2 = makeQueueItem('q-2', 'The Hero of Ages', true);
+
+    const onReorderQueue = vi.fn();
+    const onRemoveFromQueue = vi.fn();
+    const onClearQueue = vi.fn();
+
+    const user = userEvent.setup();
+    render(
+      <AudioPlayer
+        session={makeSession()}
+        preferences={makePreferences()}
+        expanded
+        hideMiniPlayer
+        onClose={vi.fn()}
+        queue={[q1, q2]}
+        onReorderQueue={onReorderQueue}
+        onRemoveFromQueue={onRemoveFromQueue}
+        onClearQueue={onClearQueue}
+      />
+    );
+
+    // Open Queue drawer
+    await user.click(screen.getByRole('button', { name: /^queue/i }));
+
+    expect(screen.getByText('The Well of Ascension')).toBeInTheDocument();
+    expect(screen.getByText('The Hero of Ages')).toBeInTheDocument();
+
+    // Move second item up
+    await user.click(
+      screen.getByRole('button', { name: /move the hero of ages up/i })
+    );
+    expect(onReorderQueue).toHaveBeenCalledWith([q2, q1]);
+
+    // Remove first item
+    await user.click(
+      screen.getByRole('button', {
+        name: /remove the well of ascension from queue/i,
+      })
+    );
+    expect(onRemoveFromQueue).toHaveBeenCalledWith('q-1');
+
+    // Clear queue
+    await user.click(screen.getByRole('button', { name: /clear queue/i }));
+    expect(onClearQueue).toHaveBeenCalled();
+  });
+
+  it('fires onNearEnd at 90% / 15m remaining and onBookEnded when final track finishes', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    );
+
+    const onNearEnd = vi.fn();
+    const onBookEnded = vi.fn();
+
+    const { container } = render(
+      <AudioPlayer
+        session={makeSession({ duration: 3600, currentTime: 0 })}
+        preferences={makePreferences()}
+        expanded
+        hideMiniPlayer
+        onClose={vi.fn()}
+        onNearEnd={onNearEnd}
+        onBookEnded={onBookEnded}
+      />
+    );
+
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    // Simulate 15m remaining (2700 / 3600)
+    audio.currentTime = 2700;
+    fireEvent.timeUpdate(audio);
+    expect(onNearEnd).toHaveBeenCalledTimes(1);
+
+    // Simulate final track ending
+    fireEvent.ended(audio);
+    expect(onBookEnded).toHaveBeenCalledTimes(1);
   });
 });

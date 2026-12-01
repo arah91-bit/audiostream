@@ -9,6 +9,7 @@ import { AbsClient } from './clients/abs.js';
 import { SpokarrClient } from './clients/spokarr.js';
 import { loadConfig, type AppConfig } from './config.js';
 import { PreferencesStore } from './db/preferences-store.js';
+import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
 import { openDatabase } from './db/sqlite.js';
 import { registerAuthRoutes } from './routes/auth.js';
@@ -19,6 +20,7 @@ import { registerLibraryRoutes } from './routes/library.js';
 import { registerPlayerRoutes } from './routes/player.js';
 import { registerPreferencesRoutes } from './routes/preferences.js';
 import { registerProgressRoutes } from './routes/progress.js';
+import { registerQueueRoutes } from './routes/queue.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
 
@@ -63,6 +65,7 @@ export async function buildApp(
     options.grabPollIntervalMs
   );
   const preferencesStore = new PreferencesStore(db);
+  const queueStore = new QueueStore(db);
   const savedStore = new SavedStore(db);
 
   app.get('/api/health', async () => ({ ok: true }));
@@ -74,6 +77,7 @@ export async function buildApp(
   registerPlayerRoutes(app, abs, config, savedStore);
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config);
+  registerQueueRoutes(app, queueStore, config);
   registerSavedRoutes(app, savedStore, config);
   registerBookmarkRoutes(app, abs, config);
 

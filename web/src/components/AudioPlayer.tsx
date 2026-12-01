@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Bookmark,
   ChevronDown,
   ListMusic,
+  ListOrdered,
   Moon,
   Pause,
   Play,
@@ -17,6 +20,7 @@ import type {
   AudioBookmark,
   AudioTrack,
   PlaybackSession,
+  PlayQueueItem,
   UserPreferences,
 } from '@audiostream/shared';
 import {
@@ -36,6 +40,13 @@ interface Props {
   onExpandedChange?: (expanded: boolean) => void;
   hideMiniPlayer?: boolean;
   onPlaybackStateChange?: (state: ActivePlaybackState) => void;
+  queue?: PlayQueueItem[];
+  onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
+  onRemoveFromQueue?: (bookId: string) => void;
+  onClearQueue?: () => void;
+  onPlayQueueItem?: (item: PlayQueueItem) => void;
+  onNearEnd?: (info: { globalTime: number; duration: number }) => void;
+  onBookEnded?: () => void;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -49,6 +60,13 @@ export function AudioPlayer({
   onExpandedChange,
   hideMiniPlayer = false,
   onPlaybackStateChange,
+  queue = [],
+  onReorderQueue,
+  onRemoveFromQueue,
+  onClearQueue,
+  onPlayQueueItem,
+  onNearEnd,
+  onBookEnded,
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [internalExpanded, setInternalExpanded] = useState(false);
@@ -63,6 +81,7 @@ export function AudioPlayer({
 
   const [showChapters, setShowChapters] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
+  const [showQueue, setShowQueue] = useState(false);
   const [bookmarks, setBookmarks] = useState<AudioBookmark[]>([]);
   const [bookmarksLoading, setBookmarksLoading] = useState(false);
   const [bookmarkError, setBookmarkError] = useState<string | null>(null);
@@ -439,6 +458,17 @@ export function AudioPlayer({
             setSleepEndOfChapter(false);
           }
           setGlobalTime(nextGlobal);
+
+          if (session.duration > 0) {
+            const remaining = session.duration - nextGlobal;
+            const pct = nextGlobal / session.duration;
+            if (pct >= 0.9 || (session.duration > 900 && remaining <= 900)) {
+              onNearEnd?.({
+                globalTime: nextGlobal,
+                duration: session.duration,
+              });
+            }
+          }
         }}
         onPlay={() => {
           setPlaying(true);
@@ -457,6 +487,7 @@ export function AudioPlayer({
           } else {
             setPlaying(false);
             syncProgress(session.duration);
+            onBookEnded?.();
           }
         }}
       />
@@ -556,6 +587,33 @@ export function AudioPlayer({
               <button
                 onClick={() => {
                   setShowChapters(false);
+                  setShowBookmarks(false);
+                  setShowQueue((s) => !s);
+                }}
+                className="relative p-2 cursor-pointer"
+                style={{
+                  color: showQueue ? ambient.primary : 'var(--text-secondary)',
+                }}
+                aria-label={queue.length > 0 ? `Queue (${queue.length})` : 'Queue'}
+              >
+                <ListOrdered className="w-5 h-5" />
+                {queue.length > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center"
+                    style={{
+                      backgroundColor: ambient.primary,
+                      color: 'var(--accent-contrast)',
+                    }}
+                  >
+                    {queue.length}
+                  </span>
+                )}
+              </button>
+              <button
+                onClick={() => {
+                  setShowChapters(false);
+                  setShowQueue(false);
                   setShowBookmarks((s) => !s);
                 }}
                 className="p-2 cursor-pointer"
@@ -569,6 +627,7 @@ export function AudioPlayer({
               <button
                 onClick={() => {
                   setShowBookmarks(false);
+                  setShowQueue(false);
                   setShowChapters((s) => !s);
                 }}
                 className="p-2 cursor-pointer"
@@ -582,7 +641,122 @@ export function AudioPlayer({
             </div>
           </div>
 
-          {showBookmarks ? (
+          {showQueue ? (
+            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
+                  Up Next ({queue.length})
+                </h3>
+                {queue.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onClearQueue?.()}
+                    aria-label="Clear queue"
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-red-400 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {queue.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)] py-8 text-center">
+                  Play queue is empty. Add books with + Queue or start a series.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {queue.map((item, idx) => {
+                    const owned = Boolean(
+                      item.book.libraryItemId ??
+                        item.edition.libraryItemId ??
+                        item.book.inLibrary
+                    );
+                    const moveItem = (delta: -1 | 1) => {
+                      const targetIdx = idx + delta;
+                      if (targetIdx < 0 || targetIdx >= queue.length) return;
+                      const next = [...queue];
+                      const [moved] = next.splice(idx, 1);
+                      next.splice(targetIdx, 0, moved);
+                      onReorderQueue?.(next);
+                    };
+
+                    return (
+                      <div
+                        key={item.book.id}
+                        className="rounded-xl bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] p-2.5 flex items-center gap-2.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onPlayQueueItem?.(item);
+                            setShowQueue(false);
+                          }}
+                          className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+                        >
+                          <img
+                            src={
+                              item.edition.coverUrl ??
+                              item.book.coverUrl ??
+                              '/icon.svg'
+                            }
+                            alt={item.book.title}
+                            className="w-11 h-11 rounded-lg object-cover bg-[var(--bg-surface-elevated)] shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                              {item.book.title}
+                            </p>
+                            <p className="text-xs text-[var(--text-secondary)] truncate">
+                              {item.book.authors[0] ?? 'Unknown Author'}
+                              {item.book.series[0]
+                                ? ` · ${item.book.series[0].title}${
+                                    item.book.series[0].seq
+                                      ? ` #${item.book.series[0].seq}`
+                                      : ''
+                                  }`
+                                : ''}
+                            </p>
+                            <p className="text-[11px] text-[var(--text-muted)]">
+                              {owned ? 'In Library' : 'On Demand'}
+                            </p>
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => moveItem(-1)}
+                            disabled={idx === 0}
+                            aria-label={`Move ${item.book.title} up`}
+                            className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowUp className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => moveItem(1)}
+                            disabled={idx === queue.length - 1}
+                            aria-label={`Move ${item.book.title} down`}
+                            className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowDown className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveFromQueue?.(item.book.id)}
+                            aria-label={`Remove ${item.book.title} from queue`}
+                            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : showBookmarks ? (
             <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
