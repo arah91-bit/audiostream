@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
 import type {
-  CatalogBook,
   Edition,
   PlayQueueItem,
   PlayQueueSource,
@@ -8,23 +7,7 @@ import type {
 import type { AppConfig } from '../config.js';
 import type { QueueStore } from '../db/queue-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
-
-function isValidCatalogBook(value: unknown): value is CatalogBook {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const b = value as Record<string, unknown>;
-  return (
-    typeof b.id === 'string' &&
-    b.id.trim().length > 0 &&
-    typeof b.title === 'string' &&
-    b.title.trim().length > 0 &&
-    Array.isArray(b.authors) &&
-    Array.isArray(b.editions) &&
-    typeof b.defaultEdition === 'object' &&
-    b.defaultEdition !== null
-  );
-}
+import { isValidCatalogBook } from '../lib/validation.js';
 
 function isValidEdition(value: unknown): value is Edition {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {

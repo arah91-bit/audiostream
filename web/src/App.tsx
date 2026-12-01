@@ -8,8 +8,9 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import type {
-  AuthUser,
+import {
+  parseSeriesLabel,
+  type AuthUser,
   BrowseCategory,
   BrowseFeed,
   CatalogBook,
@@ -55,15 +56,6 @@ import {
 } from './offline/offlineStore';
 import { flushOfflineSync } from './offline/syncManager';
 import { applyTheme, getStoredTheme } from './theme';
-
-function parseSeriesLabel(raw: string): { title: string; seq: string | null } {
-  const trimmed = raw.trim();
-  const match = trimmed.match(/^(.*?)\s*#(\d+(?:\.\d+)?)\s*$/);
-  if (match) {
-    return { title: match[1].trim(), seq: match[2] };
-  }
-  return { title: trimmed, seq: null };
-}
 
 function makeDefaultPreferences(): UserPreferences {
   return {
@@ -146,6 +138,8 @@ export function App() {
   selectedBookRef.current = selectedBook;
   const queueRef = useRef<PlayQueueItem[]>(queue);
   queueRef.current = queue;
+  const savedItemsRef = useRef<SavedBook[]>(savedItems);
+  savedItemsRef.current = savedItems;
   const queueOverriddenRef = useRef<boolean>(queueOverridden);
   queueOverriddenRef.current = queueOverridden;
   const preGrabbedBookIdsRef = useRef<Set<string>>(new Set());
@@ -646,12 +640,31 @@ export function App() {
     const resolvedId = item.book.libraryItemId ?? item.edition.libraryItemId;
     if (resolvedId) {
       void playLibraryItem(resolvedId, item.book, { skipAutoSeries: true });
-    } else {
-      void handleGrabEdition(item.book.title, item.edition, item.book, {
-        playOnReady: true,
-        forcePlay: true,
-      });
+      return;
     }
+
+    const existingGrab = savedItemsRef.current.find(
+      (s) => s.id === item.book.id
+    )?.unstartedGrab;
+    if (existingGrab && existingGrab.status !== 'failed') {
+      if (existingGrab.status === 'ready' && existingGrab.libraryItemId) {
+        void playLibraryItem(existingGrab.libraryItemId, item.book, {
+          skipAutoSeries: true,
+        });
+      } else {
+        setActiveGrab(existingGrab);
+        attachGrabEventSource(existingGrab, item.book, {
+          playOnReady: true,
+          forcePlay: true,
+        });
+      }
+      return;
+    }
+
+    void handleGrabEdition(item.book.title, item.edition, item.book, {
+      playOnReady: true,
+      forcePlay: true,
+    });
   }
 
   function handleNearEnd() {
@@ -668,7 +681,7 @@ export function App() {
     preGrabbedBookIdsRef.current.add(nextItem.book.id);
     void handleGrabEdition(
       nextItem.book.title,
-      nextItem.book.defaultEdition,
+      nextItem.edition ?? nextItem.book.defaultEdition,
       nextItem.book,
       { playOnReady: false, background: true }
     );
@@ -902,10 +915,9 @@ export function App() {
     });
   }
 
-  async function handleGrabEdition(
-    title: string,
-    edition: Edition,
-    book?: CatalogBook,
+  function attachGrabEventSource(
+    job: GrabJob,
+    targetBook: CatalogBook,
     options?: { playOnReady?: boolean; background?: boolean; forcePlay?: boolean }
   ) {
     const playOnReady = options?.playOnReady ?? true;
@@ -917,6 +929,69 @@ export function App() {
     } else {
       eventSourceRef.current?.close();
     }
+
+    const es = new EventSource(`/api/jobs/${job.id}/events`, {
+      withCredentials: true,
+    });
+    if (background) {
+      preGrabEsRef.current = es;
+    } else {
+      eventSourceRef.current = es;
+    }
+
+    es.onmessage = (ev) => {
+      const updated = JSON.parse(ev.data) as GrabJob;
+      if (!background) {
+        setActiveGrab(updated);
+      }
+      upsertSavedGrab(targetBook, updated);
+      if (updated.status === 'ready' && updated.libraryItemId) {
+        es.close();
+        if (!background) {
+          setActiveGrab(null);
+        }
+        setQueue((prev) =>
+          prev.map((q) =>
+            q.book.id === targetBook.id
+              ? {
+                  ...q,
+                  book: {
+                    ...q.book,
+                    inLibrary: true,
+                    libraryItemId: updated.libraryItemId,
+                  },
+                  edition: {
+                    ...q.edition,
+                    libraryItemId: updated.libraryItemId,
+                  },
+                }
+              : q
+          )
+        );
+        if (
+          playOnReady &&
+          (forcePlay || selectedBookRef.current?.id === targetBook.id)
+        ) {
+          void playLibraryItem(updated.libraryItemId, targetBook);
+        }
+        api.home().then(setHome).catch(() => {});
+      } else if (updated.status === 'failed') {
+        es.close();
+      }
+    };
+
+    es.onerror = () => {
+      es.close();
+    };
+  }
+
+  async function handleGrabEdition(
+    title: string,
+    edition: Edition,
+    book?: CatalogBook,
+    options?: { playOnReady?: boolean; background?: boolean; forcePlay?: boolean }
+  ) {
+    const background = options?.background ?? false;
 
     const targetBook: CatalogBook = book ??
       selectedBook ?? {
@@ -939,60 +1014,7 @@ export function App() {
         setActiveGrab(job);
       }
       upsertSavedGrab(targetBook, job);
-
-      const es = new EventSource(`/api/jobs/${job.id}/events`, {
-        withCredentials: true,
-      });
-      if (background) {
-        preGrabEsRef.current = es;
-      } else {
-        eventSourceRef.current = es;
-      }
-
-      es.onmessage = (ev) => {
-        const updated = JSON.parse(ev.data) as GrabJob;
-        if (!background) {
-          setActiveGrab(updated);
-        }
-        upsertSavedGrab(targetBook, updated);
-        if (updated.status === 'ready' && updated.libraryItemId) {
-          es.close();
-          if (!background) {
-            setActiveGrab(null);
-          }
-          setQueue((prev) =>
-            prev.map((q) =>
-              q.book.id === targetBook.id
-                ? {
-                    ...q,
-                    book: {
-                      ...q.book,
-                      inLibrary: true,
-                      libraryItemId: updated.libraryItemId,
-                    },
-                    edition: {
-                      ...q.edition,
-                      libraryItemId: updated.libraryItemId,
-                    },
-                  }
-                : q
-            )
-          );
-          if (
-            playOnReady &&
-            (forcePlay || selectedBookRef.current?.id === targetBook.id)
-          ) {
-            void playLibraryItem(updated.libraryItemId, targetBook);
-          }
-          api.home().then(setHome).catch(() => {});
-        } else if (updated.status === 'failed') {
-          es.close();
-        }
-      };
-
-      es.onerror = () => {
-        es.close();
-      };
+      attachGrabEventSource(job, targetBook, options);
     } catch (err) {
       if (!background) {
         setActiveGrab({
@@ -1253,33 +1275,6 @@ export function App() {
         </div>
       )}
 
-      {/* Subtle floating progress notification if modal was closed while grabbing */}
-      {activeGrab &&
-        !selectedBook &&
-        activeGrab.status !== 'ready' && (
-          <div className="fixed bottom-24 right-4 left-4 sm:left-auto sm:w-80 z-30 rounded-2xl bg-[var(--bg-surface-elevated)] border border-[var(--accent)]/40 p-3.5 shadow-2xl backdrop-blur">
-            <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--text-primary)]">
-              <span className="flex items-center gap-2 truncate">
-                {activeGrab.status === 'failed' ? (
-                  <X className="w-4 h-4 text-red-400 shrink-0" />
-                ) : (
-                  <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)] shrink-0" />
-                )}
-                <span className="truncate">{activeGrab.title}</span>
-              </span>
-              <button
-                onClick={() => setActiveGrab(null)}
-                className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <p className="text-[11px] text-[var(--text-secondary)] mt-1">
-              {activeGrab.message}
-            </p>
-          </div>
-        )}
-
       {selectedBook && (
         <BookDetailModal
           book={selectedBook}
@@ -1322,9 +1317,9 @@ export function App() {
           preferences={preferences}
           expanded={playerExpanded}
           onExpandedChange={setPlayerExpanded}
-          hideMiniPlayer
           onPlaybackStateChange={setPlaybackState}
           queue={queue}
+          onAddToQueue={(b, ed) => void handleAddToQueue(b, ed)}
           onReorderQueue={(next) => void handleReorderQueue(next)}
           onRemoveFromQueue={(id) => void handleRemoveFromQueue(id)}
           onClearQueue={() => void handleClearQueue()}

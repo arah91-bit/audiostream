@@ -1,4 +1,4 @@
-import type { CatalogBook } from '@audiostream/shared';
+import { parseSeriesLabel, type CatalogBook } from '@audiostream/shared';
 import type { AbsRawItem, AbsUserProgress } from '../clients/abs.js';
 import type { SpokarrBook } from '../clients/spokarr.js';
 import {
@@ -7,16 +7,19 @@ import {
   type AbsMatchCandidate,
 } from './grouping.js';
 
-export function parseSeriesName(raw: string): {
-  title: string;
-  seq: string | null;
-} {
-  const trimmed = raw.trim();
-  const match = trimmed.match(/^(.*?)\s*#(\d+(?:\.\d+)?)\s*$/);
-  if (match) {
-    return { title: match[1].trim(), seq: match[2] };
+export function toAbsMatchCandidates(items: AbsRawItem[]): AbsMatchCandidate[] {
+  const seen = new Set<string>();
+  const candidates: AbsMatchCandidate[] = [];
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    candidates.push({
+      id: item.id,
+      title: item.media?.metadata?.title ?? '',
+      authorName: item.media?.metadata?.authorName ?? '',
+    });
   }
-  return { title: trimmed, seq: null };
+  return candidates;
 }
 
 export function buildUnmatchedAbsCatalogBook(item: AbsRawItem): CatalogBook {
@@ -27,7 +30,7 @@ export function buildUnmatchedAbsCatalogBook(item: AbsRawItem): CatalogBook {
     ? Math.round(item.media.duration / 60)
     : null;
   const parsedSeries = meta.seriesName
-    ? [parseSeriesName(meta.seriesName)]
+    ? [parseSeriesLabel(meta.seriesName)]
     : [];
 
   return {
@@ -65,11 +68,7 @@ export function mergeAndAnnotateCatalog(
   absRaw: AbsRawItem[],
   progressMap: Map<string, AbsUserProgress>
 ): CatalogBook[] {
-  const absCandidates: AbsMatchCandidate[] = absRaw.map((item) => ({
-    id: item.id,
-    title: item.media?.metadata?.title ?? '',
-    authorName: item.media?.metadata?.authorName ?? '',
-  }));
+  const absCandidates = toAbsMatchCandidates(absRaw);
 
   const catalog = groupCatalogBooks(spokarrRaw, absCandidates);
   const matchedIds = new Set(
@@ -132,7 +131,7 @@ export function filterSeriesCatalogInputs(
     if (!rawSeries) return false;
     return rawSeries
       .split(',')
-      .some((entry) => normalizeKey(parseSeriesName(entry).title) === targetKey);
+      .some((entry) => normalizeKey(parseSeriesLabel(entry).title) === targetKey);
   });
   return { spokarr, abs };
 }

@@ -226,3 +226,18 @@ export interface OfflineDownloadRecord {
   totalBytes: number;
   downloadedAt: number;
 }
+
+/**
+ * Parses a series label like "The Stormlight Archive #1" into its base title and sequence number.
+ */
+export function parseSeriesLabel(raw: string): {
+  title: string;
+  seq: string | null;
+} {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(.*?)\s*#(\d+(?:\.\d+)?)\s*$/);
+  if (match) {
+    return { title: match[1].trim(), seq: match[2] };
+  }
+  return { title: trimmed, seq: null };
+}

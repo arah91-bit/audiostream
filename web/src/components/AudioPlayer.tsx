@@ -22,6 +22,8 @@ import {
 import type {
   AudioBookmark,
   AudioTrack,
+  CatalogBook,
+  Edition,
   PlaybackSession,
   PlayQueueItem,
   UserPreferences,
@@ -41,9 +43,9 @@ interface Props {
   preferences?: UserPreferences;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
-  hideMiniPlayer?: boolean;
   onPlaybackStateChange?: (state: ActivePlaybackState) => void;
   queue?: PlayQueueItem[];
+  onAddToQueue?: (book: CatalogBook, edition: Edition) => void;
   onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
   onRemoveFromQueue?: (bookId: string) => void;
   onClearQueue?: () => void;
@@ -72,9 +74,9 @@ export function AudioPlayer({
   preferences,
   expanded: controlledExpanded,
   onExpandedChange,
-  hideMiniPlayer = false,
   onPlaybackStateChange,
   queue = [],
+  onAddToQueue,
   onReorderQueue,
   onRemoveFromQueue,
   onClearQueue,
@@ -101,6 +103,9 @@ export function AudioPlayer({
   const [showChapters, setShowChapters] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
+  const [queueSearchQuery, setQueueSearchQuery] = useState('');
+  const [queueSearchResults, setQueueSearchResults] = useState<CatalogBook[] | null>(null);
+  const [queueSearching, setQueueSearching] = useState(false);
   const [bookmarks, setBookmarks] = useState<AudioBookmark[]>([]);
   const [bookmarksLoading, setBookmarksLoading] = useState(false);
   const [bookmarkError, setBookmarkError] = useState<string | null>(null);
@@ -112,6 +117,11 @@ export function AudioPlayer({
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [globalTime, setGlobalTime] = useState(session.currentTime);
   const [speed, setSpeed] = useState(preferences?.defaultSpeed ?? 1);
+  useEffect(() => {
+    if (preferences?.defaultSpeed !== undefined) {
+      setSpeed(preferences.defaultSpeed);
+    }
+  }, [preferences?.defaultSpeed]);
   const [sleepUntilMs, setSleepUntilMs] = useState<number | null>(null);
   const [sleepEndOfChapter, setSleepEndOfChapter] = useState(false);
   const [ambient, setAmbient] = useState<AmbientAccent>(() =>
@@ -534,70 +544,6 @@ export function AudioPlayer({
         }}
       />
 
-      {/* Persistent Mini-Player (hidden when bottom-bar Now Playing launcher is active) */}
-      {!expanded && !hideMiniPlayer && (
-        <div className="fixed bottom-0 inset-x-0 z-30 pb-[env(safe-area-inset-bottom)] bg-[#121724]/95 backdrop-blur-lg border-t border-white/10">
-          <div className="h-0.5 w-full bg-zinc-800">
-            <div
-              className="h-full bg-amber-500 transition-all"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-          <div className="max-w-3xl mx-auto px-4 py-2.5 flex items-center gap-3">
-            <button
-              onClick={() => setExpanded(true)}
-              className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
-            >
-              <img
-                src={session.coverUrl}
-                alt={session.title}
-                className="w-11 h-11 rounded-lg object-cover bg-zinc-800 shrink-0"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-white truncate">
-                  {session.title}
-                </p>
-                <p className="text-xs text-zinc-400 truncate">
-                  {needsTapToPlay
-                    ? 'Ready — Tap Play to start'
-                    : activeChapter?.title ?? session.authorName}
-                </p>
-              </div>
-            </button>
-
-            <button
-              onClick={() => void togglePlay()}
-              className={`h-10 px-3.5 rounded-full flex items-center justify-center gap-1.5 font-semibold text-xs transition cursor-pointer shrink-0 ${
-                needsTapToPlay
-                  ? 'bg-amber-500 text-zinc-950 animate-pulse'
-                  : 'bg-white text-zinc-950 hover:bg-zinc-200'
-              }`}
-              aria-label={playing ? 'Pause' : 'Play'}
-            >
-              {playing ? (
-                <Pause className="w-4 h-4 fill-current" />
-              ) : (
-                <>
-                  <Play className="w-4 h-4 fill-current" />
-                  {needsTapToPlay && <span>Tap to Play</span>}
-                </>
-              )}
-            </button>
-
-            <button
-              onClick={() => {
-                syncProgress(globalTime);
-                onClose();
-              }}
-              className="p-2 text-zinc-400 hover:text-white cursor-pointer"
-              aria-label="Close player"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Full Screen Player */}
       {expanded && (
         <div
@@ -726,6 +672,97 @@ export function AudioPlayer({
                   </button>
                 )}
               </div>
+
+              {onAddToQueue && (
+                <div className="space-y-2">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const trimmed = queueSearchQuery.trim();
+                      if (!trimmed) {
+                        setQueueSearchResults(null);
+                        return;
+                      }
+                      setQueueSearching(true);
+                      void api
+                        .search(trimmed)
+                        .then((res) => setQueueSearchResults(res.items))
+                        .catch(() => setQueueSearchResults([]))
+                        .finally(() => setQueueSearching(false));
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      type="search"
+                      value={queueSearchQuery}
+                      onChange={(e) => {
+                        setQueueSearchQuery(e.target.value);
+                        if (!e.target.value.trim()) {
+                          setQueueSearchResults(null);
+                        }
+                      }}
+                      placeholder="Search catalog to add..."
+                      aria-label="Search catalog to add to queue"
+                      className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={queueSearching}
+                      style={{
+                        backgroundColor: ambient.primary,
+                        color: 'var(--accent-contrast)',
+                      }}
+                      className="rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
+                    >
+                      {queueSearching ? 'Searching...' : 'Search'}
+                    </button>
+                  </form>
+
+                  {queueSearchResults && (
+                    <div className="space-y-1.5 rounded-xl bg-[var(--bg-surface)]/50 border border-[var(--border-subtle)] p-2">
+                      {queueSearchResults.length === 0 ? (
+                        <p className="text-xs text-[var(--text-muted)] py-2 text-center">
+                          No matching books found.
+                        </p>
+                      ) : (
+                        queueSearchResults.slice(0, 6).map((book) => {
+                          const alreadyQueued = queue.some(
+                            (q) => q.book.id === book.id
+                          );
+                          return (
+                            <div
+                              key={book.id}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                                  {book.title}
+                                </p>
+                                <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                                  {book.authors[0] ?? 'Unknown Author'}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={alreadyQueued}
+                                onClick={() => {
+                                  onAddToQueue(book, book.defaultEdition);
+                                  setQueueSearchResults(null);
+                                  setQueueSearchQuery('');
+                                }}
+                                aria-label={`Add ${book.title} to queue`}
+                                className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40 cursor-pointer shrink-0"
+                              >
+                                {alreadyQueued ? 'In Queue' : '+ Queue'}
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {queue.length === 0 ? (
                 <p className="text-xs text-[var(--text-muted)] py-8 text-center">

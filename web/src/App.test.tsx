@@ -973,8 +973,8 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     };
   }
 
-  function stubQueueFetch() {
-    let queueState: PlayQueueState = {
+  function stubQueueFetch(initialQueueState?: PlayQueueState) {
+    let queueState: PlayQueueState = initialQueueState ?? {
       items: [],
       overridden: false,
       updatedAt: 0,
@@ -1252,6 +1252,69 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
         '/api/jobs/grab',
         expect.objectContaining({ method: 'POST' })
       );
+    });
+  });
+
+  it('pre-grabs nextItem.edition and avoids duplicate grab when advancing to an already in-flight queued book', async () => {
+    const customBook = makeSeriesBook('cat-2', 'Words of Radiance', '2', null);
+    const chosenEdition = {
+      ...customBook.defaultEdition,
+      asins: ['ASIN-GA-CUSTOM'],
+      primaryAsin: 'ASIN-GA-CUSTOM',
+      isGraphicAudio: true,
+    };
+    const { grabCalls } = stubQueueFetch({
+      items: [
+        {
+          book: customBook,
+          edition: chosenEdition,
+          addedAt: 1000,
+          source: 'manual',
+        },
+      ],
+      overridden: true,
+      updatedAt: 1000,
+    });
+    const user = userEvent.setup();
+
+    const { container } = render(<App />);
+
+    // Play The Way of Kings (owned)
+    await user.click(
+      await screen.findByRole('button', { name: /The Way of Kings/i })
+    );
+    const kingsDialog = await screen.findByRole('dialog', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(within(kingsDialog).getByRole('button', { name: /^Play$/i }));
+
+    const audio = await waitFor(() => {
+      const el = container.querySelector('audio');
+      if (!el) throw new Error('no audio');
+      return el;
+    });
+
+    // Near end -> pre-grabs nextItem.edition (ASIN-GA-CUSTOM), not defaultEdition
+    await act(async () => {
+      audio.currentTime = 2700;
+      fireEvent.timeUpdate(audio);
+    });
+
+    await waitFor(() => {
+      expect(grabCalls).toHaveLength(1);
+    });
+    expect(grabCalls[0]).toEqual({
+      title: 'Words of Radiance',
+      asins: ['ASIN-GA-CUSTOM'],
+    });
+
+    // Book ends while pre-grab is still in flight -> must NOT trigger a duplicate grab
+    await act(async () => {
+      fireEvent.ended(audio);
+    });
+
+    await waitFor(() => {
+      expect(grabCalls).toHaveLength(1);
     });
   });
 });
