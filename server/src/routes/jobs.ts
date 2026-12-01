@@ -1,16 +1,49 @@
 import type { FastifyInstance } from 'fastify';
+import type { CatalogBook, Edition } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
+import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
+
+function fallbackCatalogBook(title: string, asins: string[]): CatalogBook {
+  const edition: Edition = {
+    asins,
+    primaryAsin: asins[0],
+    title,
+    narrators: [],
+    isGraphicAudio: false,
+    isUnabridged: false,
+    isUsaRegion: false,
+    releaseDate: null,
+    minutes: null,
+    partCount: asins.length,
+    coverUrl: null,
+    libraryItemId: null,
+  };
+  return {
+    id: `grab::${asins[0]}`,
+    title,
+    subtitle: null,
+    authors: [],
+    series: [],
+    summary: null,
+    coverUrl: null,
+    inLibrary: false,
+    libraryItemId: null,
+    defaultEdition: edition,
+    editions: [edition],
+  };
+}
 
 export function registerJobRoutes(
   app: FastifyInstance,
   orchestrator: GrabOrchestrator,
-  config: AppConfig
+  config: AppConfig,
+  savedStore?: SavedStore
 ): void {
   const requireAuth = makeAuthGuard(config);
 
-  app.post<{ Body: { title?: string; asins?: string[] } }>(
+  app.post<{ Body: { title?: string; asins?: string[]; book?: CatalogBook } }>(
     '/api/jobs/grab',
     { preHandler: requireAuth },
     async (request, reply) => {
@@ -26,6 +59,30 @@ export function registerJobRoutes(
         asins,
         request.session!.user.username
       );
+
+      if (savedStore) {
+        const userId = request.session!.user.id;
+        const rawBook = request.body?.book;
+        const targetBook =
+          rawBook && typeof rawBook.id === 'string' && rawBook.id.trim()
+            ? rawBook
+            : fallbackCatalogBook(title, asins);
+
+        savedStore.upsertGrab(userId, targetBook, job);
+        let unsubscribe = () => {};
+        unsubscribe = orchestrator.subscribe(job.id, (updated) => {
+          try {
+            savedStore.upsertGrab(userId, targetBook, updated);
+          } catch {
+            unsubscribe();
+            return;
+          }
+          if (updated.status === 'ready' || updated.status === 'failed') {
+            unsubscribe();
+          }
+        });
+      }
+
       return { job };
     }
   );

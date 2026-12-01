@@ -1,7 +1,14 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { HomeFeed, PlaybackSession, UserPreferences } from '@audiostream/shared';
+import type {
+  CatalogBook,
+  GrabJob,
+  HomeFeed,
+  PlaybackSession,
+  SavedBook,
+  UserPreferences,
+} from '@audiostream/shared';
 import { App } from './App';
 
 function makeHomeFeed(): HomeFeed {
@@ -111,6 +118,7 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
     updatedAt: 0,
     ...initialPrefs,
   };
+  let saved: SavedBook[] = [];
 
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString();
@@ -136,10 +144,87 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
       return new Response(JSON.stringify(makeHomeFeed()), { status: 200 });
     }
 
+    if (url === '/api/saved' && (!init?.method || init.method === 'GET')) {
+      return new Response(JSON.stringify({ items: saved }), { status: 200 });
+    }
+
+    if (url === '/api/saved' && init?.method === 'POST') {
+      const { book } = JSON.parse(String(init.body ?? '{}')) as { book: CatalogBook };
+      const now = Date.now();
+      const existing = saved.find((s) => s.id === book.id);
+      const item: SavedBook = existing
+        ? { ...existing, book, isBookmarked: true, updatedAt: now }
+        : {
+            id: book.id,
+            book,
+            isBookmarked: true,
+            unstartedGrab: null,
+            savedAt: now,
+            updatedAt: now,
+          };
+      saved = [item, ...saved.filter((s) => s.id !== book.id)];
+      return new Response(JSON.stringify({ item }), { status: 200 });
+    }
+
+    if (url.startsWith('/api/saved/') && init?.method === 'DELETE') {
+      const bookId = decodeURIComponent(url.slice('/api/saved/'.length));
+      const existing = saved.find((s) => s.id === bookId);
+      if (existing?.unstartedGrab) {
+        const updated: SavedBook = { ...existing, isBookmarked: false };
+        saved = saved.map((s) => (s.id === bookId ? updated : s));
+        return new Response(JSON.stringify({ ok: true, item: updated }), { status: 200 });
+      }
+      saved = saved.filter((s) => s.id !== bookId);
+      return new Response(JSON.stringify({ ok: true, item: null }), { status: 200 });
+    }
+
+    if (url === '/api/jobs/grab' && init?.method === 'POST') {
+      const { title, asins, book } = JSON.parse(String(init.body ?? '{}')) as {
+        title: string;
+        asins: string[];
+        book?: CatalogBook;
+      };
+      const job: GrabJob = {
+        id: 'job-1',
+        title,
+        asins,
+        status: 'searching',
+        progress: 0,
+        message: 'Searching for audiobook…',
+        libraryItemId: null,
+      };
+      if (book) {
+        const now = Date.now();
+        const existing = saved.find((s) => s.id === book.id);
+        const item: SavedBook = existing
+          ? { ...existing, unstartedGrab: job, updatedAt: now }
+          : {
+              id: book.id,
+              book,
+              isBookmarked: false,
+              unstartedGrab: job,
+              savedAt: now,
+              updatedAt: now,
+            };
+        saved = [item, ...saved.filter((s) => s.id !== book.id)];
+      }
+      return new Response(JSON.stringify({ job }), { status: 200 });
+    }
+
     if (url === '/api/player/item-1/play' && init?.method === 'POST') {
       return new Response(JSON.stringify({ session: makePlaybackSession() }), {
         status: 200,
       });
+    }
+
+    if (url === '/api/player/abs-item-77/play' && init?.method === 'POST') {
+      saved = saved.filter((s) => s.unstartedGrab?.libraryItemId !== 'abs-item-77');
+      return new Response(
+        JSON.stringify({
+          session: { ...makePlaybackSession(), libraryItemId: 'abs-item-77' },
+        }),
+        { status: 200 }
+      );
     }
 
     return new Response(JSON.stringify({}), { status: 200 });
@@ -283,5 +368,169 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(within(dialog).getByRole('button', { name: /^Play$/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Mark Finished/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Reset Progress/i })).toBeInTheDocument();
+  });
+
+  it('bookmarks and unsaves a CatalogBook from BookDetailModal and displays it in the Saved tab', async () => {
+    const { fetchMock } = stubApiFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    const bookTrigger = await screen.findByRole('button', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(bookTrigger);
+
+    const dialog = await screen.findByRole('dialog', { name: /The Way of Kings/i });
+    await user.click(within(dialog).getByRole('button', { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole('button', { name: /^Saved$/i })
+      ).toBeInTheDocument();
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/saved',
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    await user.click(within(dialog).getByRole('button', { name: /^Close$/i }));
+    await user.click(screen.getByRole('button', { name: /^Saved$/i }));
+
+    expect(await screen.findByText('The Way of Kings')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: /Offline Downloads/i })
+    ).toBeInTheDocument();
+
+    // Re-open from Saved and unsave
+    await user.click(
+      screen.getByRole('button', { name: /The Way of Kings.*Brandon Sanderson/i })
+    );
+    const savedDialog = await screen.findByRole('dialog', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(within(savedDialog).getByRole('button', { name: /^Saved$/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/saved/cat-1',
+        expect.objectContaining({ method: 'DELETE' })
+      );
+    });
+  });
+
+  it('surfaces triggered GrabJob in Saved with live SSE progress, Ready state, and clears it on Play', async () => {
+    const instances: Array<{
+      onmessage: ((ev: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      close: () => void;
+    }> = [];
+    class MockEventSource {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      close = vi.fn();
+      constructor() {
+        instances.push(this);
+      }
+    }
+    vi.stubGlobal('EventSource', MockEventSource);
+
+    const unownedHome = makeHomeFeed();
+    unownedHome.discoverRows[0].items[0] = {
+      ...unownedHome.discoverRows[0].items[0],
+      inLibrary: false,
+      libraryItemId: null,
+      defaultEdition: {
+        ...unownedHome.discoverRows[0].items[0].defaultEdition,
+        libraryItemId: null,
+      },
+      editions: [
+        {
+          ...unownedHome.discoverRows[0].items[0].editions[0],
+          libraryItemId: null,
+        },
+      ],
+    };
+
+    const { fetchMock } = stubApiFetch();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/home') {
+        return new Response(JSON.stringify(unownedHome), { status: 200 });
+      }
+      return baseImpl(input, init);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    const bookTrigger = await screen.findByRole('button', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(bookTrigger);
+
+    const dialog = await screen.findByRole('dialog', { name: /The Way of Kings/i });
+    await user.click(within(dialog).getByRole('button', { name: /Import & Play/i }));
+
+    // Close modal and switch to Saved tab
+    await user.click(within(dialog).getByRole('button', { name: /^Close$/i }));
+    await user.click(screen.getByRole('button', { name: /^Saved$/i }));
+
+    const main = screen.getByRole('main');
+    expect(
+      await within(main).findByText('The Way of Kings')
+    ).toBeInTheDocument();
+    expect(within(main).getByText(/Searching/i)).toBeInTheDocument();
+
+    // Emit SSE downloading 45%
+    act(() => {
+      instances[0]?.onmessage?.(
+        new MessageEvent('message', {
+          data: JSON.stringify({
+            id: 'job-1',
+            title: 'The Way of Kings',
+            asins: ['B003ZWFO7E'],
+            status: 'downloading',
+            progress: 45,
+            message: 'Downloading (45%)…',
+            libraryItemId: null,
+          }),
+        })
+      );
+    });
+
+    expect(await screen.findByText(/Downloading 45%/i)).toBeInTheDocument();
+
+    // Emit SSE ready
+    act(() => {
+      instances[0]?.onmessage?.(
+        new MessageEvent('message', {
+          data: JSON.stringify({
+            id: 'job-1',
+            title: 'The Way of Kings',
+            asins: ['B003ZWFO7E'],
+            status: 'ready',
+            progress: 100,
+            message: 'Ready to play!',
+            libraryItemId: 'abs-item-77',
+          }),
+        })
+      );
+    });
+
+    expect(await screen.findByText(/^Ready$/i)).toBeInTheDocument();
+    const playBtn = screen.getByRole('button', { name: /^Play$/i });
+    await user.click(playBtn);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/player/abs-item-77/play',
+        expect.objectContaining({ method: 'POST' })
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/^Ready$/i)).not.toBeInTheDocument();
+    });
   });
 });

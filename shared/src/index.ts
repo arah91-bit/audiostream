@@ -129,3 +129,12 @@ export type UserPreferencesPatch = Partial<
     'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds'
   >
 >;
+
+export interface SavedBook {
+  id: string;
+  book: CatalogBook;
+  isBookmarked: boolean;
+  unstartedGrab: GrabJob | null;
+  savedAt: number;
+  updatedAt: number;
+}

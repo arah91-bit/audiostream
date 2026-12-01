@@ -2,12 +2,14 @@ import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import type { AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
+import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 
 export function registerPlayerRoutes(
   app: FastifyInstance,
   abs: AbsClient,
-  config: AppConfig
+  config: AppConfig,
+  savedStore?: SavedStore
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -18,6 +20,10 @@ export function registerPlayerRoutes(
       try {
         const session = await abs.startPlayback(
           request.session!.absToken,
+          request.params.itemId
+        );
+        savedStore?.clearUnstartedGrabByLibraryItemId(
+          request.session!.user.id,
           request.params.itemId
         );
         return { session };

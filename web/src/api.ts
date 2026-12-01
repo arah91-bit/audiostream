@@ -4,6 +4,7 @@ import type {
   GrabJob,
   HomeFeed,
   PlaybackSession,
+  SavedBook,
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
@@ -38,11 +39,22 @@ export const api = {
     jsonFetch<{ items: CatalogBook[] }>(
       `/api/search?q=${encodeURIComponent(q)}`
     ),
-  startGrab: (title: string, asins: string[]) =>
+  startGrab: (title: string, asins: string[], book?: CatalogBook) =>
     jsonFetch<{ job: GrabJob }>('/api/jobs/grab', {
       method: 'POST',
-      body: JSON.stringify({ title, asins }),
+      body: JSON.stringify({ title, asins, ...(book ? { book } : {}) }),
     }),
+  getSaved: () => jsonFetch<{ items: SavedBook[] }>('/api/saved'),
+  saveBook: (book: CatalogBook) =>
+    jsonFetch<{ item: SavedBook }>('/api/saved', {
+      method: 'POST',
+      body: JSON.stringify({ book }),
+    }),
+  unsaveBook: (bookId: string) =>
+    jsonFetch<{ ok: boolean; item: SavedBook | null }>(
+      `/api/saved/${encodeURIComponent(bookId)}`,
+      { method: 'DELETE' }
+    ),
   startPlay: (itemId: string) =>
     jsonFetch<{ session: PlaybackSession }>(`/api/player/${itemId}/play`, {
       method: 'POST',
