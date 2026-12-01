@@ -156,6 +156,18 @@ export class AbsClient {
     return (data.book ?? []).map((b) => b.libraryItem).filter(Boolean);
   }
 
+  async getLibraryItems(token: string, limit = 500): Promise<AbsRawItem[]> {
+    const res = await fetch(
+      `${this.baseUrl}/api/libraries/${this.libraryId}/items?limit=${limit}`,
+      { headers: this.headers(token) }
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: AbsRawItem[];
+    };
+    return data.results ?? [];
+  }
+
   async getItem(token: string, itemId: string): Promise<LibraryItem | null> {
     const [res, progressMap] = await Promise.all([
       fetch(`${this.baseUrl}/api/items/${itemId}?expanded=1`, {

@@ -1,7 +1,14 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { HomeFeed, PlaybackSession, UserPreferences } from '@audiostream/shared';
+import type {
+  BrowseCategoryResponse,
+  BrowseFeed,
+  CatalogBook,
+  HomeFeed,
+  PlaybackSession,
+  UserPreferences,
+} from '@audiostream/shared';
 import { App } from './App';
 
 function makeHomeFeed(): HomeFeed {
@@ -283,5 +290,205 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(within(dialog).getByRole('button', { name: /^Play$/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Mark Finished/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Reset Progress/i })).toBeInTheDocument();
+  });
+});
+
+function makeCatalogBook(overrides: Partial<CatalogBook> & { id: string; title: string }): CatalogBook {
+  const { id, title, ...rest } = overrides;
+  return {
+    id,
+    title,
+    subtitle: null,
+    authors: ['Andy Weir'],
+    series: [],
+    summary: '<p>A lone astronaut must save Earth.</p>',
+    coverUrl: 'https://example.com/cover.jpg',
+    inLibrary: false,
+    libraryItemId: null,
+    defaultEdition: {
+      asins: ['B08G9PRS1K'],
+      primaryAsin: 'B08G9PRS1K',
+      title,
+      narrators: ['Ray Porter'],
+      isGraphicAudio: false,
+      isUnabridged: true,
+      isUsaRegion: true,
+      releaseDate: '2021-05-04',
+      minutes: 970,
+      partCount: 1,
+      coverUrl: 'https://example.com/cover.jpg',
+      libraryItemId: null,
+    },
+    editions: [],
+    ...rest,
+  };
+}
+
+function stubBrowseFetch() {
+  const ownedBook = makeHomeFeed().discoverRows[0].items[0];
+  const unownedBook = makeCatalogBook({
+    id: 'andy weir::project hail mary',
+    title: 'Project Hail Mary',
+    authors: ['Andy Weir'],
+    inLibrary: false,
+    libraryItemId: null,
+  });
+  const fantasyUnowned = makeCatalogBook({
+    id: 'patrick rothfuss::the name of the wind',
+    title: 'The Name of the Wind',
+    authors: ['Patrick Rothfuss'],
+    inLibrary: false,
+    libraryItemId: null,
+  });
+
+  const browseFeed: BrowseFeed = {
+    categories: [
+      { id: 'fantasy', label: 'Fantasy', query: 'fantasy' },
+      { id: 'sci-fi', label: 'Sci-Fi', query: 'science fiction' },
+    ],
+    sections: [
+      {
+        id: 'top-picks',
+        title: 'Top Picks',
+        items: [ownedBook, unownedBook],
+      },
+    ],
+  };
+
+  const fantasyResponse: BrowseCategoryResponse = {
+    category: { id: 'fantasy', label: 'Fantasy', query: 'fantasy' },
+    items: [ownedBook, fantasyUnowned],
+  };
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+
+    if (url === '/api/auth/me') {
+      return new Response(
+        JSON.stringify({ user: { id: 'u1', username: 'alice', type: 'user' } }),
+        { status: 200 }
+      );
+    }
+    if (url === '/api/preferences') {
+      return new Response(
+        JSON.stringify({
+          preferences: {
+            theme: 'dark',
+            defaultSpeed: 1,
+            skipForwardSeconds: 30,
+            skipBackSeconds: 15,
+            updatedAt: 0,
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (url === '/api/home') {
+      return new Response(JSON.stringify(makeHomeFeed()), { status: 200 });
+    }
+    if (url === '/api/browse') {
+      return new Response(JSON.stringify(browseFeed), { status: 200 });
+    }
+    if (url === '/api/browse/categories/fantasy') {
+      return new Response(JSON.stringify(fantasyResponse), { status: 200 });
+    }
+    if (url.startsWith('/api/search?q=')) {
+      return new Response(JSON.stringify({ items: [unownedBook] }), {
+        status: 200,
+      });
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  });
+
+  vi.stubGlobal('fetch', fetchMock);
+  return { fetchMock };
+}
+
+describe('Catalog-First Browse tab', () => {
+  it('renders search bar, genre chips, discover sections, and subtle green inLibrary checkmarks', async () => {
+    stubBrowseFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+
+    expect(
+      screen.getByPlaceholderText(/search any audiobook/i)
+    ).toBeInTheDocument();
+
+    // Genre chips & discover section load from /api/browse
+    expect(
+      await screen.findByRole('button', { name: 'Fantasy' })
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sci-Fi' })).toBeInTheDocument();
+    expect(screen.getByText('Top Picks')).toBeInTheDocument();
+
+    // Both owned and unowned books are shown without a local-library-only wall
+    expect(screen.getByText('The Way of Kings')).toBeInTheDocument();
+    expect(screen.getByText('Project Hail Mary')).toBeInTheDocument();
+
+    // Only owned book has the subtle green inLibrary checkmark
+    const checks = screen.getAllByLabelText('In library');
+    expect(checks).toHaveLength(1);
+  });
+
+  it('filters catalog by genre chip and opens CatalogBook detail sheet on tap', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+    const fantasyChip = await screen.findByRole('button', { name: 'Fantasy' });
+    await user.click(fantasyChip);
+
+    expect(
+      await screen.findByText('The Name of the Wind')
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/browse/categories/fantasy',
+      expect.anything()
+    );
+
+    // Tap unowned CatalogBook card -> opens detail sheet with Import & Play
+    await user.click(
+      screen.getByRole('button', { name: /The Name of the Wind/i })
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: /The Name of the Wind/i,
+    });
+    expect(dialog).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: /Import & Play/i })
+    ).toBeInTheDocument();
+  });
+
+  it('searches full catalog and opens CatalogBook detail sheet on result tap', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+    const searchInput = screen.getByPlaceholderText(/search any audiobook/i);
+    await user.type(searchInput, 'Project');
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/search?q=Project',
+        expect.anything()
+      );
+    });
+
+    const resultBtn = await screen.findByRole('button', {
+      name: /Project Hail Mary/i,
+    });
+    await user.click(resultBtn);
+
+    const dialog = await screen.findByRole('dialog', {
+      name: /Project Hail Mary/i,
+    });
+    expect(dialog).toBeInTheDocument();
   });
 });

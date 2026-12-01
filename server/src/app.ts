@@ -11,6 +11,7 @@ import { loadConfig, type AppConfig } from './config.js';
 import { PreferencesStore } from './db/preferences-store.js';
 import { openDatabase } from './db/sqlite.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerBrowseRoutes } from './routes/browse.js';
 import { registerJobRoutes } from './routes/jobs.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { registerPlayerRoutes } from './routes/player.js';
@@ -59,6 +60,7 @@ export async function buildApp(
 
   registerAuthRoutes(app, abs, config);
   registerLibraryRoutes(app, abs, spokarr, config);
+  registerBrowseRoutes(app, abs, spokarr, config);
   registerJobRoutes(app, orchestrator, config);
   registerPlayerRoutes(app, abs, config);
   registerPreferencesRoutes(app, preferencesStore, config);

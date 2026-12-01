@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
-  CheckCircle2,
   Headphones,
   Loader2,
   Play,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
 import type {
   AuthUser,
+  BrowseCategory,
+  BrowseFeed,
   CatalogBook,
   Edition,
   GrabJob,
@@ -28,6 +28,8 @@ import {
   type ActivePlaybackState,
   type NavTab,
 } from './components/BottomNav';
+import { BrowseView } from './components/BrowseView';
+import { CatalogCard } from './components/CatalogCard';
 import { LoginView } from './components/LoginView';
 import { SettingsView } from './components/SettingsView';
 import { applyTheme, getStoredTheme } from './theme';
@@ -54,6 +56,16 @@ export function App() {
 
   const [home, setHome] = useState<HomeFeed | null>(null);
   const [loadingHome, setLoadingHome] = useState(false);
+
+  const [browseFeed, setBrowseFeed] = useState<BrowseFeed | null>(null);
+  const [loadingBrowse, setLoadingBrowse] = useState(false);
+  const [activeCategory, setActiveCategory] = useState<BrowseCategory | null>(
+    null
+  );
+  const [categoryResults, setCategoryResults] = useState<CatalogBook[] | null>(
+    null
+  );
+  const [loadingCategory, setLoadingCategory] = useState(false);
 
   const [query, setQuery] = useState('');
   const [searchResults, setSearchResults] = useState<CatalogBook[] | null>(
@@ -109,6 +121,40 @@ export function App() {
       .catch(() => {})
       .finally(() => setLoadingHome(false));
   }, [user, loadPreferencesFromServer]);
+
+  useEffect(() => {
+    if (!user || activeTab !== 'browse' || browseFeed !== null) return;
+    setLoadingBrowse(true);
+    api
+      .browse()
+      .then(setBrowseFeed)
+      .catch(() => {})
+      .finally(() => setLoadingBrowse(false));
+  }, [user, activeTab, browseFeed]);
+
+  useEffect(() => {
+    if (!activeCategory) {
+      setCategoryResults(null);
+      setLoadingCategory(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingCategory(true);
+    api
+      .browseCategory(activeCategory.id)
+      .then((res) => {
+        if (!cancelled) setCategoryResults(res.items);
+      })
+      .catch(() => {
+        if (!cancelled) setCategoryResults([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCategory(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCategory]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -335,88 +381,21 @@ export function App() {
         )}
 
         {activeTab === 'browse' && (
-          <div className="space-y-6">
-            <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
-              Browse
-            </h1>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-[var(--text-secondary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search any audiobook…"
-                className="w-full rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] pl-10 pr-9 py-3 text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  aria-label="Clear search"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-
-            {searchResults !== null ? (
-              <section>
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-base font-bold text-[var(--text-primary)]">
-                    {searching
-                      ? 'Searching…'
-                      : `Results (${searchResults.length})`}
-                  </h2>
-                </div>
-
-                {searching && searchResults.length === 0 ? (
-                  <div className="flex justify-center py-12">
-                    <Loader2 className="w-6 h-6 animate-spin text-[var(--accent)]" />
-                  </div>
-                ) : searchResults.length === 0 ? (
-                  <p className="text-sm text-[var(--text-secondary)] py-8 text-center">
-                    No audiobooks found for "{query}".
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-                    {searchResults.map((book) => (
-                      <CatalogCard
-                        key={book.id}
-                        book={book}
-                        onClick={() => setSelectedBook(book)}
-                        onSelectAuthor={handleSelectAuthor}
-                        onSelectSeries={handleSelectSeries}
-                      />
-                    ))}
-                  </div>
-                )}
-              </section>
-            ) : (
-              <div className="space-y-8">
-                {home?.discoverRows.map((row) => (
-                  <section key={row.id}>
-                    <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
-                      {row.title}
-                    </h2>
-                    <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-                      {row.items.map((book) => (
-                        <div key={book.id} className="w-36 sm:w-40 shrink-0">
-                          <CatalogCard
-                            book={book}
-                            onClick={() => setSelectedBook(book)}
-                            onSelectAuthor={handleSelectAuthor}
-                            onSelectSeries={handleSelectSeries}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                ))}
-              </div>
-            )}
-          </div>
+          <BrowseView
+            query={query}
+            onQueryChange={setQuery}
+            searchResults={searchResults}
+            searching={searching}
+            browseFeed={browseFeed}
+            loadingBrowse={loadingBrowse}
+            activeCategory={activeCategory}
+            categoryResults={categoryResults}
+            loadingCategory={loadingCategory}
+            onSelectCategory={setActiveCategory}
+            onSelectBook={setSelectedBook}
+            onSelectAuthor={handleSelectAuthor}
+            onSelectSeries={handleSelectSeries}
+          />
         )}
 
         {activeTab === 'saved' && (
@@ -572,87 +551,5 @@ function LibraryCard({
         </p>
       )}
     </button>
-  );
-}
-
-function CatalogCard({
-  book,
-  onClick,
-  onSelectAuthor,
-  onSelectSeries,
-}: {
-  book: CatalogBook;
-  onClick: () => void;
-  onSelectAuthor?: (author: string) => void;
-  onSelectSeries?: (seriesTitle: string) => void;
-}) {
-  const primaryAuthor = book.authors[0];
-  const primarySeries = book.series[0];
-
-  return (
-    <div className="w-full text-left group">
-      <button
-        type="button"
-        onClick={onClick}
-        className="w-full text-left cursor-pointer"
-      >
-        <div className="relative aspect-square rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-          <img
-            src={book.coverUrl ?? '/icon.svg'}
-            alt={book.title}
-            loading="lazy"
-            className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-          />
-          <div className="absolute top-2 left-2 flex gap-1">
-            {book.inLibrary ? (
-              <span className="rounded-full bg-emerald-950/90 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 flex items-center gap-1 backdrop-blur">
-                <CheckCircle2 className="w-2.5 h-2.5" /> Library
-              </span>
-            ) : (
-              <span className="rounded-full bg-zinc-950/85 border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold text-amber-300 flex items-center gap-1 backdrop-blur">
-                <Sparkles className="w-2.5 h-2.5" /> Play
-              </span>
-            )}
-          </div>
-          {book.defaultEdition.isGraphicAudio && (
-            <span className="absolute bottom-2 left-2 rounded-md bg-purple-950/90 border border-purple-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-purple-200 backdrop-blur">
-              GA
-            </span>
-          )}
-        </div>
-        <p className="text-sm font-semibold text-[var(--text-primary)] mt-2 truncate">
-          {book.title}
-        </p>
-      </button>
-      {primaryAuthor ? (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onSelectAuthor?.(primaryAuthor);
-          }}
-          className="block max-w-full text-xs text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline truncate text-left cursor-pointer"
-        >
-          {primaryAuthor}
-        </button>
-      ) : (
-        <p className="text-xs text-[var(--text-secondary)] truncate">
-          Unknown Author
-        </p>
-      )}
-      {primarySeries && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onSelectSeries?.(primarySeries.title);
-          }}
-          className="block max-w-full text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:underline truncate text-left mt-0.5 cursor-pointer"
-        >
-          {primarySeries.title}
-          {primarySeries.seq ? ` #${primarySeries.seq}` : ''}
-        </button>
-      )}
-    </div>
   );
 }
