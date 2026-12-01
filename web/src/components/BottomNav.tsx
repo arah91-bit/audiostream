@@ -92,7 +92,7 @@ export function BottomNav({
                   cy="26"
                   r={RING_RADIUS}
                   fill="none"
-                  stroke="var(--accent)"
+                  stroke="var(--ambient-accent, var(--accent))"
                   strokeWidth="3"
                   strokeLinecap="round"
                   strokeDasharray={RING_CIRCUMFERENCE}
