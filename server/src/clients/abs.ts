@@ -1,0 +1,268 @@
+import type { AuthUser, LibraryItem, PlaybackSession } from '@audiostream/shared';
+
+export interface AbsUserProgress {
+  libraryItemId: string;
+  currentTime: number;
+  duration: number;
+  progress: number;
+  isFinished: boolean;
+  lastUpdate: number;
+}
+
+export interface AbsLoginResult {
+  token: string;
+  user: AuthUser;
+}
+
+interface AbsRawItem {
+  id: string;
+  media?: {
+    duration?: number;
+    metadata?: {
+      title?: string;
+      subtitle?: string | null;
+      authorName?: string;
+      narratorName?: string | null;
+      seriesName?: string | null;
+      asin?: string | null;
+    };
+  };
+}
+
+export function mapAbsItem(
+  raw: AbsRawItem,
+  progressMap?: Map<string, AbsUserProgress>
+): LibraryItem {
+  const meta = raw.media?.metadata ?? {};
+  const prog = progressMap?.get(raw.id) ?? null;
+  return {
+    id: raw.id,
+    title: meta.title ?? 'Untitled',
+    subtitle: meta.subtitle ?? null,
+    authorName: meta.authorName ?? 'Unknown Author',
+    narratorName: meta.narratorName ?? null,
+    seriesName: meta.seriesName ?? null,
+    duration: raw.media?.duration ?? 0,
+    coverUrl: `/api/covers/${raw.id}`,
+    progress: prog
+      ? {
+          currentTime: prog.currentTime,
+          duration: prog.duration,
+          progress: prog.progress,
+          isFinished: prog.isFinished,
+          lastUpdate: prog.lastUpdate,
+        }
+      : null,
+  };
+}
+
+export class AbsClient {
+  constructor(
+    private readonly baseUrl: string,
+    private readonly libraryId: string
+  ) {}
+
+  private headers(token: string, extra?: Record<string, string>) {
+    return {
+      Authorization: `Bearer ${token}`,
+      ...extra,
+    };
+  }
+
+  async login(username: string, password: string): Promise<AbsLoginResult> {
+    const res = await fetch(`${this.baseUrl}/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    if (!res.ok) {
+      throw new Error(`ABS login failed (${res.status})`);
+    }
+    const data = (await res.json()) as {
+      user: { id: string; username: string; type: string; token: string };
+    };
+    return {
+      token: data.user.token,
+      user: {
+        id: data.user.id,
+        username: data.user.username,
+        type: data.user.type,
+      },
+    };
+  }
+
+  async getMeProgress(token: string): Promise<Map<string, AbsUserProgress>> {
+    const res = await fetch(`${this.baseUrl}/api/me`, {
+      headers: this.headers(token),
+    });
+    if (!res.ok) return new Map();
+    const data = (await res.json()) as {
+      mediaProgress?: AbsUserProgress[];
+    };
+    const map = new Map<string, AbsUserProgress>();
+    for (const p of data.mediaProgress ?? []) {
+      map.set(p.libraryItemId, p);
+    }
+    return map;
+  }
+
+  async getHomeShelves(token: string): Promise<{
+    continueListening: LibraryItem[];
+    recentlyAdded: LibraryItem[];
+  }> {
+    const [shelvesRes, progressMap] = await Promise.all([
+      fetch(`${this.baseUrl}/api/libraries/${this.libraryId}/personalized`, {
+        headers: this.headers(token),
+      }),
+      this.getMeProgress(token),
+    ]);
+
+    if (!shelvesRes.ok) {
+      throw new Error(`ABS personalized failed (${shelvesRes.status})`);
+    }
+    const shelves = (await shelvesRes.json()) as {
+      id: string;
+      entities?: AbsRawItem[];
+    }[];
+
+    const continueRaw =
+      shelves.find((s) => s.id === 'continue-listening')?.entities ?? [];
+    const recentRaw =
+      shelves.find((s) => s.id === 'recently-added')?.entities ?? [];
+
+    return {
+      continueListening: continueRaw.map((item) =>
+        mapAbsItem(item, progressMap)
+      ),
+      recentlyAdded: recentRaw.map((item) => mapAbsItem(item, progressMap)),
+    };
+  }
+
+  async searchLibrary(token: string, query: string): Promise<AbsRawItem[]> {
+    const res = await fetch(
+      `${this.baseUrl}/api/libraries/${this.libraryId}/search?q=${encodeURIComponent(query)}&limit=25`,
+      { headers: this.headers(token) }
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      book?: { libraryItem: AbsRawItem }[];
+    };
+    return (data.book ?? []).map((b) => b.libraryItem).filter(Boolean);
+  }
+
+  async getItem(token: string, itemId: string): Promise<LibraryItem | null> {
+    const [res, progressMap] = await Promise.all([
+      fetch(`${this.baseUrl}/api/items/${itemId}?expanded=1`, {
+        headers: this.headers(token),
+      }),
+      this.getMeProgress(token),
+    ]);
+    if (!res.ok) return null;
+    const raw = (await res.json()) as AbsRawItem;
+    return mapAbsItem(raw, progressMap);
+  }
+
+  async startPlayback(
+    token: string,
+    itemId: string
+  ): Promise<PlaybackSession> {
+    const res = await fetch(`${this.baseUrl}/api/items/${itemId}/play`, {
+      method: 'POST',
+      headers: this.headers(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        deviceInfo: {
+          clientName: 'AudioStream',
+          deviceId: 'audiostream-pwa',
+        },
+        supportedMimeTypes: [
+          'audio/mp4',
+          'audio/mpeg',
+          'audio/aac',
+          'audio/flac',
+          'audio/ogg',
+          'audio/webm',
+        ],
+        mediaPlayer: 'html5',
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`ABS play failed (${res.status})`);
+    }
+    const data = (await res.json()) as {
+      id: string;
+      libraryItemId: string;
+      duration: number;
+      currentTime: number;
+      mediaMetadata?: {
+        title?: string;
+        authorName?: string;
+        narratorName?: string | null;
+      };
+      chapters?: { id: number; start: number; end: number; title: string }[];
+      audioTracks?: {
+        index: number;
+        ino: string;
+        startOffset: number;
+        duration: number;
+        mimeType: string;
+      }[];
+    };
+
+    return {
+      sessionId: data.id,
+      libraryItemId: data.libraryItemId,
+      title: data.mediaMetadata?.title ?? 'Audiobook',
+      authorName: data.mediaMetadata?.authorName ?? 'Unknown Author',
+      narratorName: data.mediaMetadata?.narratorName ?? null,
+      coverUrl: `/api/covers/${data.libraryItemId}`,
+      duration: data.duration ?? 0,
+      currentTime: data.currentTime ?? 0,
+      chapters: data.chapters ?? [],
+      tracks: (data.audioTracks ?? []).map((t) => ({
+        index: t.index,
+        ino: t.ino,
+        startOffset: t.startOffset,
+        duration: t.duration,
+        mimeType: t.mimeType,
+        streamUrl: `/api/player/stream/${data.libraryItemId}/${t.ino}`,
+      })),
+    };
+  }
+
+  async syncSession(
+    token: string,
+    sessionId: string,
+    currentTime: number,
+    timeListened: number,
+    duration: number
+  ): Promise<void> {
+    await fetch(`${this.baseUrl}/api/session/${sessionId}/sync`, {
+      method: 'POST',
+      headers: this.headers(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ currentTime, timeListened, duration }),
+    });
+  }
+
+  async fetchCover(token: string, itemId: string): Promise<Response> {
+    return fetch(`${this.baseUrl}/api/items/${itemId}/cover?width=600`, {
+      headers: this.headers(token),
+    });
+  }
+
+  async fetchAudioStream(
+    token: string,
+    itemId: string,
+    ino: string,
+    rangeHeader?: string
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+    };
+    if (rangeHeader) {
+      headers.Range = rangeHeader;
+    }
+    return fetch(`${this.baseUrl}/api/items/${itemId}/file/${ino}`, {
+      headers,
+    });
+  }
+}

@@ -1,0 +1,78 @@
+import type {
+  AuthUser,
+  CatalogBook,
+  GrabJob,
+  HomeFeed,
+  PlaybackSession,
+} from '@audiostream/shared';
+
+async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error ?? `Request failed (${res.status})`);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  me: () => jsonFetch<{ user: AuthUser }>('/api/auth/me'),
+  login: (username: string, password: string) =>
+    jsonFetch<{ user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () =>
+    jsonFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  home: () => jsonFetch<HomeFeed>('/api/home'),
+  search: (q: string) =>
+    jsonFetch<{ items: CatalogBook[] }>(
+      `/api/search?q=${encodeURIComponent(q)}`
+    ),
+  startGrab: (title: string, asins: string[]) =>
+    jsonFetch<{ job: GrabJob }>('/api/jobs/grab', {
+      method: 'POST',
+      body: JSON.stringify({ title, asins }),
+    }),
+  startPlay: (itemId: string) =>
+    jsonFetch<{ session: PlaybackSession }>(`/api/player/${itemId}/play`, {
+      method: 'POST',
+    }),
+  syncSession: (
+    sessionId: string,
+    currentTime: number,
+    timeListened: number,
+    duration: number
+  ) =>
+    jsonFetch<{ ok: boolean }>(`/api/player/session/${sessionId}/sync`, {
+      method: 'POST',
+      body: JSON.stringify({ currentTime, timeListened, duration }),
+    }),
+};
+
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0m';
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  return `${mins}m`;
+}
+
+export function formatTimestamp(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}

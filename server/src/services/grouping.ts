@@ -1,0 +1,183 @@
+import type { CatalogBook, Edition } from '@audiostream/shared';
+import type { SpokarrBook } from '../clients/spokarr.js';
+
+const DRAMATIZED_RE =
+  /dramatiz(?:ed|ation)|\bgraphic\s*audio\b|[\(\[]GA[\)\]]/i;
+const PART_RE = /\s*[\(\[]?\s*(?:part\s*)?(\d+)\s*of\s*(\d+)\s*[\)\]]?/i;
+const FORMAT_RE =
+  /\s*[\(\[]\s*(?:dramatiz\w*(?:\s+adaptation)?|GA|unabridged|abridged)\s*[\)\]]/gi;
+const SERIES_COLON_RE = /:\s*[^:]+,\s*Book\s*\d+$/i;
+
+export function stripReleaseNoise(text: string): string {
+  if (!text) return '';
+  let out = text.replace(FORMAT_RE, '');
+  out = out.replace(PART_RE, '');
+  out = out.replace(SERIES_COLON_RE, '');
+  return out.replace(/^[\s\-:,;[\](){}]+|[\s\-:,;[\](){}]+$/g, '');
+}
+
+export function normalizeKey(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+export function extractPartInfo(title: string): {
+  partNumber: number;
+  totalParts: number;
+} | null {
+  const m = title.match(PART_RE);
+  if (!m) return null;
+  const partNumber = Number(m[1]);
+  const totalParts = Number(m[2]);
+  if (!partNumber || !totalParts || partNumber > totalParts) return null;
+  return { partNumber, totalParts };
+}
+
+export function isGraphicAudioBook(book: SpokarrBook): boolean {
+  const haystack = [
+    book.title,
+    book.subtitle ?? '',
+    book.publisher ?? '',
+    ...(book.narrators ?? []),
+  ].join(' ');
+  return DRAMATIZED_RE.test(haystack);
+}
+
+export function isUsaBook(book: SpokarrBook): boolean {
+  if (book.region) {
+    return book.region.toLowerCase() === 'us';
+  }
+  // Spokarr queries audible.com (US) by default unless region is non-US.
+  return true;
+}
+
+export function compareEditions(a: Edition, b: Edition): number {
+  if (a.isGraphicAudio !== b.isGraphicAudio) {
+    return a.isGraphicAudio ? -1 : 1;
+  }
+  if (a.isUnabridged !== b.isUnabridged) {
+    return a.isUnabridged ? -1 : 1;
+  }
+  if (a.isUsaRegion !== b.isUsaRegion) {
+    return a.isUsaRegion ? -1 : 1;
+  }
+  const dateA = a.releaseDate ?? '';
+  const dateB = b.releaseDate ?? '';
+  if (dateA !== dateB) {
+    return dateB.localeCompare(dateA);
+  }
+  return 0;
+}
+
+export interface AbsMatchCandidate {
+  id: string;
+  title: string;
+  authorName: string;
+}
+
+export function groupCatalogBooks(
+  spokarrBooks: SpokarrBook[],
+  absMatches: AbsMatchCandidate[] = []
+): CatalogBook[] {
+  const absByKey = new Map<string, string>();
+  for (const item of absMatches) {
+    const key = `${normalizeKey(item.authorName)}::${normalizeKey(stripReleaseNoise(item.title))}`;
+    if (!absByKey.has(key)) {
+      absByKey.set(key, item.id);
+    }
+  }
+
+  const bookGroups = new Map<string, SpokarrBook[]>();
+  for (const b of spokarrBooks) {
+    const baseTitle = stripReleaseNoise(b.title);
+    const primaryAuthor = b.authors?.[0] ?? '';
+    const key = `${normalizeKey(primaryAuthor)}::${normalizeKey(baseTitle)}`;
+    const list = bookGroups.get(key) ?? [];
+    list.push(b);
+    bookGroups.set(key, list);
+  }
+
+  const results: CatalogBook[] = [];
+
+  for (const [groupKey, rawItems] of bookGroups.entries()) {
+    // Sub-group multi-part GraphicAudio splits vs standalone editions
+    const editionBuckets = new Map<string, SpokarrBook[]>();
+    for (const item of rawItems) {
+      const isGA = isGraphicAudioBook(item);
+      const part = extractPartInfo(item.title);
+      const bucketKey =
+        isGA && part
+          ? `ga-split::${part.totalParts}::${normalizeKey(item.publisher ?? 'ga')}`
+          : `single::${item.asin}`;
+      const bucket = editionBuckets.get(bucketKey) ?? [];
+      bucket.push(item);
+      editionBuckets.set(bucketKey, bucket);
+    }
+
+    const editions: Edition[] = [];
+    for (const parts of editionBuckets.values()) {
+      parts.sort((x, y) => {
+        const px = extractPartInfo(x.title)?.partNumber ?? 1;
+        const py = extractPartInfo(y.title)?.partNumber ?? 1;
+        return px - py;
+      });
+      const first = parts[0];
+      const absIdFromSpokarr =
+        parts.find((p) => p.status?.state === 'available' && p.status.absId)
+          ?.status?.absId ?? null;
+      const absId = absIdFromSpokarr ?? absByKey.get(groupKey) ?? null;
+
+      const totalMinutes = parts.reduce(
+        (sum, p) => sum + (p.minutes ?? 0),
+        0
+      );
+
+      editions.push({
+        asins: parts.map((p) => p.asin),
+        primaryAsin: first.asin,
+        title: stripReleaseNoise(first.title) || first.title,
+        narrators: first.narrators ?? [],
+        isGraphicAudio: isGraphicAudioBook(first),
+        isUnabridged: first.abridged !== true,
+        isUsaRegion: isUsaBook(first),
+        releaseDate: first.release ?? null,
+        minutes: totalMinutes > 0 ? totalMinutes : null,
+        partCount: parts.length,
+        coverUrl: first.cover ?? first.coverSmall ?? null,
+        libraryItemId: absId,
+      });
+    }
+
+    editions.sort(compareEditions);
+    const defaultEdition = editions[0];
+    const rep = rawItems[0];
+    const matchedLibraryId =
+      editions.find((e) => e.libraryItemId)?.libraryItemId ??
+      absByKey.get(groupKey) ??
+      null;
+
+    results.push({
+      id: groupKey,
+      title: stripReleaseNoise(rep.title) || rep.title,
+      subtitle: rep.subtitle ?? null,
+      authors: rep.authors ?? [],
+      series: (rep.series ?? []).map((s) => ({
+        title: s.title,
+        seq: s.seq ?? null,
+      })),
+      summary: rep.summary ?? null,
+      coverUrl: matchedLibraryId
+        ? `/api/covers/${matchedLibraryId}`
+        : defaultEdition.coverUrl,
+      inLibrary: Boolean(matchedLibraryId),
+      libraryItemId: matchedLibraryId,
+      defaultEdition,
+      editions,
+    });
+  }
+
+  return results;
+}

@@ -1,0 +1,114 @@
+export interface AuthUser {
+  id: string;
+  username: string;
+  type: string;
+}
+
+export interface Edition {
+  /** Ordered ASINs (1 for standard editions, N for multi-part GraphicAudio splits). */
+  asins: string[];
+  primaryAsin: string;
+  title: string;
+  narrators: string[];
+  isGraphicAudio: boolean;
+  isUnabridged: boolean;
+  isUsaRegion: boolean;
+  releaseDate: string | null;
+  minutes: number | null;
+  partCount: number;
+  coverUrl: string | null;
+  /** Non-null if Part 1 (or the full edition) is already in Audiobookshelf. */
+  libraryItemId: string | null;
+}
+
+export interface CatalogBook {
+  /** Normalized grouping key: `${normalizedAuthor}::${normalizedTitle}` */
+  id: string;
+  title: string;
+  subtitle: string | null;
+  authors: string[];
+  series: { title: string; seq: string | null }[];
+  summary: string | null;
+  coverUrl: string | null;
+  /** True if at least one edition / part is available in Audiobookshelf. */
+  inLibrary: boolean;
+  libraryItemId: string | null;
+  /** Default ranked edition (GraphicAudio > Unabridged > USA > Newest). */
+  defaultEdition: Edition;
+  /** All grouped editions in ranked order. */
+  editions: Edition[];
+}
+
+export interface LibraryItem {
+  id: string;
+  title: string;
+  subtitle: string | null;
+  authorName: string;
+  narratorName: string | null;
+  seriesName: string | null;
+  duration: number;
+  coverUrl: string;
+  progress: {
+    currentTime: number;
+    duration: number;
+    progress: number;
+    isFinished: boolean;
+    lastUpdate: number;
+  } | null;
+}
+
+export interface HomeFeed {
+  continueListening: LibraryItem[];
+  recentlyAdded: LibraryItem[];
+  discoverRows: {
+    id: string;
+    title: string;
+    items: CatalogBook[];
+  }[];
+}
+
+export type GrabJobStatus =
+  | 'searching'
+  | 'downloading'
+  | 'processing'
+  | 'ready'
+  | 'failed';
+
+export interface GrabJob {
+  id: string;
+  title: string;
+  asins: string[];
+  status: GrabJobStatus;
+  progress: number;
+  message: string | null;
+  libraryItemId: string | null;
+}
+
+export interface Chapter {
+  id: number;
+  start: number;
+  end: number;
+  title: string;
+}
+
+export interface AudioTrack {
+  index: number;
+  ino: string;
+  startOffset: number;
+  duration: number;
+  mimeType: string;
+  streamUrl: string;
+}
+
+export interface PlaybackSession {
+  sessionId: string;
+  libraryItemId: string;
+  title: string;
+  authorName: string;
+  narratorName: string | null;
+  coverUrl: string;
+  duration: number;
+  currentTime: number;
+  chapters: Chapter[];
+  tracks: AudioTrack[];
+}

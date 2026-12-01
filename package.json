@@ -1,0 +1,20 @@
+{
+  "name": "audiostream",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c blue,magenta \"npm --workspace=server run dev\" \"npm --workspace=web run dev\"",
+    "build": "npm --workspace=shared run build && npm --workspace=server run build && npm --workspace=web run build",
+    "test": "npm --workspace=server run test",
+    "typecheck": "npm --workspace=shared run typecheck && npm --workspace=server run typecheck && npm --workspace=web run typecheck"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.2"
+  }
+}
