@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
+  CheckCircle2,
   Headphones,
   Loader2,
   Play,
@@ -17,6 +18,7 @@ import type {
   HomeFeed,
   LibraryItem,
   PlaybackSession,
+  SavedBook,
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
@@ -32,6 +34,7 @@ import {
 import { BrowseView } from './components/BrowseView';
 import { CatalogCard } from './components/CatalogCard';
 import { LoginView } from './components/LoginView';
+import { SavedView } from './components/SavedView';
 import { SettingsView } from './components/SettingsView';
 import { applyTheme, getStoredTheme } from './theme';
 
@@ -75,6 +78,7 @@ export function App() {
   const [searching, setSearching] = useState(false);
 
   const [selectedBook, setSelectedBook] = useState<CatalogBook | null>(null);
+  const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
   const [catalogView, setCatalogView] = useState<{
     type: 'author' | 'series';
     name: string;
@@ -93,6 +97,8 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const eventSourceRef = useRef<EventSource | null>(null);
+  const selectedBookRef = useRef<CatalogBook | null>(null);
+  selectedBookRef.current = selectedBook;
 
   useEffect(() => {
     applyTheme(preferences.theme);
@@ -123,6 +129,10 @@ export function App() {
     if (!user) return;
     setLoadingHome(true);
     void loadPreferencesFromServer();
+    api
+      .getSaved()
+      .then((res) => setSavedItems(res.items ?? []))
+      .catch(() => {});
     api
       .home()
       .then(setHome)
@@ -218,16 +228,131 @@ export function App() {
         duration: res.session.duration,
       });
       setSelectedBook(null);
+      setSavedItems((prev) =>
+        prev.flatMap((item) => {
+          if (item.unstartedGrab?.libraryItemId !== itemId) return [item];
+          if (!item.isBookmarked) return [];
+          return [{ ...item, unstartedGrab: null }];
+        })
+      );
     } catch (err) {
       console.error('Failed to start playback:', err);
     }
   }
 
-  async function handleGrabEdition(title: string, edition: Edition) {
-    eventSourceRef.current?.close();
+  async function handleToggleSave(book: CatalogBook) {
+    const currentlySaved = savedItems.some(
+      (item) => item.id === book.id && item.isBookmarked
+    );
+
+    if (currentlySaved) {
+      setSavedItems((prev) =>
+        prev.flatMap((item) => {
+          if (item.id !== book.id) return [item];
+          if (item.unstartedGrab) {
+            return [{ ...item, isBookmarked: false }];
+          }
+          return [];
+        })
+      );
+      try {
+        const res = await api.unsaveBook(book.id);
+        setSavedItems((prev) => {
+          const rest = prev.filter((item) => item.id !== book.id);
+          return res.item ? [res.item, ...rest] : rest;
+        });
+      } catch {
+        // Keep optimistic state if offline
+      }
+      return;
+    }
+
+    const now = Date.now();
+    setSavedItems((prev) => {
+      const existing = prev.find((item) => item.id === book.id);
+      if (existing) {
+        return prev.map((item) =>
+          item.id === book.id
+            ? { ...item, book, isBookmarked: true, updatedAt: now }
+            : item
+        );
+      }
+      return [
+        {
+          id: book.id,
+          book,
+          isBookmarked: true,
+          unstartedGrab: null,
+          savedAt: now,
+          updatedAt: now,
+        },
+        ...prev,
+      ];
+    });
+
     try {
-      const { job } = await api.startGrab(title, edition.asins);
+      const res = await api.saveBook(book);
+      setSavedItems((prev) => [
+        res.item,
+        ...prev.filter((item) => item.id !== book.id),
+      ]);
+    } catch {
+      // Keep optimistic state if offline
+    }
+  }
+
+  function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
+    const now = Date.now();
+    setSavedItems((prev) => {
+      const existing = prev.find(
+        (item) => item.id === book.id || item.unstartedGrab?.id === job.id
+      );
+      if (existing) {
+        return prev.map((item) =>
+          item.id === existing.id
+            ? { ...item, unstartedGrab: job, updatedAt: now }
+            : item
+        );
+      }
+      return [
+        {
+          id: book.id,
+          book,
+          isBookmarked: false,
+          unstartedGrab: job,
+          savedAt: now,
+          updatedAt: now,
+        },
+        ...prev,
+      ];
+    });
+  }
+
+  async function handleGrabEdition(
+    title: string,
+    edition: Edition,
+    book?: CatalogBook
+  ) {
+    eventSourceRef.current?.close();
+    const targetBook: CatalogBook = book ??
+      selectedBook ?? {
+        id: `grab::${edition.primaryAsin}`,
+        title,
+        subtitle: null,
+        authors: [],
+        series: [],
+        summary: null,
+        coverUrl: edition.coverUrl,
+        inLibrary: false,
+        libraryItemId: null,
+        defaultEdition: edition,
+        editions: [edition],
+      };
+
+    try {
+      const { job } = await api.startGrab(title, edition.asins, targetBook);
       setActiveGrab(job);
+      upsertSavedGrab(targetBook, job);
 
       const es = new EventSource(`/api/jobs/${job.id}/events`, {
         withCredentials: true,
@@ -237,10 +362,13 @@ export function App() {
       es.onmessage = (ev) => {
         const updated = JSON.parse(ev.data) as GrabJob;
         setActiveGrab(updated);
+        upsertSavedGrab(targetBook, updated);
         if (updated.status === 'ready' && updated.libraryItemId) {
           es.close();
           setActiveGrab(null);
-          void playLibraryItem(updated.libraryItemId);
+          if (selectedBookRef.current?.id === targetBook.id) {
+            void playLibraryItem(updated.libraryItemId);
+          }
           api.home().then(setHome).catch(() => {});
         } else if (updated.status === 'failed') {
           es.close();
@@ -268,6 +396,8 @@ export function App() {
     await api.logout().catch(() => {});
     setUser(null);
     setHome(null);
+    setSavedItems([]);
+    setActiveGrab(null);
     setSession(null);
     setPlayerExpanded(false);
     setActiveTab('home');
@@ -461,21 +591,12 @@ export function App() {
         )}
 
         {activeTab === 'saved' && (
-          <div className="space-y-6">
-            <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
-              Saved
-            </h1>
-            <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-8 text-center space-y-2">
-              <Bookmark className="w-8 h-8 text-[var(--accent)] mx-auto" />
-              <p className="text-sm font-semibold text-[var(--text-primary)]">
-                Your Saved library is empty
-              </p>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Bookmarked books, active grabs, and offline downloads will
-                appear here.
-              </p>
-            </div>
-          </div>
+          <SavedView
+            items={savedItems}
+            onSelectBook={setSelectedBook}
+            onPlayLibraryItem={(id) => void playLibraryItem(id)}
+            onToggleSave={(b) => void handleToggleSave(b)}
+          />
         )}
 
         {activeTab === 'settings' && (
@@ -534,9 +655,15 @@ export function App() {
           activeGrab={activeGrab}
           onClose={() => setSelectedBook(null)}
           onPlayLibraryItem={(id) => void playLibraryItem(id)}
-          onGrabEdition={(title, ed) => void handleGrabEdition(title, ed)}
+          onGrabEdition={(title, ed) =>
+            void handleGrabEdition(title, ed, selectedBook)
+          }
           onSelectAuthor={handleSelectAuthor}
           onSelectSeries={handleSelectSeries}
+          isSaved={savedItems.some(
+            (item) => item.id === selectedBook.id && item.isBookmarked
+          )}
+          onToggleSave={(b) => void handleToggleSave(b)}
           onProgressUpdated={() => void refreshHome()}
         />
       )}

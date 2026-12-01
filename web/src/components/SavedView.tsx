@@ -1,0 +1,237 @@
+import {
+  AlertCircle,
+  Bookmark,
+  CheckCircle2,
+  Download,
+  HardDriveDownload,
+  Loader2,
+  Play,
+} from 'lucide-react';
+import type { CatalogBook, GrabJob, SavedBook } from '@audiostream/shared';
+
+interface SavedViewProps {
+  items: SavedBook[];
+  onSelectBook: (book: CatalogBook) => void;
+  onPlayLibraryItem: (itemId: string) => void;
+  onToggleSave: (book: CatalogBook) => void;
+}
+
+function GrabStatusPill({ grab }: { grab: GrabJob }) {
+  if (grab.status === 'ready') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500">
+        <CheckCircle2 className="w-3 h-3" />
+        Ready
+      </span>
+    );
+  }
+  if (grab.status === 'failed') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-red-500/15 border border-red-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-red-400">
+        <AlertCircle className="w-3 h-3" />
+        Failed
+      </span>
+    );
+  }
+  const label =
+    grab.status === 'processing'
+      ? 'Importing…'
+      : grab.status === 'downloading'
+        ? grab.progress > 0
+          ? `Downloading ${grab.progress}%`
+          : 'Downloading…'
+        : 'Searching…';
+
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] border border-[var(--accent)]/30 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+      <Loader2 className="w-3 h-3 animate-spin" />
+      {label}
+    </span>
+  );
+}
+
+/**
+ * Saved tab combining unstarted GrabJob items (with live SSE progress & Ready state),
+ * bookmarked CatalogBooks, and an Offline Downloads placeholder.
+ */
+export function SavedView({
+  items,
+  onSelectBook,
+  onPlayLibraryItem,
+  onToggleSave,
+}: SavedViewProps) {
+  const grabItems = items.filter((item) => item.unstartedGrab !== null);
+  const bookmarkedItems = items.filter((item) => item.isBookmarked);
+
+  return (
+    <div className="space-y-8">
+      <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+        Saved
+      </h1>
+
+      {grabItems.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            Imports &amp; Ready to Play
+          </h2>
+          <div className="space-y-2.5">
+            {grabItems.map((item) => {
+              const grab = item.unstartedGrab!;
+              const inProgress =
+                grab.status === 'searching' ||
+                grab.status === 'downloading' ||
+                grab.status === 'processing';
+              return (
+                <div
+                  key={`grab-${item.id}`}
+                  className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => onSelectBook(item.book)}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <img
+                        src={
+                          item.book.coverUrl ??
+                          item.book.defaultEdition.coverUrl ??
+                          '/icon.svg'
+                        }
+                        alt={item.book.title}
+                        className="w-14 h-14 rounded-xl object-cover bg-[var(--bg-surface-elevated)] shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                          {item.book.title}
+                        </p>
+                        {item.book.authors.length > 0 && (
+                          <p className="text-xs text-[var(--text-secondary)] truncate">
+                            {item.book.authors.join(', ')}
+                          </p>
+                        )}
+                        <div className="mt-1.5">
+                          <GrabStatusPill grab={grab} />
+                        </div>
+                      </div>
+                    </button>
+
+                    {grab.status === 'ready' && grab.libraryItemId && (
+                      <button
+                        type="button"
+                        onClick={() => onPlayLibraryItem(grab.libraryItemId!)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-contrast)] px-3.5 py-2 text-xs font-bold shadow cursor-pointer shrink-0 hover:opacity-90"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        Play
+                      </button>
+                    )}
+                  </div>
+
+                  {inProgress && (
+                    <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
+                      <div
+                        className="h-full bg-[var(--accent)] transition-all duration-300"
+                        style={{
+                          width: `${
+                            grab.status === 'searching'
+                              ? 12
+                              : grab.status === 'processing'
+                                ? 95
+                                : Math.max(15, grab.progress)
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+          Bookmarked
+        </h2>
+        {bookmarkedItems.length === 0 ? (
+          <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 text-center space-y-1.5">
+            <Bookmark className="w-7 h-7 text-[var(--accent)] mx-auto" />
+            <p className="text-sm font-semibold text-[var(--text-primary)]">
+              No bookmarked books yet
+            </p>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Tap Save on any book sheet to add it to your want-to-listen list.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {bookmarkedItems.map((item) => (
+              <div
+                key={`bm-${item.id}`}
+                className="flex items-center gap-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectBook(item.book)}
+                  className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                >
+                  <img
+                    src={
+                      item.book.coverUrl ??
+                      item.book.defaultEdition.coverUrl ??
+                      '/icon.svg'
+                    }
+                    alt={item.book.title}
+                    className="w-14 h-14 rounded-xl object-cover bg-[var(--bg-surface-elevated)] shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                        {item.book.title}
+                      </p>
+                      {item.book.inLibrary && (
+                        <CheckCircle2
+                          className="w-3.5 h-3.5 text-emerald-500 shrink-0"
+                          aria-label="In Library"
+                        />
+                      )}
+                    </div>
+                    <p className="text-xs text-[var(--text-secondary)] truncate">
+                      {item.book.authors.join(', ') || 'Unknown Author'}
+                    </p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleSave(item.book)}
+                  aria-label={`Remove ${item.book.title} from Saved`}
+                  className="w-9 h-9 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--accent)] hover:opacity-80 cursor-pointer shrink-0"
+                >
+                  <Bookmark className="w-4 h-4 fill-current" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
+          <HardDriveDownload className="w-4 h-4" />
+          Offline Downloads
+        </h2>
+        <div className="rounded-2xl bg-[var(--bg-surface)] border border-dashed border-[var(--border-subtle)] p-5 text-center space-y-1.5">
+          <Download className="w-6 h-6 text-[var(--text-muted)] mx-auto" />
+          <p className="text-sm font-medium text-[var(--text-primary)]">
+            No offline downloads
+          </p>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Downloaded audiobooks for offline listening will appear here.
+          </p>
+        </div>
+      </section>
+    </div>
+  );
+}

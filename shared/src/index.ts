@@ -144,6 +144,15 @@ export type UserPreferencesPatch = Partial<
   >
 >;
 
+export interface SavedBook {
+  id: string;
+  book: CatalogBook;
+  isBookmarked: boolean;
+  unstartedGrab: GrabJob | null;
+  savedAt: number;
+  updatedAt: number;
+}
+
 export interface AudioBookmark {
   libraryItemId: string;
   title: string;

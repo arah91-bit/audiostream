@@ -17,7 +17,8 @@ export class GrabOrchestrator {
 
   constructor(
     private readonly spokarr: SpokarrClient,
-    private readonly pushbulletApiKey: string
+    private readonly pushbulletApiKey: string,
+    private readonly pollIntervalMs = 2500
   ) {}
 
   getJob(jobId: string): GrabJob | null {
@@ -148,7 +149,7 @@ export class GrabOrchestrator {
           });
         }
 
-        await new Promise((r) => setTimeout(r, 2500));
+        await new Promise((r) => setTimeout(r, this.pollIntervalMs));
       }
 
       await this.failJob(

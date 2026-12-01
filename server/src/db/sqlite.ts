@@ -26,6 +26,22 @@ export function openDatabase(dbPath: string): DatabaseSync {
       skip_back_seconds INTEGER NOT NULL DEFAULT 15,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
+
+    CREATE TABLE IF NOT EXISTS saved_books (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      book_json TEXT NOT NULL,
+      is_bookmarked INTEGER NOT NULL DEFAULT 0,
+      grab_job_id TEXT,
+      grab_job_json TEXT,
+      grab_library_item_id TEXT,
+      saved_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, book_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_saved_books_user_grab_item
+      ON saved_books (user_id, grab_library_item_id);
   `);
 
   return db;
