@@ -228,6 +228,27 @@ export function App() {
     }
   }
 
+  async function refreshHome() {
+    try {
+      const feed = await api.home();
+      setHome(feed);
+    } catch {
+      // ignore transient refresh failure
+    }
+  }
+
+  function handleSelectAuthor(author: string) {
+    setSelectedBook(null);
+    setActiveTab('browse');
+    setQuery(author);
+  }
+
+  function handleSelectSeries(seriesTitle: string) {
+    setSelectedBook(null);
+    setActiveTab('browse');
+    setQuery(seriesTitle);
+  }
+
   if (!authChecked) {
     return (
       <div className="min-h-dvh flex items-center justify-center bg-[var(--bg-app)]">
@@ -300,6 +321,8 @@ export function App() {
                           <CatalogCard
                             book={book}
                             onClick={() => setSelectedBook(book)}
+                            onSelectAuthor={handleSelectAuthor}
+                            onSelectSeries={handleSelectSeries}
                           />
                         </div>
                       ))}
@@ -363,6 +386,8 @@ export function App() {
                         key={book.id}
                         book={book}
                         onClick={() => setSelectedBook(book)}
+                        onSelectAuthor={handleSelectAuthor}
+                        onSelectSeries={handleSelectSeries}
                       />
                     ))}
                   </div>
@@ -381,6 +406,8 @@ export function App() {
                           <CatalogCard
                             book={book}
                             onClick={() => setSelectedBook(book)}
+                            onSelectAuthor={handleSelectAuthor}
+                            onSelectSeries={handleSelectSeries}
                           />
                         </div>
                       ))}
@@ -465,6 +492,9 @@ export function App() {
           onClose={() => setSelectedBook(null)}
           onPlayLibraryItem={(id) => void playLibraryItem(id)}
           onGrabEdition={(title, ed) => void handleGrabEdition(title, ed)}
+          onSelectAuthor={handleSelectAuthor}
+          onSelectSeries={handleSelectSeries}
+          onProgressUpdated={() => void refreshHome()}
         />
       )}
 
@@ -548,42 +578,81 @@ function LibraryCard({
 function CatalogCard({
   book,
   onClick,
+  onSelectAuthor,
+  onSelectSeries,
 }: {
   book: CatalogBook;
   onClick: () => void;
+  onSelectAuthor?: (author: string) => void;
+  onSelectSeries?: (seriesTitle: string) => void;
 }) {
+  const primaryAuthor = book.authors[0];
+  const primarySeries = book.series[0];
+
   return (
-    <button onClick={onClick} className="w-full text-left group cursor-pointer">
-      <div className="relative aspect-square rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-        <img
-          src={book.coverUrl ?? '/icon.svg'}
-          alt={book.title}
-          loading="lazy"
-          className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-        />
-        <div className="absolute top-2 left-2 flex gap-1">
-          {book.inLibrary ? (
-            <span className="rounded-full bg-emerald-950/90 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 flex items-center gap-1 backdrop-blur">
-              <CheckCircle2 className="w-2.5 h-2.5" /> Library
-            </span>
-          ) : (
-            <span className="rounded-full bg-zinc-950/85 border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold text-amber-300 flex items-center gap-1 backdrop-blur">
-              <Sparkles className="w-2.5 h-2.5" /> Play
+    <div className="w-full text-left group">
+      <button
+        type="button"
+        onClick={onClick}
+        className="w-full text-left cursor-pointer"
+      >
+        <div className="relative aspect-square rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+          <img
+            src={book.coverUrl ?? '/icon.svg'}
+            alt={book.title}
+            loading="lazy"
+            className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+          />
+          <div className="absolute top-2 left-2 flex gap-1">
+            {book.inLibrary ? (
+              <span className="rounded-full bg-emerald-950/90 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 flex items-center gap-1 backdrop-blur">
+                <CheckCircle2 className="w-2.5 h-2.5" /> Library
+              </span>
+            ) : (
+              <span className="rounded-full bg-zinc-950/85 border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold text-amber-300 flex items-center gap-1 backdrop-blur">
+                <Sparkles className="w-2.5 h-2.5" /> Play
+              </span>
+            )}
+          </div>
+          {book.defaultEdition.isGraphicAudio && (
+            <span className="absolute bottom-2 left-2 rounded-md bg-purple-950/90 border border-purple-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-purple-200 backdrop-blur">
+              GA
             </span>
           )}
         </div>
-        {book.defaultEdition.isGraphicAudio && (
-          <span className="absolute bottom-2 left-2 rounded-md bg-purple-950/90 border border-purple-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-purple-200 backdrop-blur">
-            GA
-          </span>
-        )}
-      </div>
-      <p className="text-sm font-semibold text-[var(--text-primary)] mt-2 truncate">
-        {book.title}
-      </p>
-      <p className="text-xs text-[var(--text-secondary)] truncate">
-        {book.authors[0] ?? 'Unknown Author'}
-      </p>
-    </button>
+        <p className="text-sm font-semibold text-[var(--text-primary)] mt-2 truncate">
+          {book.title}
+        </p>
+      </button>
+      {primaryAuthor ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectAuthor?.(primaryAuthor);
+          }}
+          className="block max-w-full text-xs text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline truncate text-left cursor-pointer"
+        >
+          {primaryAuthor}
+        </button>
+      ) : (
+        <p className="text-xs text-[var(--text-secondary)] truncate">
+          Unknown Author
+        </p>
+      )}
+      {primarySeries && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectSeries?.(primarySeries.title);
+          }}
+          className="block max-w-full text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:underline truncate text-left mt-0.5 cursor-pointer"
+        >
+          {primarySeries.title}
+          {primarySeries.seq ? ` #${primarySeries.seq}` : ''}
+        </button>
+      )}
+    </div>
   );
 }
