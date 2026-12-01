@@ -24,6 +24,7 @@ interface Props {
   onSelectAuthor?: (authorName: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
   onAddToQueue?: (book: CatalogBook, edition: Edition) => void;
+  isInQueue?: boolean;
   onToggleSave?: (book: CatalogBook) => void;
   isSaved?: boolean;
   onDownload?: (itemId: string) => void;
@@ -43,6 +44,7 @@ export function BookDetailModal({
   onSelectAuthor,
   onSelectSeries,
   onAddToQueue,
+  isInQueue = false,
   onToggleSave,
   isSaved = false,
   onDownload,
@@ -265,9 +267,14 @@ export function BookDetailModal({
                 type="button"
                 onClick={() => onAddToQueue?.(book, selected)}
                 disabled={!onAddToQueue}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] py-2.5 px-3 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]/40 disabled:opacity-50 transition cursor-pointer"
+                className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer ${
+                  isInQueue
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)]'
+                    : 'bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40'
+                }`}
               >
-                <ListPlus className="w-4 h-4" />+ Queue
+                <ListPlus className="w-4 h-4" />
+                {isInQueue ? 'In Queue' : '+ Queue'}
               </button>
               <button
                 type="button"

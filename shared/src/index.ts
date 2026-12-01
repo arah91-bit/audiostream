@@ -181,3 +181,18 @@ export interface BrowseCategoryResponse {
   category: BrowseCategory;
   items: CatalogBook[];
 }
+
+export type PlayQueueSource = 'manual' | 'series';
+
+export interface PlayQueueItem {
+  book: CatalogBook;
+  edition: Edition;
+  addedAt: number;
+  source: PlayQueueSource;
+}
+
+export interface PlayQueueState {
+  items: PlayQueueItem[];
+  overridden: boolean;
+  updatedAt: number;
+}

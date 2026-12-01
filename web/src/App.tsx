@@ -18,6 +18,7 @@ import type {
   HomeFeed,
   LibraryItem,
   PlaybackSession,
+  PlayQueueItem,
   SavedBook,
   UserPreferences,
   UserPreferencesPatch,
@@ -37,6 +38,15 @@ import { LoginView } from './components/LoginView';
 import { SavedView } from './components/SavedView';
 import { SettingsView } from './components/SettingsView';
 import { applyTheme, getStoredTheme } from './theme';
+
+function parseSeriesLabel(raw: string): { title: string; seq: string | null } {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(.*?)\s*#(\d+(?:\.\d+)?)\s*$/);
+  if (match) {
+    return { title: match[1].trim(), seq: match[2] };
+  }
+  return { title: trimmed, seq: null };
+}
 
 function makeDefaultPreferences(): UserPreferences {
   return {
@@ -79,6 +89,8 @@ export function App() {
 
   const [selectedBook, setSelectedBook] = useState<CatalogBook | null>(null);
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
+  const [queue, setQueue] = useState<PlayQueueItem[]>([]);
+  const [queueOverridden, setQueueOverridden] = useState(false);
   const [catalogView, setCatalogView] = useState<{
     type: 'author' | 'series';
     name: string;
@@ -97,8 +109,14 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const eventSourceRef = useRef<EventSource | null>(null);
+  const preGrabEsRef = useRef<EventSource | null>(null);
   const selectedBookRef = useRef<CatalogBook | null>(null);
   selectedBookRef.current = selectedBook;
+  const queueRef = useRef<PlayQueueItem[]>(queue);
+  queueRef.current = queue;
+  const queueOverriddenRef = useRef<boolean>(queueOverridden);
+  queueOverriddenRef.current = queueOverridden;
+  const preGrabbedBookIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     applyTheme(preferences.theme);
@@ -132,6 +150,13 @@ export function App() {
     api
       .getSaved()
       .then((res) => setSavedItems(res.items ?? []))
+      .catch(() => {});
+    api
+      .getQueue()
+      .then((res) => {
+        setQueue(res.items ?? []);
+        setQueueOverridden(Boolean(res.overridden));
+      })
       .catch(() => {});
     api
       .home()
@@ -195,6 +220,7 @@ export function App() {
   useEffect(() => {
     return () => {
       eventSourceRef.current?.close();
+      preGrabEsRef.current?.close();
     };
   }, []);
 
@@ -218,7 +244,74 @@ export function App() {
     }
   }
 
-  async function playLibraryItem(itemId: string) {
+  async function maybeAutoEnqueueSeries(
+    book?: CatalogBook | null,
+    seriesName?: string | null,
+    currentLibraryItemId?: string
+  ) {
+    if (queueOverriddenRef.current) return;
+
+    const primarySeries =
+      book?.series[0] ?? (seriesName ? parseSeriesLabel(seriesName) : null);
+    if (!primarySeries || !primarySeries.title) return;
+
+    try {
+      const res = await api.series(primarySeries.title);
+      if (queueOverriddenRef.current) return;
+
+      const currentSeqNum = primarySeries.seq
+        ? Number(primarySeries.seq)
+        : Number.NaN;
+      const currentIdx = res.items.findIndex(
+        (b) =>
+          (book && b.id === book.id) ||
+          (currentLibraryItemId && b.libraryItemId === currentLibraryItemId)
+      );
+
+      const remaining = res.items.filter((candidate, idx) => {
+        if (book && candidate.id === book.id) return false;
+        if (
+          currentLibraryItemId &&
+          candidate.libraryItemId === currentLibraryItemId
+        ) {
+          return false;
+        }
+        const matchSeries = candidate.series.find(
+          (s) =>
+            s.title.toLowerCase() === primarySeries.title.toLowerCase()
+        );
+        if (!Number.isNaN(currentSeqNum) && matchSeries?.seq) {
+          const candidateSeqNum = Number(matchSeries.seq);
+          if (!Number.isNaN(candidateSeqNum)) {
+            return candidateSeqNum > currentSeqNum;
+          }
+        }
+        return currentIdx >= 0 ? idx > currentIdx : false;
+      });
+
+      if (remaining.length === 0) return;
+
+      const now = Date.now();
+      const nextQueue: PlayQueueItem[] = remaining.map((b, i) => ({
+        book: b,
+        edition: b.defaultEdition,
+        addedAt: now + i,
+        source: 'series',
+      }));
+      setQueue(nextQueue);
+      const savedState = await api.replaceQueue(nextQueue, false);
+      setQueue(savedState.items);
+      setQueueOverridden(savedState.overridden);
+    } catch {
+      // Ignore transient series fetch failure
+    }
+  }
+
+  async function playLibraryItem(
+    itemId: string,
+    book?: CatalogBook | null,
+    options?: { skipAutoSeries?: boolean; seriesName?: string | null }
+  ) {
     try {
       const res = await api.startPlay(itemId);
       setSession(res.session);
@@ -235,9 +328,112 @@ export function App() {
           return [{ ...item, unstartedGrab: null }];
         })
       );
+      if (!options?.skipAutoSeries) {
+        void maybeAutoEnqueueSeries(book, options?.seriesName, itemId);
+      }
     } catch (err) {
       console.error('Failed to start playback:', err);
     }
+  }
+
+  async function handleAddToQueue(book: CatalogBook, edition: Edition) {
+    const alreadyInQueue = queueRef.current.some((q) => q.book.id === book.id);
+    setQueueOverridden(true);
+    if (!alreadyInQueue) {
+      const item: PlayQueueItem = {
+        book,
+        edition,
+        addedAt: Date.now(),
+        source: 'manual',
+      };
+      setQueue((prev) => [...prev, item]);
+    }
+    setNotice('Added to Play Queue.');
+    setTimeout(() => setNotice(null), 2000);
+    try {
+      const state = await api.addToQueue(book, edition, 'manual');
+      setQueue(state.items);
+      setQueueOverridden(state.overridden);
+    } catch {
+      // Keep optimistic state if offline
+    }
+  }
+
+  async function handleReorderQueue(nextQueue: PlayQueueItem[]) {
+    setQueue(nextQueue);
+    setQueueOverridden(true);
+    try {
+      const state = await api.replaceQueue(nextQueue, true);
+      setQueue(state.items);
+      setQueueOverridden(state.overridden);
+    } catch {
+      // Keep optimistic state if offline
+    }
+  }
+
+  async function handleRemoveFromQueue(bookId: string) {
+    setQueue((prev) => prev.filter((item) => item.book.id !== bookId));
+    setQueueOverridden(true);
+    try {
+      const state = await api.removeFromQueue(bookId, false);
+      setQueue(state.items);
+      setQueueOverridden(state.overridden);
+    } catch {
+      // Keep optimistic state if offline
+    }
+  }
+
+  async function handleClearQueue() {
+    setQueue([]);
+    setQueueOverridden(true);
+    try {
+      const state = await api.clearQueue();
+      setQueue(state.items);
+      setQueueOverridden(state.overridden);
+    } catch {
+      // Keep optimistic state if offline
+    }
+  }
+
+  function handlePlayQueueItem(item: PlayQueueItem) {
+    setQueue((prev) => prev.filter((q) => q.book.id !== item.book.id));
+    void api.removeFromQueue(item.book.id, true).catch(() => {});
+
+    const resolvedId = item.book.libraryItemId ?? item.edition.libraryItemId;
+    if (resolvedId) {
+      void playLibraryItem(resolvedId, item.book, { skipAutoSeries: true });
+    } else {
+      void handleGrabEdition(item.book.title, item.edition, item.book, {
+        playOnReady: true,
+        forcePlay: true,
+      });
+    }
+  }
+
+  function handleNearEnd() {
+    const nextItem = queueRef.current[0];
+    if (!nextItem) return;
+    const owned = Boolean(
+      nextItem.book.libraryItemId ??
+        nextItem.edition.libraryItemId ??
+        nextItem.book.inLibrary
+    );
+    if (owned) return;
+    if (preGrabbedBookIdsRef.current.has(nextItem.book.id)) return;
+
+    preGrabbedBookIdsRef.current.add(nextItem.book.id);
+    void handleGrabEdition(
+      nextItem.book.title,
+      nextItem.book.defaultEdition,
+      nextItem.book,
+      { playOnReady: false, background: true }
+    );
+  }
+
+  function handleBookEnded() {
+    const nextItem = queueRef.current[0];
+    if (!nextItem) return;
+    handlePlayQueueItem(nextItem);
   }
 
   async function handleToggleSave(book: CatalogBook) {
@@ -331,9 +527,19 @@ export function App() {
   async function handleGrabEdition(
     title: string,
     edition: Edition,
-    book?: CatalogBook
+    book?: CatalogBook,
+    options?: { playOnReady?: boolean; background?: boolean; forcePlay?: boolean }
   ) {
-    eventSourceRef.current?.close();
+    const playOnReady = options?.playOnReady ?? true;
+    const background = options?.background ?? false;
+    const forcePlay = options?.forcePlay ?? false;
+
+    if (background) {
+      preGrabEsRef.current?.close();
+    } else {
+      eventSourceRef.current?.close();
+    }
+
     const targetBook: CatalogBook = book ??
       selectedBook ?? {
         id: `grab::${edition.primaryAsin}`,
@@ -351,23 +557,54 @@ export function App() {
 
     try {
       const { job } = await api.startGrab(title, edition.asins, targetBook);
-      setActiveGrab(job);
+      if (!background) {
+        setActiveGrab(job);
+      }
       upsertSavedGrab(targetBook, job);
 
       const es = new EventSource(`/api/jobs/${job.id}/events`, {
         withCredentials: true,
       });
-      eventSourceRef.current = es;
+      if (background) {
+        preGrabEsRef.current = es;
+      } else {
+        eventSourceRef.current = es;
+      }
 
       es.onmessage = (ev) => {
         const updated = JSON.parse(ev.data) as GrabJob;
-        setActiveGrab(updated);
+        if (!background) {
+          setActiveGrab(updated);
+        }
         upsertSavedGrab(targetBook, updated);
         if (updated.status === 'ready' && updated.libraryItemId) {
           es.close();
-          setActiveGrab(null);
-          if (selectedBookRef.current?.id === targetBook.id) {
-            void playLibraryItem(updated.libraryItemId);
+          if (!background) {
+            setActiveGrab(null);
+          }
+          setQueue((prev) =>
+            prev.map((q) =>
+              q.book.id === targetBook.id
+                ? {
+                    ...q,
+                    book: {
+                      ...q.book,
+                      inLibrary: true,
+                      libraryItemId: updated.libraryItemId,
+                    },
+                    edition: {
+                      ...q.edition,
+                      libraryItemId: updated.libraryItemId,
+                    },
+                  }
+                : q
+            )
+          );
+          if (
+            playOnReady &&
+            (forcePlay || selectedBookRef.current?.id === targetBook.id)
+          ) {
+            void playLibraryItem(updated.libraryItemId, targetBook);
           }
           api.home().then(setHome).catch(() => {});
         } else if (updated.status === 'failed') {
@@ -379,16 +616,18 @@ export function App() {
         es.close();
       };
     } catch (err) {
-      setActiveGrab({
-        id: 'error',
-        title,
-        asins: edition.asins,
-        status: 'failed',
-        progress: 0,
-        message:
-          err instanceof Error ? err.message : 'Failed to start download',
-        libraryItemId: null,
-      });
+      if (!background) {
+        setActiveGrab({
+          id: 'error',
+          title,
+          asins: edition.asins,
+          status: 'failed',
+          progress: 0,
+          message:
+            err instanceof Error ? err.message : 'Failed to start download',
+          libraryItemId: null,
+        });
+      }
     }
   }
 
@@ -397,6 +636,9 @@ export function App() {
     setUser(null);
     setHome(null);
     setSavedItems([]);
+    setQueue([]);
+    setQueueOverridden(false);
+    preGrabbedBookIdsRef.current.clear();
     setActiveGrab(null);
     setSession(null);
     setPlayerExpanded(false);
@@ -539,7 +781,11 @@ export function App() {
                         <LibraryCard
                           key={item.id}
                           item={item}
-                          onClick={() => void playLibraryItem(item.id)}
+                          onClick={() =>
+                            void playLibraryItem(item.id, null, {
+                              seriesName: item.seriesName,
+                            })
+                          }
                         />
                       ))}
                     </div>
@@ -654,12 +900,14 @@ export function App() {
           book={selectedBook}
           activeGrab={activeGrab}
           onClose={() => setSelectedBook(null)}
-          onPlayLibraryItem={(id) => void playLibraryItem(id)}
+          onPlayLibraryItem={(id) => void playLibraryItem(id, selectedBook)}
           onGrabEdition={(title, ed) =>
             void handleGrabEdition(title, ed, selectedBook)
           }
           onSelectAuthor={handleSelectAuthor}
           onSelectSeries={handleSelectSeries}
+          onAddToQueue={(b, ed) => void handleAddToQueue(b, ed)}
+          isInQueue={queue.some((q) => q.book.id === selectedBook.id)}
           isSaved={savedItems.some(
             (item) => item.id === selectedBook.id && item.isBookmarked
           )}
@@ -676,6 +924,13 @@ export function App() {
           onExpandedChange={setPlayerExpanded}
           hideMiniPlayer
           onPlaybackStateChange={setPlaybackState}
+          queue={queue}
+          onReorderQueue={(next) => void handleReorderQueue(next)}
+          onRemoveFromQueue={(id) => void handleRemoveFromQueue(id)}
+          onClearQueue={() => void handleClearQueue()}
+          onPlayQueueItem={handlePlayQueueItem}
+          onNearEnd={handleNearEnd}
+          onBookEnded={handleBookEnded}
           onClose={() => {
             setSession(null);
             setPlayerExpanded(false);

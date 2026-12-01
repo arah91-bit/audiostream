@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type {
@@ -8,6 +8,7 @@ import type {
   GrabJob,
   HomeFeed,
   PlaybackSession,
+  PlayQueueState,
   SavedBook,
   UserPreferences,
 } from '@audiostream/shared';
@@ -933,5 +934,324 @@ describe('Catalog-First Browse tab', () => {
       name: /Project Hail Mary/i,
     });
     expect(dialog).toBeInTheDocument();
+  });
+});
+
+describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
+  function makeSeriesBook(
+    id: string,
+    title: string,
+    seq: string,
+    libraryItemId: string | null
+  ): CatalogBook {
+    const edition = {
+      asins: [`ASIN-${id}`],
+      primaryAsin: `ASIN-${id}`,
+      title,
+      narrators: ['Michael Kramer'],
+      isGraphicAudio: false,
+      isUnabridged: true,
+      isUsaRegion: true,
+      releaseDate: '2014-03-04',
+      minutes: 2400,
+      partCount: 1,
+      coverUrl: null,
+      libraryItemId,
+    };
+    return {
+      id,
+      title,
+      subtitle: null,
+      authors: ['Brandon Sanderson'],
+      series: [{ title: 'The Stormlight Archive', seq }],
+      summary: `<p>${title}</p>`,
+      coverUrl: null,
+      inLibrary: libraryItemId !== null,
+      libraryItemId,
+      defaultEdition: edition,
+      editions: [edition],
+    };
+  }
+
+  function stubQueueFetch() {
+    let queueState: PlayQueueState = {
+      items: [],
+      overridden: false,
+      updatedAt: 0,
+    };
+    const book1 = makeSeriesBook('cat-1', 'The Way of Kings', '1', 'item-99');
+    const book2 = makeSeriesBook('cat-2', 'Words of Radiance', '2', null);
+    const book3 = makeSeriesBook('cat-3', 'Oathbringer', '3', 'item-103');
+
+    const grabCalls: { title: string; asins: string[] }[] = [];
+
+    class MockEventSource {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      close = vi.fn();
+      constructor(public url: string) {}
+    }
+    vi.stubGlobal('EventSource', MockEventSource as unknown as typeof EventSource);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+
+      if (url === '/api/auth/me') {
+        return new Response(
+          JSON.stringify({ user: { id: 'u1', username: 'alice', type: 'user' } }),
+          { status: 200 }
+        );
+      }
+      if (url === '/api/preferences') {
+        return new Response(
+          JSON.stringify({
+            preferences: {
+              theme: 'dark',
+              defaultSpeed: 1,
+              skipForwardSeconds: 30,
+              skipBackSeconds: 15,
+              updatedAt: 0,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === '/api/home') {
+        return new Response(JSON.stringify(makeHomeFeed()), { status: 200 });
+      }
+      if (url === '/api/saved') {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url === '/api/queue' && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify(queueState), { status: 200 });
+      }
+      if (url === '/api/queue' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          book: CatalogBook;
+          edition?: CatalogBook['defaultEdition'];
+          source?: 'manual' | 'series';
+        };
+        if (!queueState.items.some((i) => i.book.id === body.book.id)) {
+          queueState = {
+            items: [
+              ...queueState.items,
+              {
+                book: body.book,
+                edition: body.edition ?? body.book.defaultEdition,
+                addedAt: Date.now(),
+                source: body.source ?? 'manual',
+              },
+            ],
+            overridden: true,
+            updatedAt: Date.now(),
+          };
+        }
+        return new Response(JSON.stringify(queueState), { status: 200 });
+      }
+      if (url === '/api/queue' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          items: PlayQueueState['items'];
+          overridden?: boolean;
+        };
+        queueState = {
+          items: body.items,
+          overridden: body.overridden ?? true,
+          updatedAt: Date.now(),
+        };
+        return new Response(JSON.stringify(queueState), { status: 200 });
+      }
+      if (url === '/api/queue' && init?.method === 'DELETE') {
+        queueState = { items: [], overridden: true, updatedAt: Date.now() };
+        return new Response(JSON.stringify({ ok: true, ...queueState }), {
+          status: 200,
+        });
+      }
+      if (url.startsWith('/api/queue/') && init?.method === 'DELETE') {
+        const pathOnly = url.split('?')[0];
+        const bookId = decodeURIComponent(pathOnly.slice('/api/queue/'.length));
+        queueState = {
+          items: queueState.items.filter((i) => i.book.id !== bookId),
+          overridden: url.includes('advance=true') ? queueState.overridden : true,
+          updatedAt: Date.now(),
+        };
+        return new Response(JSON.stringify({ ok: true, ...queueState }), {
+          status: 200,
+        });
+      }
+      if (url === `/api/series/${encodeURIComponent('The Stormlight Archive')}`) {
+        return new Response(
+          JSON.stringify({
+            series: 'The Stormlight Archive',
+            items: [book1, book2, book3],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === '/api/player/item-99/play' && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            session: {
+              ...makePlaybackSession(),
+              sessionId: 'sess-99',
+              libraryItemId: 'item-99',
+              title: 'The Way of Kings',
+              currentTime: 0,
+              duration: 3600,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith('/api/player/session/')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url === '/api/jobs/grab' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as {
+          title: string;
+          asins: string[];
+        };
+        grabCalls.push({ title: body.title, asins: body.asins });
+        const job: GrabJob = {
+          id: `job-${grabCalls.length}`,
+          title: body.title,
+          asins: body.asins,
+          status: 'searching',
+          progress: 0,
+          message: 'Searching',
+          libraryItemId: null,
+        };
+        return new Response(JSON.stringify({ job }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    return { fetchMock, grabCalls, getQueueState: () => queueState };
+  }
+
+  it('auto-enqueues remaining series books on play, respects clear/override, and pre-grabs next unowned book once near 90% / 15m remaining', async () => {
+    const { grabCalls } = stubQueueFetch();
+    const user = userEvent.setup();
+
+    const { container } = render(<App />);
+
+    // Open The Way of Kings (#1 in The Stormlight Archive) and click Play
+    const wayOfKingsCard = await screen.findByRole('button', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(wayOfKingsCard);
+
+    const bookDialog = await screen.findByRole('dialog', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(within(bookDialog).getByRole('button', { name: /^Play$/i }));
+
+    // Open Now Playing -> Queue drawer
+    const nowPlayingBtn = await screen.findByRole('button', {
+      name: /^Now Playing:/i,
+    });
+    await user.click(nowPlayingBtn);
+
+    const queueBtn = await screen.findByRole('button', { name: /^queue/i });
+    await user.click(queueBtn);
+
+    // Remaining series books (#2 Words of Radiance, #3 Oathbringer) are auto-enqueued in order
+    expect(await screen.findByText('Words of Radiance')).toBeInTheDocument();
+    expect(screen.getByText('Oathbringer')).toBeInTheDocument();
+
+    // Advance audio to 15 min remaining (2700 / 3600) -> pre-grabs Words of Radiance once
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    expect(audio).not.toBeNull();
+
+    await act(async () => {
+      audio.currentTime = 2700;
+      fireEvent.timeUpdate(audio);
+      audio.currentTime = 3300;
+      fireEvent.timeUpdate(audio);
+    });
+
+    await waitFor(() => {
+      expect(grabCalls).toHaveLength(1);
+    });
+    expect(grabCalls[0]).toEqual({
+      title: 'Words of Radiance',
+      asins: ['ASIN-cat-2'],
+    });
+
+    // Clear queue -> marks overridden, so re-playing The Way of Kings does NOT re-populate
+    await user.click(screen.getByRole('button', { name: /clear queue/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('Words of Radiance')).not.toBeInTheDocument();
+    });
+
+    // Minimize player and replay The Way of Kings -> queue stays empty
+    await user.click(screen.getByRole('button', { name: /minimize/i }));
+    await user.click(
+      screen.getAllByRole('button', { name: /The Way of Kings/i })[0]
+    );
+    const replayDialog = await screen.findByRole('dialog', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(within(replayDialog).getByRole('button', { name: /^Play$/i }));
+
+    await user.click(
+      await screen.findByRole('button', { name: /^Now Playing:/i })
+    );
+    expect(
+      screen.getByText(/Play queue is empty/i)
+    ).toBeInTheDocument();
+  });
+
+  it('adds a book via + Queue in BookDetailModal and advances to it when current book ends', async () => {
+    const { fetchMock } = stubQueueFetch();
+    const user = userEvent.setup();
+
+    const { container } = render(<App />);
+
+    // First, add The Well of Ascension from recommendation row via + Queue
+    const wellCard = await screen.findByRole('button', {
+      name: /The Well of Ascension/i,
+    });
+    await user.click(wellCard);
+    const wellDialog = await screen.findByRole('dialog', {
+      name: /The Well of Ascension/i,
+    });
+    await user.click(within(wellDialog).getByRole('button', { name: /\+ Queue/i }));
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/queue',
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    // Close modal and play Mistborn: The Final Empire from Continue Listening
+    await user.click(within(wellDialog).getByRole('button', { name: /^Close$/i }));
+
+    // Mock /api/player/item-1/play and /api/series/Mistborn
+    // Start The Way of Kings (owned) and finish it -> should advance to The Well of Ascension (triggers grab)
+    await user.click(
+      screen.getAllByRole('button', { name: /The Way of Kings/i })[0]
+    );
+    const kingsDialog = await screen.findByRole('dialog', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(within(kingsDialog).getByRole('button', { name: /^Play$/i }));
+
+    const audio = await waitFor(() => {
+      const el = container.querySelector('audio');
+      if (!el) throw new Error('no audio');
+      return el;
+    });
+
+    await act(async () => {
+      fireEvent.ended(audio);
+    });
+
+    // Advancing to unowned The Well of Ascension triggers grab for its defaultEdition
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/jobs/grab',
+        expect.objectContaining({ method: 'POST' })
+      );
+    });
   });
 });

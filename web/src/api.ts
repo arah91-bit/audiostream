@@ -5,9 +5,13 @@ import type {
   BrowseCategoryResponse,
   BrowseFeed,
   CatalogBook,
+  Edition,
   GrabJob,
   HomeFeed,
   PlaybackSession,
+  PlayQueueItem,
+  PlayQueueSource,
+  PlayQueueState,
   SavedBook,
   SeriesCatalogResponse,
   UserPreferences,
@@ -121,6 +125,30 @@ export const api = {
       `/api/items/${encodeURIComponent(itemId)}/bookmarks/${encodeURIComponent(String(time))}`,
       { method: 'DELETE' }
     ),
+  getQueue: () => jsonFetch<PlayQueueState>('/api/queue'),
+  addToQueue: (
+    book: CatalogBook,
+    edition?: Edition,
+    source: PlayQueueSource = 'manual'
+  ) =>
+    jsonFetch<PlayQueueState>('/api/queue', {
+      method: 'POST',
+      body: JSON.stringify({ book, edition, source }),
+    }),
+  replaceQueue: (items: PlayQueueItem[], overridden = true) =>
+    jsonFetch<PlayQueueState>('/api/queue', {
+      method: 'PUT',
+      body: JSON.stringify({ items, overridden }),
+    }),
+  removeFromQueue: (bookId: string, advance = false) =>
+    jsonFetch<{ ok: boolean } & PlayQueueState>(
+      `/api/queue/${encodeURIComponent(bookId)}${advance ? '?advance=true' : ''}`,
+      { method: 'DELETE' }
+    ),
+  clearQueue: () =>
+    jsonFetch<{ ok: boolean } & PlayQueueState>('/api/queue', {
+      method: 'DELETE',
+    }),
 };
 
 export function formatDuration(seconds: number): string {
