@@ -136,6 +136,95 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
       return new Response(JSON.stringify(makeHomeFeed()), { status: 200 });
     }
 
+    if (url === '/api/series/The%20Stormlight%20Archive') {
+      return new Response(
+        JSON.stringify({
+          series: 'The Stormlight Archive',
+          items: [
+            {
+              ...makeHomeFeed().discoverRows[0].items[0],
+              progress: {
+                currentTime: 3600,
+                duration: 3600,
+                progress: 1,
+                isFinished: true,
+                lastUpdate: 1700000000,
+              },
+            },
+            {
+              id: 'brandonsanderson::wordsofradiance',
+              title: 'Words of Radiance',
+              subtitle: null,
+              authors: ['Brandon Sanderson'],
+              series: [{ title: 'The Stormlight Archive', seq: '2' }],
+              summary: null,
+              coverUrl: null,
+              inLibrary: false,
+              libraryItemId: null,
+              defaultEdition: {
+                asins: ['B00HWF0MHW'],
+                primaryAsin: 'B00HWF0MHW',
+                title: 'Words of Radiance',
+                narrators: ['Michael Kramer', 'Kate Reading'],
+                isGraphicAudio: false,
+                isUnabridged: true,
+                isUsaRegion: true,
+                releaseDate: '2014-03-04',
+                minutes: 2880,
+                partCount: 1,
+                coverUrl: null,
+                libraryItemId: null,
+              },
+              editions: [],
+              progress: null,
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (url === '/api/authors/Brandon%20Sanderson') {
+      return new Response(
+        JSON.stringify({
+          author: 'Brandon Sanderson',
+          items: [
+            {
+              ...makeHomeFeed().discoverRows[0].items[0],
+            },
+            {
+              id: 'brandonsanderson::elantris',
+              title: 'Elantris',
+              subtitle: null,
+              authors: ['Brandon Sanderson'],
+              series: [],
+              summary: null,
+              coverUrl: null,
+              inLibrary: false,
+              libraryItemId: null,
+              defaultEdition: {
+                asins: ['B002V8KYM0'],
+                primaryAsin: 'B002V8KYM0',
+                title: 'Elantris',
+                narrators: ['Jack Garrett'],
+                isGraphicAudio: false,
+                isUnabridged: true,
+                isUsaRegion: true,
+                releaseDate: '2005-04-21',
+                minutes: 1620,
+                partCount: 1,
+                coverUrl: null,
+                libraryItemId: null,
+              },
+              editions: [],
+              progress: null,
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+
     if (url === '/api/player/item-1/play' && init?.method === 'POST') {
       return new Response(JSON.stringify({ session: makePlaybackSession() }), {
         status: 200,
@@ -254,23 +343,31 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(screen.getByText('1.5x Speed')).toBeInTheDocument();
   });
 
-  it('opens CatalogBook detail sheet on card tap and supports interactive Author/Series links on CatalogCard', async () => {
-    stubApiFetch();
+  it('navigates to dedicated Series and Author views from CatalogCard and BookDetailModal', async () => {
+    const { fetchMock } = stubApiFetch();
     const user = userEvent.setup();
 
     render(<App />);
 
-    // Tapping Series link on CatalogCard switches to Browse with series query without opening detail sheet
+    // Tapping Series link on CatalogCard opens dedicated Series view without opening detail sheet
     const seriesLink = await screen.findByRole('button', {
       name: /The Stormlight Archive #1/i,
     });
     await user.click(seriesLink);
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('searchbox')).toHaveValue('The Stormlight Archive');
+    expect(
+      await screen.findByRole('heading', { name: 'The Stormlight Archive' })
+    ).toBeInTheDocument();
+    expect(await screen.findByText('Words of Radiance')).toBeInTheDocument();
+    expect(screen.getByText('Finished')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/series/The%20Stormlight%20Archive',
+      expect.any(Object)
+    );
 
     // Navigate back Home and tap the CatalogBook card to open the detail sheet
-    await user.click(screen.getByRole('button', { name: /home/i }));
+    await user.click(screen.getByRole('button', { name: /^Back$/i }));
     const bookTrigger = await screen.findByRole('button', {
       name: /The Way of Kings/i,
     });
@@ -283,5 +380,19 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(within(dialog).getByRole('button', { name: /^Play$/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Mark Finished/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Reset Progress/i })).toBeInTheDocument();
+
+    // Tapping Author name inside BookDetailModal closes modal and opens dedicated Author view
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Brandon Sanderson' })
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Brandon Sanderson' })
+    ).toBeInTheDocument();
+    expect(await screen.findByText('Elantris')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/authors/Brandon%20Sanderson',
+      expect.any(Object)
+    );
   });
 });

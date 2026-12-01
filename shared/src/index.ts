@@ -37,6 +37,18 @@ export interface CatalogBook {
   defaultEdition: Edition;
   /** All grouped editions in ranked order. */
   editions: Edition[];
+  /** Optional ABS user listening progress / completion state when inLibrary. */
+  progress?: LibraryItem['progress'];
+}
+
+export interface AuthorCatalogResponse {
+  author: string;
+  items: CatalogBook[];
+}
+
+export interface SeriesCatalogResponse {
+  series: string;
+  items: CatalogBook[];
 }
 
 export interface LibraryItem {

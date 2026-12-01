@@ -20,7 +20,7 @@ export interface AbsProgressUpdate {
   progress?: number;
 }
 
-interface AbsRawItem {
+export interface AbsRawItem {
   id: string;
   media?: {
     duration?: number;

@@ -6,9 +6,12 @@ import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import {
-  groupCatalogBooks,
-  type AbsMatchCandidate,
-} from '../services/grouping.js';
+  filterAuthorCatalogInputs,
+  filterSeriesCatalogInputs,
+  mergeAndAnnotateCatalog,
+  sortSeriesCatalogBooks,
+} from '../services/catalog.js';
+import { groupCatalogBooks } from '../services/grouping.js';
 
 export function registerLibraryRoutes(
   app: FastifyInstance,
@@ -52,59 +55,60 @@ export function registerLibraryRoutes(
         spokarr.search(q, 50).catch(() => []),
       ]);
 
-      const absCandidates: AbsMatchCandidate[] = absRaw.map((item) => ({
-        id: item.id,
-        title: item.media?.metadata?.title ?? '',
-        authorName: item.media?.metadata?.authorName ?? '',
-      }));
+      return { items: mergeAndAnnotateCatalog(spokarrRaw, absRaw, new Map()) };
+    }
+  );
 
-      const catalog = groupCatalogBooks(spokarrRaw, absCandidates);
-      const matchedIds = new Set(
-        catalog.map((c) => c.libraryItemId).filter(Boolean)
-      );
-
-      // Include any local ABS hits that didn't appear in Audible search
-      for (const item of absRaw) {
-        if (matchedIds.has(item.id)) continue;
-        const meta = item.media?.metadata ?? {};
-        const title = meta.title ?? 'Untitled';
-        const author = meta.authorName ?? 'Unknown Author';
-        const minutes = item.media?.duration
-          ? Math.round(item.media.duration / 60)
-          : null;
-        catalog.unshift({
-          id: `abs::${item.id}`,
-          title,
-          subtitle: meta.subtitle ?? null,
-          authors: [author],
-          series: meta.seriesName
-            ? [{ title: meta.seriesName, seq: null }]
-            : [],
-          summary: null,
-          coverUrl: `/api/covers/${item.id}`,
-          inLibrary: true,
-          libraryItemId: item.id,
-          defaultEdition: {
-            asins: meta.asin ? [meta.asin] : [],
-            primaryAsin: meta.asin ?? item.id,
-            title,
-            narrators: meta.narratorName ? [meta.narratorName] : [],
-            isGraphicAudio: /graphic\s*audio|dramatiz/i.test(
-              `${title} ${meta.narratorName ?? ''}`
-            ),
-            isUnabridged: true,
-            isUsaRegion: true,
-            releaseDate: null,
-            minutes,
-            partCount: 1,
-            coverUrl: `/api/covers/${item.id}`,
-            libraryItemId: item.id,
-          },
-          editions: [],
-        });
+  app.get<{ Params: { name: string } }>(
+    '/api/authors/:name',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const author = request.params.name.trim();
+      if (!author) {
+        return reply.code(400).send({ error: 'Author name is required' });
       }
 
-      return { items: catalog };
+      const token = request.session!.absToken;
+      const [absRaw, spokarrRaw, progressMap] = await Promise.all([
+        abs.searchLibrary(token, author).catch(() => []),
+        spokarr.search(author, 100).catch(() => []),
+        abs.getMeProgress(token).catch(() => new Map()),
+      ]);
+
+      const filtered = filterAuthorCatalogInputs(author, spokarrRaw, absRaw);
+      const items = mergeAndAnnotateCatalog(
+        filtered.spokarr,
+        filtered.abs,
+        progressMap
+      );
+      return { author, items };
+    }
+  );
+
+  app.get<{ Params: { title: string } }>(
+    '/api/series/:title',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const series = request.params.title.trim();
+      if (!series) {
+        return reply.code(400).send({ error: 'Series title is required' });
+      }
+
+      const token = request.session!.absToken;
+      const [absRaw, spokarrRaw, progressMap] = await Promise.all([
+        abs.searchLibrary(token, series).catch(() => []),
+        spokarr.search(series, 100).catch(() => []),
+        abs.getMeProgress(token).catch(() => new Map()),
+      ]);
+
+      const filtered = filterSeriesCatalogInputs(series, spokarrRaw, absRaw);
+      const merged = mergeAndAnnotateCatalog(
+        filtered.spokarr,
+        filtered.abs,
+        progressMap
+      );
+      const items = sortSeriesCatalogBooks(merged, series);
+      return { series, items };
     }
   );
 
