@@ -15,6 +15,7 @@ import { registerJobRoutes } from './routes/jobs.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { registerPlayerRoutes } from './routes/player.js';
 import { registerPreferencesRoutes } from './routes/preferences.js';
+import { registerProgressRoutes } from './routes/progress.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -61,6 +62,7 @@ export async function buildApp(
   registerJobRoutes(app, orchestrator, config);
   registerPlayerRoutes(app, abs, config);
   registerPreferencesRoutes(app, preferencesStore, config);
+  registerProgressRoutes(app, abs, config);
 
   const webDist = path.resolve(__dirname, '../../web/dist');
   if (fs.existsSync(webDist)) {

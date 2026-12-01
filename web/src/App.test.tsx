@@ -26,7 +26,55 @@ function makeHomeFeed(): HomeFeed {
       },
     ],
     recentlyAdded: [],
-    discoverRows: [],
+    discoverRows: [
+      {
+        id: 'row-1',
+        title: 'Epic Fantasy',
+        items: [
+          {
+            id: 'cat-1',
+            title: 'The Way of Kings',
+            subtitle: null,
+            authors: ['Brandon Sanderson'],
+            series: [{ title: 'The Stormlight Archive', seq: '1' }],
+            summary: '<p>Roshar is a world of stone and storms.</p>',
+            coverUrl: '/api/covers/cat-1',
+            inLibrary: true,
+            libraryItemId: 'item-99',
+            defaultEdition: {
+              asins: ['B003ZWFO7E'],
+              primaryAsin: 'B003ZWFO7E',
+              title: 'The Way of Kings',
+              narrators: ['Michael Kramer', 'Kate Reading'],
+              isGraphicAudio: false,
+              isUnabridged: true,
+              isUsaRegion: true,
+              releaseDate: '2010-08-31',
+              minutes: 2700,
+              partCount: 1,
+              coverUrl: '/api/covers/cat-1',
+              libraryItemId: 'item-99',
+            },
+            editions: [
+              {
+                asins: ['B003ZWFO7E'],
+                primaryAsin: 'B003ZWFO7E',
+                title: 'The Way of Kings',
+                narrators: ['Michael Kramer', 'Kate Reading'],
+                isGraphicAudio: false,
+                isUnabridged: true,
+                isUsaRegion: true,
+                releaseDate: '2010-08-31',
+                minutes: 2700,
+                partCount: 1,
+                coverUrl: '/api/covers/cat-1',
+                libraryItemId: 'item-99',
+              },
+            ],
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -204,5 +252,36 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(screen.getByRole('button', { name: /back 10 seconds/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /forward 45 seconds/i })).toBeInTheDocument();
     expect(screen.getByText('1.5x Speed')).toBeInTheDocument();
+  });
+
+  it('opens CatalogBook detail sheet on card tap and supports interactive Author/Series links on CatalogCard', async () => {
+    stubApiFetch();
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    // Tapping Series link on CatalogCard switches to Browse with series query without opening detail sheet
+    const seriesLink = await screen.findByRole('button', {
+      name: /The Stormlight Archive #1/i,
+    });
+    await user.click(seriesLink);
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('searchbox')).toHaveValue('The Stormlight Archive');
+
+    // Navigate back Home and tap the CatalogBook card to open the detail sheet
+    await user.click(screen.getByRole('button', { name: /home/i }));
+    const bookTrigger = await screen.findByRole('button', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(bookTrigger);
+
+    const dialog = await screen.findByRole('dialog', {
+      name: /The Way of Kings/i,
+    });
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Play$/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Mark Finished/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Reset Progress/i })).toBeInTheDocument();
   });
 });

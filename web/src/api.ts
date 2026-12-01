@@ -64,6 +64,16 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
+  markFinished: (itemId: string) =>
+    jsonFetch<{ ok: boolean; isFinished: boolean }>(
+      `/api/items/${encodeURIComponent(itemId)}/progress/finish`,
+      { method: 'POST' }
+    ),
+  resetProgress: (itemId: string) =>
+    jsonFetch<{ ok: boolean; isFinished: boolean }>(
+      `/api/items/${encodeURIComponent(itemId)}/progress/reset`,
+      { method: 'POST' }
+    ),
 };
 
 export function formatDuration(seconds: number): string {
