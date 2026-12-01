@@ -3,9 +3,12 @@ import {
   ArrowDown,
   ArrowUp,
   Bookmark,
+  CheckCircle2,
   ChevronDown,
+  Download,
   ListMusic,
   ListOrdered,
+  Loader2,
   Moon,
   Pause,
   Play,
@@ -47,6 +50,17 @@ interface Props {
   onPlayQueueItem?: (item: PlayQueueItem) => void;
   onNearEnd?: (info: { globalTime: number; duration: number }) => void;
   onBookEnded?: () => void;
+  isDownloaded?: boolean;
+  downloading?: boolean;
+  downloadProgress?: number;
+  onDownload?: (libraryItemId: string) => void;
+  onOfflineProgress?: (info: {
+    libraryItemId: string;
+    sessionId: string;
+    currentTime: number;
+    timeListened: number;
+    duration: number;
+  }) => void;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -67,6 +81,11 @@ export function AudioPlayer({
   onPlayQueueItem,
   onNearEnd,
   onBookEnded,
+  isDownloaded = false,
+  downloading = false,
+  downloadProgress = 0,
+  onDownload,
+  onOfflineProgress,
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [internalExpanded, setInternalExpanded] = useState(false);
@@ -227,9 +246,32 @@ export function AudioPlayer({
     const now = Date.now();
     const listened = Math.max(0, (now - lastSyncTimeRef.current) / 1000);
     lastSyncTimeRef.current = now;
+    const isOffline =
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      session.sessionId.startsWith('offline-');
+
+    if (isOffline) {
+      onOfflineProgress?.({
+        libraryItemId: session.libraryItemId,
+        sessionId: session.sessionId,
+        currentTime: time,
+        timeListened: listened,
+        duration: session.duration,
+      });
+      return;
+    }
+
     void api
       .syncSession(session.sessionId, time, listened, session.duration)
-      .catch(() => {});
+      .catch(() => {
+        onOfflineProgress?.({
+          libraryItemId: session.libraryItemId,
+          sessionId: session.sessionId,
+          currentTime: time,
+          timeListened: listened,
+          duration: session.duration,
+        });
+      });
   }
 
   function seekToGlobal(targetTime: number) {
@@ -584,6 +626,32 @@ export function AudioPlayer({
               Now Playing
             </span>
             <div className="flex items-center gap-1 -mr-2">
+              {onDownload && (
+                <button
+                  type="button"
+                  onClick={() => onDownload(session.libraryItemId)}
+                  disabled={downloading || isDownloaded}
+                  className="p-2 cursor-pointer disabled:opacity-75"
+                  style={{
+                    color: isDownloaded ? '#10b981' : 'var(--text-secondary)',
+                  }}
+                  aria-label={
+                    downloading
+                      ? `Downloading ${downloadProgress}%`
+                      : isDownloaded
+                        ? 'Downloaded'
+                        : 'Download for offline'
+                  }
+                >
+                  {downloading ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : isDownloaded ? (
+                    <CheckCircle2 className="w-5 h-5" />
+                  ) : (
+                    <Download className="w-5 h-5" />
+                  )}
+                </button>
+              )}
               <button
                 onClick={() => {
                   setShowChapters(false);

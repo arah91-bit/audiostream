@@ -17,6 +17,7 @@ import type {
   GrabJob,
   HomeFeed,
   LibraryItem,
+  OfflineDownloadRecord,
   PlaybackSession,
   PlayQueueItem,
   SavedBook,
@@ -37,6 +38,22 @@ import { CatalogCard } from './components/CatalogCard';
 import { LoginView } from './components/LoginView';
 import { SavedView } from './components/SavedView';
 import { SettingsView } from './components/SettingsView';
+import {
+  downloadLibraryItem,
+  getOfflinePlaybackSession,
+  getOfflineStorageEstimate,
+  removeDownloadedItem,
+} from './offline/downloadManager';
+import {
+  enqueueOfflineMutation,
+  getLastKnownUser,
+  isOfflineOrNetworkError,
+  readOfflineMutations,
+  readOfflineSnapshot,
+  setLastKnownUser,
+  writeOfflineSnapshot,
+} from './offline/offlineStore';
+import { flushOfflineSync } from './offline/syncManager';
 import { applyTheme, getStoredTheme } from './theme';
 
 function parseSeriesLabel(raw: string): { title: string; seq: string | null } {
@@ -91,6 +108,21 @@ export function App() {
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
   const [queue, setQueue] = useState<PlayQueueItem[]>([]);
   const [queueOverridden, setQueueOverridden] = useState(false);
+  const [queueUpdatedAt, setQueueUpdatedAt] = useState(0);
+  const [downloads, setDownloads] = useState<OfflineDownloadRecord[]>([]);
+  const [downloadingItemId, setDownloadingItemId] = useState<string | null>(
+    null
+  );
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [storageUsage, setStorageUsage] = useState<{
+    totalBytes: number;
+    downloadCount: number;
+    quotaBytes: number | null;
+  }>({ totalBytes: 0, downloadCount: 0, quotaBytes: null });
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [catalogView, setCatalogView] = useState<{
     type: 'author' | 'series';
     name: string;
@@ -135,35 +167,160 @@ export function App() {
     }
   }, []);
 
+  const refreshStorageUsage = useCallback(
+    async (nextDownloads: OfflineDownloadRecord[]) => {
+      const est = await getOfflineStorageEstimate(nextDownloads);
+      setStorageUsage(est);
+    },
+    []
+  );
+
+  const performReconnectSync = useCallback(async () => {
+    if (!user) return;
+    setSyncingPrefs(true);
+    try {
+      const reconciled = await flushOfflineSync({
+        userId: user.id,
+        preferences,
+        queue: {
+          items: queueRef.current,
+          overridden: queueOverriddenRef.current,
+          updatedAt: queueUpdatedAt,
+        },
+        saved: savedItems,
+      });
+      setPreferences(reconciled.preferences);
+      applyTheme(reconciled.preferences.theme);
+      setQueue(reconciled.queue.items);
+      setQueueOverridden(reconciled.queue.overridden);
+      setQueueUpdatedAt(reconciled.queue.updatedAt);
+      setSavedItems(reconciled.saved);
+      setPendingSyncCount(readOfflineMutations(user.id).length);
+    } catch {
+      // Will retry on next reconnect or manual sync
+    } finally {
+      setSyncingPrefs(false);
+    }
+  }, [user, preferences, queueUpdatedAt, savedItems]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      void performReconnectSync();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [performReconnectSync]);
+
   useEffect(() => {
     api
       .me()
-      .then((res) => setUser(res.user))
-      .catch(() => setUser(null))
+      .then((res) => {
+        setUser(res.user);
+        setLastKnownUser(res.user);
+      })
+      .catch((err) => {
+        if (isOfflineOrNetworkError(err)) {
+          const cachedUser = getLastKnownUser();
+          if (cachedUser) {
+            setUser(cachedUser);
+            return;
+          }
+        }
+        setUser(null);
+      })
       .finally(() => setAuthChecked(true));
   }, []);
 
   useEffect(() => {
     if (!user) return;
+    const snap = readOfflineSnapshot(user.id);
+    if (snap.preferences) {
+      setPreferences(snap.preferences);
+      applyTheme(snap.preferences.theme);
+    }
+    if (snap.home) setHome(snap.home);
+    if (snap.saved.length > 0) setSavedItems(snap.saved);
+    if (snap.queue.items.length > 0 || snap.queue.updatedAt > 0) {
+      setQueue(snap.queue.items);
+      setQueueOverridden(snap.queue.overridden);
+      setQueueUpdatedAt(snap.queue.updatedAt);
+    }
+    setDownloads(snap.downloads);
+    void refreshStorageUsage(snap.downloads);
+
+    const pending = readOfflineMutations(user.id);
+    setPendingSyncCount(pending.length);
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setLoadingHome(false);
+      return;
+    }
+
     setLoadingHome(true);
-    void loadPreferencesFromServer();
-    api
-      .getSaved()
-      .then((res) => setSavedItems(res.items ?? []))
-      .catch(() => {});
-    api
-      .getQueue()
-      .then((res) => {
-        setQueue(res.items ?? []);
-        setQueueOverridden(Boolean(res.overridden));
+    if (pending.length > 0) {
+      void flushOfflineSync({
+        userId: user.id,
+        preferences: snap.preferences ?? preferences,
+        queue: snap.queue,
+        saved: snap.saved,
       })
-      .catch(() => {});
+        .then((reconciled) => {
+          setPreferences(reconciled.preferences);
+          applyTheme(reconciled.preferences.theme);
+          setQueue(reconciled.queue.items);
+          setQueueOverridden(reconciled.queue.overridden);
+          setQueueUpdatedAt(reconciled.queue.updatedAt);
+          setSavedItems(reconciled.saved);
+          setPendingSyncCount(readOfflineMutations(user.id).length);
+        })
+        .catch(() => {});
+    } else {
+      void loadPreferencesFromServer();
+      api
+        .getSaved()
+        .then((res) => setSavedItems(res.items ?? []))
+        .catch(() => {});
+      api
+        .getQueue()
+        .then((res) => {
+          setQueue(res.items ?? []);
+          setQueueOverridden(Boolean(res.overridden));
+          setQueueUpdatedAt(res.updatedAt ?? 0);
+        })
+        .catch(() => {});
+    }
     api
       .home()
-      .then(setHome)
+      .then((feed) => {
+        setHome(feed);
+        writeOfflineSnapshot(user.id, { home: feed });
+      })
       .catch(() => {})
       .finally(() => setLoadingHome(false));
-  }, [user, loadPreferencesFromServer]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, loadPreferencesFromServer, refreshStorageUsage]);
+
+  useEffect(() => {
+    if (!user) return;
+    writeOfflineSnapshot(user.id, {
+      user,
+      preferences,
+      saved: savedItems,
+      queue: {
+        items: queue,
+        overridden: queueOverridden,
+        updatedAt: queueUpdatedAt,
+      },
+    });
+  }, [user, preferences, savedItems, queue, queueOverridden, queueUpdatedAt]);
 
   useEffect(() => {
     if (!user || activeTab !== 'browse' || browseFeed !== null) return;
@@ -225,22 +382,44 @@ export function App() {
   }, []);
 
   async function handleUpdatePreferences(patch: UserPreferencesPatch) {
+    const now = Date.now();
     const optimistic: UserPreferences = {
       ...preferences,
       ...patch,
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
     setPreferences(optimistic);
     if (patch.theme) {
       applyTheme(patch.theme);
     }
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (user) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `pref-${now}`,
+          type: 'preferences',
+          patch,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
+      return;
+    }
+
     try {
       const res = await api.updatePreferences(patch);
       setPreferences(res.preferences);
       applyTheme(res.preferences.theme);
-    } catch {
-      // Keep optimistic state locally if offline
+    } catch (err) {
+      if (user && isOfflineOrNetworkError(err)) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `pref-${now}`,
+          type: 'preferences',
+          patch,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
     }
   }
 
@@ -312,13 +491,12 @@ export function App() {
     book?: CatalogBook | null,
     options?: { skipAutoSeries?: boolean; seriesName?: string | null }
   ) {
-    try {
-      const res = await api.startPlay(itemId);
-      setSession(res.session);
+    const launchSession = (nextSession: PlaybackSession) => {
+      setSession(nextSession);
       setPlaybackState({
         playing: false,
-        globalTime: res.session.currentTime,
-        duration: res.session.duration,
+        globalTime: nextSession.currentTime,
+        duration: nextSession.duration,
       });
       setSelectedBook(null);
       setSavedItems((prev) =>
@@ -328,70 +506,136 @@ export function App() {
           return [{ ...item, unstartedGrab: null }];
         })
       );
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false && user) {
+      const offlineSession = getOfflinePlaybackSession(user.id, itemId);
+      if (offlineSession) {
+        launchSession(offlineSession);
+        return;
+      }
+      setNotice('Offline: download this audiobook while online to play.');
+      setTimeout(() => setNotice(null), 2500);
+      return;
+    }
+
+    try {
+      const res = await api.startPlay(itemId);
+      launchSession(res.session);
       if (!options?.skipAutoSeries) {
         void maybeAutoEnqueueSeries(book, options?.seriesName, itemId);
       }
     } catch (err) {
+      if (user && isOfflineOrNetworkError(err)) {
+        const offlineSession = getOfflinePlaybackSession(user.id, itemId);
+        if (offlineSession) {
+          launchSession(offlineSession);
+          return;
+        }
+      }
       console.error('Failed to start playback:', err);
     }
+  }
+
+  function queueOfflineReplace(nextItems: PlayQueueItem[], overridden: boolean) {
+    const now = Date.now();
+    setQueueUpdatedAt(now);
+    if (!user) return;
+    const next = enqueueOfflineMutation(user.id, {
+      id: `queue-${now}`,
+      type: 'queue_replace',
+      items: nextItems,
+      overridden,
+      timestamp: now,
+    });
+    setPendingSyncCount(next.length);
   }
 
   async function handleAddToQueue(book: CatalogBook, edition: Edition) {
     const alreadyInQueue = queueRef.current.some((q) => q.book.id === book.id);
     setQueueOverridden(true);
+    const nextQueue = alreadyInQueue
+      ? queueRef.current
+      : [
+          ...queueRef.current,
+          { book, edition, addedAt: Date.now(), source: 'manual' as const },
+        ];
     if (!alreadyInQueue) {
-      const item: PlayQueueItem = {
-        book,
-        edition,
-        addedAt: Date.now(),
-        source: 'manual',
-      };
-      setQueue((prev) => [...prev, item]);
+      setQueue(nextQueue);
     }
     setNotice('Added to Play Queue.');
     setTimeout(() => setNotice(null), 2000);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      queueOfflineReplace(nextQueue, true);
+      return;
+    }
     try {
       const state = await api.addToQueue(book, edition, 'manual');
       setQueue(state.items);
       setQueueOverridden(state.overridden);
-    } catch {
-      // Keep optimistic state if offline
+      setQueueUpdatedAt(state.updatedAt);
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        queueOfflineReplace(nextQueue, true);
+      }
     }
   }
 
   async function handleReorderQueue(nextQueue: PlayQueueItem[]) {
     setQueue(nextQueue);
     setQueueOverridden(true);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      queueOfflineReplace(nextQueue, true);
+      return;
+    }
     try {
       const state = await api.replaceQueue(nextQueue, true);
       setQueue(state.items);
       setQueueOverridden(state.overridden);
-    } catch {
-      // Keep optimistic state if offline
+      setQueueUpdatedAt(state.updatedAt);
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        queueOfflineReplace(nextQueue, true);
+      }
     }
   }
 
   async function handleRemoveFromQueue(bookId: string) {
-    setQueue((prev) => prev.filter((item) => item.book.id !== bookId));
+    const nextQueue = queueRef.current.filter((item) => item.book.id !== bookId);
+    setQueue(nextQueue);
     setQueueOverridden(true);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      queueOfflineReplace(nextQueue, true);
+      return;
+    }
     try {
       const state = await api.removeFromQueue(bookId, false);
       setQueue(state.items);
       setQueueOverridden(state.overridden);
-    } catch {
-      // Keep optimistic state if offline
+      setQueueUpdatedAt(state.updatedAt);
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        queueOfflineReplace(nextQueue, true);
+      }
     }
   }
 
   async function handleClearQueue() {
     setQueue([]);
     setQueueOverridden(true);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      queueOfflineReplace([], true);
+      return;
+    }
     try {
       const state = await api.clearQueue();
       setQueue(state.items);
       setQueueOverridden(state.overridden);
-    } catch {
-      // Keep optimistic state if offline
+      setQueueUpdatedAt(state.updatedAt);
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        queueOfflineReplace([], true);
+      }
     }
   }
 
@@ -440,30 +684,50 @@ export function App() {
     const currentlySaved = savedItems.some(
       (item) => item.id === book.id && item.isBookmarked
     );
+    const now = Date.now();
 
     if (currentlySaved) {
       setSavedItems((prev) =>
         prev.flatMap((item) => {
           if (item.id !== book.id) return [item];
           if (item.unstartedGrab) {
-            return [{ ...item, isBookmarked: false }];
+            return [{ ...item, isBookmarked: false, updatedAt: now }];
           }
           return [];
         })
       );
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (user) {
+          const next = enqueueOfflineMutation(user.id, {
+            id: `unsave-${book.id}-${now}`,
+            type: 'unsave_book',
+            bookId: book.id,
+            timestamp: now,
+          });
+          setPendingSyncCount(next.length);
+        }
+        return;
+      }
       try {
         const res = await api.unsaveBook(book.id);
         setSavedItems((prev) => {
           const rest = prev.filter((item) => item.id !== book.id);
           return res.item ? [res.item, ...rest] : rest;
         });
-      } catch {
-        // Keep optimistic state if offline
+      } catch (err) {
+        if (user && isOfflineOrNetworkError(err)) {
+          const next = enqueueOfflineMutation(user.id, {
+            id: `unsave-${book.id}-${now}`,
+            type: 'unsave_book',
+            bookId: book.id,
+            timestamp: now,
+          });
+          setPendingSyncCount(next.length);
+        }
       }
       return;
     }
 
-    const now = Date.now();
     setSavedItems((prev) => {
       const existing = prev.find((item) => item.id === book.id);
       if (existing) {
@@ -486,15 +750,129 @@ export function App() {
       ];
     });
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (user) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `save-${book.id}-${now}`,
+          type: 'save_book',
+          book,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
+      return;
+    }
+
     try {
       const res = await api.saveBook(book);
       setSavedItems((prev) => [
         res.item,
         ...prev.filter((item) => item.id !== book.id),
       ]);
-    } catch {
-      // Keep optimistic state if offline
+    } catch (err) {
+      if (user && isOfflineOrNetworkError(err)) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `save-${book.id}-${now}`,
+          type: 'save_book',
+          book,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
     }
+  }
+
+  async function handleDownloadItem(itemId: string, book?: CatalogBook | null) {
+    if (!user) return;
+    const targetBook: CatalogBook = book ?? {
+      id: `item::${itemId}`,
+      title: session?.libraryItemId === itemId ? session.title : 'Audiobook',
+      subtitle: null,
+      authors:
+        session?.libraryItemId === itemId ? [session.authorName] : [],
+      series: [],
+      summary: null,
+      coverUrl: session?.libraryItemId === itemId ? session.coverUrl : null,
+      inLibrary: true,
+      libraryItemId: itemId,
+      defaultEdition: {
+        asins: [],
+        primaryAsin: itemId,
+        title:
+          session?.libraryItemId === itemId ? session.title : 'Audiobook',
+        narrators:
+          session?.libraryItemId === itemId && session.narratorName
+            ? [session.narratorName]
+            : [],
+        isGraphicAudio: false,
+        isUnabridged: true,
+        isUsaRegion: true,
+        releaseDate: null,
+        minutes: session?.duration ? Math.round(session.duration / 60) : null,
+        partCount: 1,
+        coverUrl: null,
+        libraryItemId: itemId,
+      },
+      editions: [],
+    };
+
+    setDownloadingItemId(itemId);
+    setDownloadProgress(0);
+    try {
+      const record = await downloadLibraryItem(
+        user.id,
+        targetBook,
+        itemId,
+        (pct) => setDownloadProgress(pct)
+      );
+      setDownloads((prev) => {
+        const next = [
+          record,
+          ...prev.filter((d) => d.libraryItemId !== itemId),
+        ];
+        void refreshStorageUsage(next);
+        return next;
+      });
+      setNotice(`Downloaded "${record.book.title}" for offline playback.`);
+      setTimeout(() => setNotice(null), 2500);
+    } catch {
+      setNotice('Failed to download audiobook for offline playback.');
+      setTimeout(() => setNotice(null), 2500);
+    } finally {
+      setDownloadingItemId(null);
+      setDownloadProgress(0);
+    }
+  }
+
+  async function handleRemoveDownload(itemId: string) {
+    if (!user) return;
+    const next = await removeDownloadedItem(user.id, itemId);
+    setDownloads(next);
+    void refreshStorageUsage(next);
+    setNotice('Removed offline download.');
+    setTimeout(() => setNotice(null), 2000);
+  }
+
+  function handleOfflineProgress(info: {
+    libraryItemId: string;
+    sessionId: string;
+    currentTime: number;
+    timeListened: number;
+    duration: number;
+  }) {
+    if (!user) return;
+    const now = Date.now();
+    const next = enqueueOfflineMutation(user.id, {
+      id: `prog-${info.libraryItemId}`,
+      type: 'playback_progress',
+      libraryItemId: info.libraryItemId,
+      sessionId: info.sessionId,
+      currentTime: info.currentTime,
+      timeListened: info.timeListened,
+      duration: info.duration,
+      timestamp: now,
+    });
+    setPendingSyncCount(next.length);
   }
 
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
@@ -839,9 +1217,11 @@ export function App() {
         {activeTab === 'saved' && (
           <SavedView
             items={savedItems}
+            downloads={downloads}
             onSelectBook={setSelectedBook}
             onPlayLibraryItem={(id) => void playLibraryItem(id)}
             onToggleSave={(b) => void handleToggleSave(b)}
+            onRemoveDownload={(id) => void handleRemoveDownload(id)}
           />
         )}
 
@@ -850,8 +1230,13 @@ export function App() {
             user={user}
             preferences={preferences}
             syncing={syncingPrefs}
+            downloads={downloads}
+            storageUsage={storageUsage}
+            isOnline={isOnline}
+            pendingSyncCount={pendingSyncCount}
             onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
-            onSyncNow={() => void loadPreferencesFromServer()}
+            onSyncNow={() => void performReconnectSync()}
+            onRemoveDownload={(id) => void handleRemoveDownload(id)}
             onLogout={() => void handleLogout()}
           />
         )}
@@ -912,6 +1297,21 @@ export function App() {
             (item) => item.id === selectedBook.id && item.isBookmarked
           )}
           onToggleSave={(b) => void handleToggleSave(b)}
+          onDownload={(id) => void handleDownloadItem(id, selectedBook)}
+          onRemoveDownload={(id) => void handleRemoveDownload(id)}
+          isDownloaded={downloads.some(
+            (d) =>
+              d.libraryItemId ===
+              (selectedBook.libraryItemId ??
+                selectedBook.defaultEdition.libraryItemId)
+          )}
+          downloading={
+            downloadingItemId !== null &&
+            downloadingItemId ===
+              (selectedBook.libraryItemId ??
+                selectedBook.defaultEdition.libraryItemId)
+          }
+          downloadProgress={downloadProgress}
           onProgressUpdated={() => void refreshHome()}
         />
       )}
@@ -931,6 +1331,13 @@ export function App() {
           onPlayQueueItem={handlePlayQueueItem}
           onNearEnd={handleNearEnd}
           onBookEnded={handleBookEnded}
+          isDownloaded={downloads.some(
+            (d) => d.libraryItemId === session.libraryItemId
+          )}
+          downloading={downloadingItemId === session.libraryItemId}
+          downloadProgress={downloadProgress}
+          onDownload={(id) => void handleDownloadItem(id)}
+          onOfflineProgress={handleOfflineProgress}
           onClose={() => {
             setSession(null);
             setPlayerExpanded(false);

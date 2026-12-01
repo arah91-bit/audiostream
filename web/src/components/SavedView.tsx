@@ -6,14 +6,23 @@ import {
   HardDriveDownload,
   Loader2,
   Play,
+  Trash2,
 } from 'lucide-react';
-import type { CatalogBook, GrabJob, SavedBook } from '@audiostream/shared';
+import type {
+  CatalogBook,
+  GrabJob,
+  OfflineDownloadRecord,
+  SavedBook,
+} from '@audiostream/shared';
+import { formatBytes } from '../offline/downloadManager';
 
 interface SavedViewProps {
   items: SavedBook[];
+  downloads?: OfflineDownloadRecord[];
   onSelectBook: (book: CatalogBook) => void;
   onPlayLibraryItem: (itemId: string) => void;
   onToggleSave: (book: CatalogBook) => void;
+  onRemoveDownload?: (libraryItemId: string) => void;
 }
 
 function GrabStatusPill({ grab }: { grab: GrabJob }) {
@@ -56,9 +65,11 @@ function GrabStatusPill({ grab }: { grab: GrabJob }) {
  */
 export function SavedView({
   items,
+  downloads = [],
   onSelectBook,
   onPlayLibraryItem,
   onToggleSave,
+  onRemoveDownload,
 }: SavedViewProps) {
   const grabItems = items.filter((item) => item.unstartedGrab !== null);
   const bookmarkedItems = items.filter((item) => item.isBookmarked);
@@ -222,15 +233,73 @@ export function SavedView({
           <HardDriveDownload className="w-4 h-4" />
           Offline Downloads
         </h2>
-        <div className="rounded-2xl bg-[var(--bg-surface)] border border-dashed border-[var(--border-subtle)] p-5 text-center space-y-1.5">
-          <Download className="w-6 h-6 text-[var(--text-muted)] mx-auto" />
-          <p className="text-sm font-medium text-[var(--text-primary)]">
-            No offline downloads
-          </p>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Downloaded audiobooks for offline listening will appear here.
-          </p>
-        </div>
+        {downloads.length === 0 ? (
+          <div className="rounded-2xl bg-[var(--bg-surface)] border border-dashed border-[var(--border-subtle)] p-5 text-center space-y-1.5">
+            <Download className="w-6 h-6 text-[var(--text-muted)] mx-auto" />
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              No offline downloads
+            </p>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Downloaded audiobooks for offline listening will appear here.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {downloads.map((dl) => (
+              <div
+                key={`dl-${dl.libraryItemId}`}
+                className="flex items-center gap-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectBook(dl.book)}
+                  className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                >
+                  <img
+                    src={
+                      dl.session.coverUrl ??
+                      dl.book.coverUrl ??
+                      dl.book.defaultEdition.coverUrl ??
+                      '/icon.svg'
+                    }
+                    alt={dl.book.title}
+                    className="w-14 h-14 rounded-xl object-cover bg-[var(--bg-surface-elevated)] shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                      {dl.book.title}
+                    </p>
+                    <p className="text-xs text-[var(--text-secondary)] truncate">
+                      {dl.book.authors.join(', ') || dl.session.authorName}
+                    </p>
+                    <p className="text-[11px] text-emerald-500 font-medium mt-0.5">
+                      Offline ready · {formatBytes(dl.totalBytes)}
+                    </p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPlayLibraryItem(dl.libraryItemId)}
+                  aria-label={`Play ${dl.book.title} offline`}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-contrast)] px-3 py-2 text-xs font-bold shadow cursor-pointer shrink-0 hover:opacity-90"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  Play
+                </button>
+                {onRemoveDownload && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveDownload(dl.libraryItemId)}
+                    aria-label={`Remove offline download ${dl.book.title}`}
+                    className="w-9 h-9 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-red-400 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

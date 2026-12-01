@@ -22,6 +22,7 @@ import { registerPreferencesRoutes } from './routes/preferences.js';
 import { registerProgressRoutes } from './routes/progress.js';
 import { registerQueueRoutes } from './routes/queue.js';
 import { registerSavedRoutes } from './routes/saved.js';
+import { registerSyncRoutes } from './routes/sync.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -79,6 +80,11 @@ export async function buildApp(
   registerProgressRoutes(app, abs, config);
   registerQueueRoutes(app, queueStore, config);
   registerSavedRoutes(app, savedStore, config);
+  registerSyncRoutes(
+    app,
+    { preferencesStore, queueStore, savedStore },
+    config
+  );
   registerBookmarkRoutes(app, abs, config);
 
   const webDist = path.resolve(__dirname, '../../web/dist');

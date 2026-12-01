@@ -50,4 +50,42 @@ export function registerProgressRoutes(
         false
       )
   );
+
+  app.post<{
+    Params: { itemId: string };
+    Body: {
+      currentTime?: number;
+      duration?: number;
+      progress?: number;
+      isFinished?: boolean;
+    };
+  }>(
+    '/api/items/:itemId/progress',
+    { preHandler: requireAuth },
+    (request, reply) => {
+      const {
+        currentTime = 0,
+        duration = 0,
+        progress,
+        isFinished = false,
+      } = request.body ?? {};
+      const computedProgress =
+        typeof progress === 'number'
+          ? progress
+          : duration > 0
+            ? Math.min(1, Math.max(0, currentTime / duration))
+            : 0;
+      return handleProgressUpdate(
+        request,
+        reply,
+        {
+          currentTime,
+          duration,
+          progress: computedProgress,
+          isFinished,
+        },
+        isFinished
+      );
+    }
+  );
 }

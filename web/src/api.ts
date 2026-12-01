@@ -14,6 +14,8 @@ import type {
   PlayQueueState,
   SavedBook,
   SeriesCatalogResponse,
+  SyncReconcileRequest,
+  SyncReconcileResponse,
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
@@ -81,6 +83,10 @@ export const api = {
     jsonFetch<{ session: PlaybackSession }>(`/api/player/${itemId}/play`, {
       method: 'POST',
     }),
+  getDownloadSession: (itemId: string) =>
+    jsonFetch<{ session: PlaybackSession }>(
+      `/api/player/${encodeURIComponent(itemId)}/download-session`
+    ),
   syncSession: (
     sessionId: string,
     currentTime: number,
@@ -90,6 +96,24 @@ export const api = {
     jsonFetch<{ ok: boolean }>(`/api/player/session/${sessionId}/sync`, {
       method: 'POST',
       body: JSON.stringify({ currentTime, timeListened, duration }),
+    }),
+  syncItemProgress: (
+    itemId: string,
+    currentTime: number,
+    duration: number,
+    isFinished = false
+  ) =>
+    jsonFetch<{ ok: boolean; isFinished: boolean }>(
+      `/api/items/${encodeURIComponent(itemId)}/progress`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ currentTime, duration, isFinished }),
+      }
+    ),
+  sync: (payload: SyncReconcileRequest) =>
+    jsonFetch<SyncReconcileResponse>('/api/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   getPreferences: () =>
     jsonFetch<{ preferences: UserPreferences }>('/api/preferences'),
