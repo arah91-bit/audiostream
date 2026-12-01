@@ -1,0 +1,82 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import cookie from '@fastify/cookie';
+import fastifyStatic from '@fastify/static';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { AbsClient } from './clients/abs.js';
+import { SpokarrClient } from './clients/spokarr.js';
+import { loadConfig, type AppConfig } from './config.js';
+import { PreferencesStore } from './db/preferences-store.js';
+import { openDatabase } from './db/sqlite.js';
+import { registerAuthRoutes } from './routes/auth.js';
+import { registerJobRoutes } from './routes/jobs.js';
+import { registerLibraryRoutes } from './routes/library.js';
+import { registerPlayerRoutes } from './routes/player.js';
+import { registerPreferencesRoutes } from './routes/preferences.js';
+import { GrabOrchestrator } from './services/orchestrator.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export interface BuildAppOptions {
+  config?: AppConfig;
+  db?: DatabaseSync;
+  abs?: AbsClient;
+  spokarr?: SpokarrClient;
+  logger?: boolean;
+}
+
+/**
+ * Builds the Fastify BFF instance with all routes and SQLite stores wired.
+ */
+export async function buildApp(
+  options: BuildAppOptions = {}
+): Promise<FastifyInstance> {
+  const config = options.config ?? loadConfig();
+  const db = options.db ?? openDatabase(config.dbPath);
+  const app = Fastify({ logger: options.logger ?? false });
+
+  app.addHook('onClose', async () => {
+    db.close();
+  });
+
+  await app.register(cookie);
+
+  const abs = options.abs ?? new AbsClient(config.absUrl, config.absLibraryId);
+  const spokarr =
+    options.spokarr ??
+    new SpokarrClient(
+      config.spokarrUrl,
+      config.spokarrAdminUser,
+      config.spokarrAdminPass
+    );
+  const orchestrator = new GrabOrchestrator(spokarr, config.pushbulletApiKey);
+  const preferencesStore = new PreferencesStore(db);
+
+  app.get('/api/health', async () => ({ ok: true }));
+
+  registerAuthRoutes(app, abs, config);
+  registerLibraryRoutes(app, abs, spokarr, config);
+  registerJobRoutes(app, orchestrator, config);
+  registerPlayerRoutes(app, abs, config);
+  registerPreferencesRoutes(app, preferencesStore, config);
+
+  const webDist = path.resolve(__dirname, '../../web/dist');
+  if (fs.existsSync(webDist)) {
+    await app.register(fastifyStatic, {
+      root: webDist,
+      prefix: '/',
+      wildcard: false,
+    });
+
+    app.setNotFoundHandler((request, reply) => {
+      if (request.url.startsWith('/api/')) {
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
+
+  return app;
+}

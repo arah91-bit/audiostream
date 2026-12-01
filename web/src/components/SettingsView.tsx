@@ -1,0 +1,228 @@
+import { Check, LogOut, Moon, RefreshCw, Sun, User } from 'lucide-react';
+import type {
+  AuthUser,
+  ThemeMode,
+  UserPreferences,
+  UserPreferencesPatch,
+} from '@audiostream/shared';
+
+interface SettingsViewProps {
+  user: AuthUser;
+  preferences: UserPreferences;
+  syncing: boolean;
+  onUpdatePreferences: (patch: UserPreferencesPatch) => void;
+  onSyncNow: () => void;
+  onLogout: () => void;
+}
+
+const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
+const SKIP_BACK_OPTIONS = [10, 15, 30, 45];
+const SKIP_FORWARD_OPTIONS = [15, 30, 45, 60];
+
+export function SettingsView({
+  user,
+  preferences,
+  syncing,
+  onUpdatePreferences,
+  onSyncNow,
+  onLogout,
+}: SettingsViewProps) {
+  return (
+    <div className="space-y-6 pb-8">
+      <div className="flex items-center justify-between">
+        <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+          Settings
+        </h1>
+      </div>
+
+      {/* Profile Card */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-11 h-11 rounded-full bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
+            <User className="w-5 h-5 text-[var(--accent)]" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
+              {user.username}
+            </p>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Audiobookshelf profile
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onLogout}
+          className="px-3 py-2 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer shrink-0"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          Sign out
+        </button>
+      </section>
+
+      {/* Appearance */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">
+        <div>
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            Appearance
+          </h2>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Switch between Dark and Light themes without reloading.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="Theme">
+          {(['dark', 'light'] as ThemeMode[]).map((mode) => {
+            const active = preferences.theme === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onUpdatePreferences({ theme: mode })}
+                className={`rounded-xl px-4 py-3 text-sm font-semibold flex items-center justify-center gap-2 border cursor-pointer transition ${
+                  active
+                    ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent'
+                    : 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                }`}
+              >
+                {mode === 'dark' ? (
+                  <Moon className="w-4 h-4" />
+                ) : (
+                  <Sun className="w-4 h-4" />
+                )}
+                <span>{mode === 'dark' ? 'Dark' : 'Light'}</span>
+                {active && <Check className="w-4 h-4" />}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Playback Defaults */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-4">
+        <div>
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            Playback Defaults
+          </h2>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Synced across devices via your user profile.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <label className="block text-xs font-medium text-[var(--text-secondary)]">
+            Default Playback Speed
+          </label>
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            {SPEED_OPTIONS.map((spd) => {
+              const active = preferences.defaultSpeed === spd;
+              return (
+                <button
+                  key={spd}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onUpdatePreferences({ defaultSpeed: spd })}
+                  className={`rounded-xl py-2 text-xs font-semibold border cursor-pointer ${
+                    active
+                      ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent'
+                      : 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                  }`}
+                >
+                  {spd}x
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-[var(--text-secondary)]">
+              Skip Back Interval
+            </label>
+            <div
+              className="grid grid-cols-4 gap-1.5"
+              role="group"
+              aria-label="Skip Back Interval"
+            >
+              {SKIP_BACK_OPTIONS.map((sec) => {
+                const active = preferences.skipBackSeconds === sec;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onUpdatePreferences({ skipBackSeconds: sec })}
+                    className={`rounded-xl py-2 text-xs font-semibold border cursor-pointer ${
+                      active
+                        ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent'
+                        : 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-[var(--text-secondary)]">
+              Skip Forward Interval
+            </label>
+            <div
+              className="grid grid-cols-4 gap-1.5"
+              role="group"
+              aria-label="Skip Forward Interval"
+            >
+              {SKIP_FORWARD_OPTIONS.map((sec) => {
+                const active = preferences.skipForwardSeconds === sec;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      onUpdatePreferences({ skipForwardSeconds: sec })
+                    }
+                    className={`rounded-xl py-2 text-xs font-semibold border cursor-pointer ${
+                      active
+                        ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent'
+                        : 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Profile Sync */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 flex items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            Profile Sync
+          </h2>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {preferences.updatedAt > 0
+              ? `Last synced ${new Date(preferences.updatedAt).toLocaleTimeString()}`
+              : 'Using default preferences'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onSyncNow}
+          disabled={syncing}
+          className="px-3.5 py-2 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+          Sync Now
+        </button>
+      </section>
+    </div>
+  );
+}

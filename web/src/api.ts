@@ -4,6 +4,8 @@ import type {
   GrabJob,
   HomeFeed,
   PlaybackSession,
+  UserPreferences,
+  UserPreferencesPatch,
 } from '@audiostream/shared';
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -54,6 +56,13 @@ export const api = {
     jsonFetch<{ ok: boolean }>(`/api/player/session/${sessionId}/sync`, {
       method: 'POST',
       body: JSON.stringify({ currentTime, timeListened, duration }),
+    }),
+  getPreferences: () =>
+    jsonFetch<{ preferences: UserPreferences }>('/api/preferences'),
+  updatePreferences: (patch: UserPreferencesPatch) =>
+    jsonFetch<{ preferences: UserPreferences }>('/api/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
     }),
 };
 

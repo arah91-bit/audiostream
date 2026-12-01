@@ -10,6 +10,7 @@ export interface AppConfig {
   spokarrAdminPass: string;
   sessionSecret: string;
   pushbulletApiKey: string;
+  dbPath: string;
 }
 
 function env(name: string, fallback = ''): string {
@@ -30,5 +31,6 @@ export function loadConfig(): AppConfig {
     spokarrAdminPass: env('SPOKARR_ADMIN_PASS'),
     sessionSecret: secret,
     pushbulletApiKey: env('PUSHBULLET_API_KEY'),
+    dbPath: env('DB_PATH', './data/audiostream.db'),
   };
 }

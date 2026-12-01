@@ -1,0 +1,93 @@
+import type { FastifyInstance } from 'fastify';
+import type { UserPreferencesPatch } from '@audiostream/shared';
+import type { AppConfig } from '../config.js';
+import type { PreferencesStore } from '../db/preferences-store.js';
+import { makeAuthGuard } from '../lib/auth-guard.js';
+
+function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: 'Request body must be a JSON object' };
+  }
+
+  const raw = body as Record<string, unknown>;
+  const patch: UserPreferencesPatch = {};
+
+  if (raw.theme !== undefined) {
+    if (raw.theme !== 'dark' && raw.theme !== 'light') {
+      return { error: 'theme must be "dark" or "light"' };
+    }
+    patch.theme = raw.theme;
+  }
+
+  if (raw.defaultSpeed !== undefined) {
+    if (
+      typeof raw.defaultSpeed !== 'number' ||
+      !Number.isFinite(raw.defaultSpeed) ||
+      raw.defaultSpeed < 0.5 ||
+      raw.defaultSpeed > 3
+    ) {
+      return { error: 'defaultSpeed must be a number between 0.5 and 3' };
+    }
+    patch.defaultSpeed = raw.defaultSpeed;
+  }
+
+  if (raw.skipForwardSeconds !== undefined) {
+    if (
+      typeof raw.skipForwardSeconds !== 'number' ||
+      !Number.isInteger(raw.skipForwardSeconds) ||
+      raw.skipForwardSeconds < 5 ||
+      raw.skipForwardSeconds > 120
+    ) {
+      return { error: 'skipForwardSeconds must be an integer between 5 and 120' };
+    }
+    patch.skipForwardSeconds = raw.skipForwardSeconds;
+  }
+
+  if (raw.skipBackSeconds !== undefined) {
+    if (
+      typeof raw.skipBackSeconds !== 'number' ||
+      !Number.isInteger(raw.skipBackSeconds) ||
+      raw.skipBackSeconds < 5 ||
+      raw.skipBackSeconds > 120
+    ) {
+      return { error: 'skipBackSeconds must be an integer between 5 and 120' };
+    }
+    patch.skipBackSeconds = raw.skipBackSeconds;
+  }
+
+  return { patch };
+}
+
+/**
+ * Registers per-user preferences endpoints backed by SQLite.
+ */
+export function registerPreferencesRoutes(
+  app: FastifyInstance,
+  store: PreferencesStore,
+  config: AppConfig
+): void {
+  const requireAuth = makeAuthGuard(config);
+
+  app.get(
+    '/api/preferences',
+    { preHandler: requireAuth },
+    async (request) => {
+      const userId = request.session!.user.id;
+      return { preferences: store.get(userId) };
+    }
+  );
+
+  app.put(
+    '/api/preferences',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const { patch, error } = parsePatch(request.body);
+      if (error || !patch) {
+        return reply.code(400).send({ error: error ?? 'Invalid preferences' });
+      }
+      const userId = request.session!.user.id;
+      const preferences = store.upsert(userId, patch);
+      return { preferences };
+    }
+  );
+}

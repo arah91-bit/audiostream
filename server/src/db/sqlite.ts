@@ -1,0 +1,32 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+/**
+ * Opens a SQLite database at `dbPath` (or `:memory:`) and ensures the schema
+ * is initialized.
+ */
+export function openDatabase(dbPath: string): DatabaseSync {
+  if (dbPath !== ':memory:') {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
+
+  const db = new DatabaseSync(dbPath);
+  if (dbPath !== ':memory:') {
+    db.exec('PRAGMA journal_mode = WAL;');
+  }
+  db.exec('PRAGMA foreign_keys = ON;');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS user_preferences (
+      user_id TEXT PRIMARY KEY,
+      theme TEXT NOT NULL DEFAULT 'dark',
+      default_speed REAL NOT NULL DEFAULT 1,
+      skip_forward_seconds INTEGER NOT NULL DEFAULT 30,
+      skip_back_seconds INTEGER NOT NULL DEFAULT 15,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+
+  return db;
+}

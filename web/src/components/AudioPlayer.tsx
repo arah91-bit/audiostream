@@ -9,24 +9,51 @@ import {
   RotateCw,
   X,
 } from 'lucide-react';
-import type { AudioTrack, PlaybackSession } from '@audiostream/shared';
+import type {
+  AudioTrack,
+  PlaybackSession,
+  UserPreferences,
+} from '@audiostream/shared';
 import { api, formatTimestamp } from '../api';
+import type { ActivePlaybackState } from './BottomNav';
 
 interface Props {
   session: PlaybackSession;
   onClose: () => void;
+  preferences?: UserPreferences;
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+  hideMiniPlayer?: boolean;
+  onPlaybackStateChange?: (state: ActivePlaybackState) => void;
 }
 
-const SPEEDS = [1, 1.25, 1.5, 1.75, 2, 2.5];
+const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
 
-export function AudioPlayer({ session, onClose }: Props) {
+export function AudioPlayer({
+  session,
+  onClose,
+  preferences,
+  expanded: controlledExpanded,
+  onExpandedChange,
+  hideMiniPlayer = false,
+  onPlaybackStateChange,
+}: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const expanded = controlledExpanded ?? internalExpanded;
+  const setExpanded = (next: boolean) => {
+    setInternalExpanded(next);
+    onExpandedChange?.(next);
+  };
+
+  const skipBackSeconds = preferences?.skipBackSeconds ?? 15;
+  const skipForwardSeconds = preferences?.skipForwardSeconds ?? 30;
+
   const [showChapters, setShowChapters] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [globalTime, setGlobalTime] = useState(session.currentTime);
-  const [speed, setSpeed] = useState(1);
+  const [speed, setSpeed] = useState(preferences?.defaultSpeed ?? 1);
   const [sleepUntilMs, setSleepUntilMs] = useState<number | null>(null);
   const [sleepEndOfChapter, setSleepEndOfChapter] = useState(false);
 
@@ -124,6 +151,14 @@ export function AudioPlayer({ session, onClose }: Props) {
     }
   }, [speed]);
 
+  useEffect(() => {
+    onPlaybackStateChange?.({
+      playing,
+      globalTime,
+      duration: session.duration,
+    });
+  }, [playing, globalTime, session.duration, onPlaybackStateChange]);
+
   // Periodic sync every 15s while playing
   useEffect(() => {
     if (!playing) return;
@@ -161,10 +196,10 @@ export function AudioPlayer({ session, onClose }: Props) {
       syncProgress(globalTime);
     });
     navigator.mediaSession.setActionHandler('seekbackward', () =>
-      seekToGlobal(globalTime - 15)
+      seekToGlobal(globalTime - skipBackSeconds)
     );
     navigator.mediaSession.setActionHandler('seekforward', () =>
-      seekToGlobal(globalTime + 30)
+      seekToGlobal(globalTime + skipForwardSeconds)
     );
   });
 
@@ -242,8 +277,8 @@ export function AudioPlayer({ session, onClose }: Props) {
         }}
       />
 
-      {/* Persistent Mini-Player */}
-      {!expanded && (
+      {/* Persistent Mini-Player (hidden when bottom-bar Now Playing launcher is active) */}
+      {!expanded && !hideMiniPlayer && (
         <div className="fixed bottom-0 inset-x-0 z-30 pb-[env(safe-area-inset-bottom)] bg-[#121724]/95 backdrop-blur-lg border-t border-white/10">
           <div className="h-0.5 w-full bg-zinc-800">
             <div
@@ -308,22 +343,28 @@ export function AudioPlayer({ session, onClose }: Props) {
 
       {/* Full Screen Player */}
       {expanded && (
-        <div className="fixed inset-0 z-50 bg-[#090b10] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+        <div
+          role="dialog"
+          aria-label="Now Playing"
+          className="fixed inset-0 z-50 bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+        >
           <div className="flex items-center justify-between px-5 py-4">
             <button
               onClick={() => setExpanded(false)}
-              className="p-2 -ml-2 text-zinc-300 hover:text-white cursor-pointer"
+              className="p-2 -ml-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               aria-label="Minimize"
             >
               <ChevronDown className="w-6 h-6" />
             </button>
-            <span className="text-xs font-medium uppercase tracking-widest text-zinc-400">
+            <span className="text-xs font-medium uppercase tracking-widest text-[var(--text-secondary)]">
               Now Playing
             </span>
             <button
               onClick={() => setShowChapters((s) => !s)}
               className={`p-2 -mr-2 cursor-pointer ${
-                showChapters ? 'text-amber-400' : 'text-zinc-300 hover:text-white'
+                showChapters
+                  ? 'text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
               aria-label="Chapters"
             >
@@ -405,17 +446,19 @@ export function AudioPlayer({ session, onClose }: Props) {
                 {/* Transport */}
                 <div className="flex items-center justify-center gap-8 mb-8">
                   <button
-                    onClick={() => seekToGlobal(globalTime - 15)}
-                    className="p-3 text-zinc-200 hover:text-white cursor-pointer flex flex-col items-center"
-                    aria-label="Back 15 seconds"
+                    onClick={() => seekToGlobal(globalTime - skipBackSeconds)}
+                    className="p-3 text-[var(--text-primary)] cursor-pointer flex flex-col items-center"
+                    aria-label={`Back ${skipBackSeconds} seconds`}
                   >
                     <RotateCcw className="w-7 h-7" />
-                    <span className="text-[10px] font-semibold mt-0.5">15s</span>
+                    <span className="text-[10px] font-semibold mt-0.5">
+                      {skipBackSeconds}s
+                    </span>
                   </button>
 
                   <button
                     onClick={() => void togglePlay()}
-                    className="w-16 h-16 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 flex items-center justify-center shadow-xl shadow-amber-500/20 cursor-pointer"
+                    className="w-16 h-16 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] flex items-center justify-center shadow-xl cursor-pointer"
                     aria-label={playing ? 'Pause' : 'Play'}
                   >
                     {playing ? (
@@ -426,12 +469,14 @@ export function AudioPlayer({ session, onClose }: Props) {
                   </button>
 
                   <button
-                    onClick={() => seekToGlobal(globalTime + 30)}
-                    className="p-3 text-zinc-200 hover:text-white cursor-pointer flex flex-col items-center"
-                    aria-label="Forward 30 seconds"
+                    onClick={() => seekToGlobal(globalTime + skipForwardSeconds)}
+                    className="p-3 text-[var(--text-primary)] cursor-pointer flex flex-col items-center"
+                    aria-label={`Forward ${skipForwardSeconds} seconds`}
                   >
                     <RotateCw className="w-7 h-7" />
-                    <span className="text-[10px] font-semibold mt-0.5">30s</span>
+                    <span className="text-[10px] font-semibold mt-0.5">
+                      {skipForwardSeconds}s
+                    </span>
                   </button>
                 </div>
 
@@ -440,11 +485,12 @@ export function AudioPlayer({ session, onClose }: Props) {
                   <button
                     onClick={() =>
                       setSpeed((s) => {
-                        const next = (SPEEDS.indexOf(s) + 1) % SPEEDS.length;
+                        const idx = SPEEDS.indexOf(s);
+                        const next = idx >= 0 ? (idx + 1) % SPEEDS.length : 1;
                         return SPEEDS[next];
                       })
                     }
-                    className="rounded-xl bg-zinc-900 border border-white/10 px-4 py-2 text-xs font-semibold text-zinc-200 cursor-pointer"
+                    className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
                   >
                     {speed}x Speed
                   </button>
