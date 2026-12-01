@@ -245,4 +245,97 @@ describe('AudioPlayer Now Playing sheet', () => {
     });
     expect(audio.currentTime).toBe(1328);
   });
+
+  it('opens Bookmarks drawer, creates at current timestamp, taps to seek, and deletes bookmarks', async () => {
+    const initialBookmarks = [
+      {
+        libraryItemId: 'item-1',
+        title: 'Opening scene',
+        time: 615,
+        createdAt: 1700000000000,
+      },
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url === '/api/items/item-1/bookmarks' && method === 'GET') {
+        return new Response(JSON.stringify({ bookmarks: initialBookmarks }), {
+          status: 200,
+        });
+      }
+      if (url === '/api/items/item-1/bookmarks' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          title: string;
+          time: number;
+        };
+        return new Response(
+          JSON.stringify({
+            bookmark: {
+              libraryItemId: 'item-1',
+              title: body.title,
+              time: body.time,
+              createdAt: 1700000002000,
+            },
+          }),
+          { status: 201 }
+        );
+      }
+      if (url === '/api/items/item-1/bookmarks/615' && method === 'DELETE') {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    const { container } = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1300 })}
+        preferences={makePreferences()}
+        expanded
+        hideMiniPlayer
+        onClose={vi.fn()}
+      />
+    );
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+
+    // Open Bookmarks drawer
+    await user.click(screen.getByRole('button', { name: /^bookmarks$/i }));
+
+    // Existing bookmark loads and renders
+    expect(await screen.findByText('Opening scene')).toBeInTheDocument();
+    expect(screen.getByText('10:15')).toBeInTheDocument();
+
+    // Create a bookmark at current timestamp (1300s -> 21:40)
+    const input = screen.getByLabelText(/bookmark title/i);
+    await user.type(input, 'Bridge Four');
+    await user.click(screen.getByRole('button', { name: /add bookmark/i }));
+
+    expect(await screen.findByText('Bridge Four')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/items/item-1/bookmarks',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ title: 'Bridge Four', time: 1300 }),
+      })
+    );
+
+    // Delete "Opening scene" bookmark
+    await user.click(
+      screen.getByRole('button', { name: /delete bookmark opening scene/i })
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('Opening scene')).not.toBeInTheDocument();
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/items/item-1/bookmarks/615',
+      expect.objectContaining({ method: 'DELETE' })
+    );
+
+    // Tap "Bridge Four" bookmark -> seeks to 1300 and closes drawer
+    audio.currentTime = 100;
+    await user.click(screen.getByRole('button', { name: /^bridge four/i }));
+    expect(audio.currentTime).toBe(1300);
+    expect(screen.getByLabelText(/book progress/i)).toBeInTheDocument();
+  });
 });

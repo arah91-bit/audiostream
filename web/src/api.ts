@@ -1,4 +1,5 @@
 import type {
+  AudioBookmark,
   AuthUser,
   CatalogBook,
   GrabJob,
@@ -85,6 +86,23 @@ export const api = {
     jsonFetch<{ ok: boolean; isFinished: boolean }>(
       `/api/items/${encodeURIComponent(itemId)}/progress/reset`,
       { method: 'POST' }
+    ),
+  listBookmarks: (itemId: string) =>
+    jsonFetch<{ bookmarks: AudioBookmark[] }>(
+      `/api/items/${encodeURIComponent(itemId)}/bookmarks`
+    ),
+  createBookmark: (itemId: string, title: string, time: number) =>
+    jsonFetch<{ bookmark: AudioBookmark }>(
+      `/api/items/${encodeURIComponent(itemId)}/bookmarks`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ title, time }),
+      }
+    ),
+  deleteBookmark: (itemId: string, time: number) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/items/${encodeURIComponent(itemId)}/bookmarks/${encodeURIComponent(String(time))}`,
+      { method: 'DELETE' }
     ),
 };
 

@@ -57,14 +57,16 @@ export interface LibraryItem {
   } | null;
 }
 
+export interface HomeRow {
+  id: string;
+  title: string;
+  items: CatalogBook[];
+}
+
 export interface HomeFeed {
   continueListening: LibraryItem[];
-  recentlyAdded: LibraryItem[];
-  discoverRows: {
-    id: string;
-    title: string;
-    items: CatalogBook[];
-  }[];
+  recommendationRows: HomeRow[];
+  discoverRows: HomeRow[];
 }
 
 export type GrabJobStatus =
@@ -137,4 +139,11 @@ export interface SavedBook {
   unstartedGrab: GrabJob | null;
   savedAt: number;
   updatedAt: number;
+}
+
+export interface AudioBookmark {
+  libraryItemId: string;
+  title: string;
+  time: number;
+  createdAt: number;
 }

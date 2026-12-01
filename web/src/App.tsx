@@ -438,24 +438,26 @@ export function App() {
                   </section>
                 )}
 
+                {home?.recommendationRows?.map((row) => (
+                  <CatalogShelf
+                    key={row.id}
+                    title={row.title}
+                    items={row.items}
+                    onSelectBook={setSelectedBook}
+                    onSelectAuthor={handleSelectAuthor}
+                    onSelectSeries={handleSelectSeries}
+                  />
+                ))}
+
                 {home?.discoverRows.map((row) => (
-                  <section key={row.id}>
-                    <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
-                      {row.title}
-                    </h2>
-                    <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-                      {row.items.map((book) => (
-                        <div key={book.id} className="w-36 sm:w-40 shrink-0">
-                          <CatalogCard
-                            book={book}
-                            onClick={() => setSelectedBook(book)}
-                            onSelectAuthor={handleSelectAuthor}
-                            onSelectSeries={handleSelectSeries}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </section>
+                  <CatalogShelf
+                    key={row.id}
+                    title={row.title}
+                    items={row.items}
+                    onSelectBook={setSelectedBook}
+                    onSelectAuthor={handleSelectAuthor}
+                    onSelectSeries={handleSelectSeries}
+                  />
                 ))}
               </div>
             )}
@@ -524,23 +526,14 @@ export function App() {
             ) : (
               <div className="space-y-8">
                 {home?.discoverRows.map((row) => (
-                  <section key={row.id}>
-                    <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
-                      {row.title}
-                    </h2>
-                    <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-                      {row.items.map((book) => (
-                        <div key={book.id} className="w-36 sm:w-40 shrink-0">
-                          <CatalogCard
-                            book={book}
-                            onClick={() => setSelectedBook(book)}
-                            onSelectAuthor={handleSelectAuthor}
-                            onSelectSeries={handleSelectSeries}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </section>
+                  <CatalogShelf
+                    key={row.id}
+                    title={row.title}
+                    items={row.items}
+                    onSelectBook={setSelectedBook}
+                    onSelectAuthor={handleSelectAuthor}
+                    onSelectSeries={handleSelectSeries}
+                  />
                 ))}
               </div>
             )}
@@ -649,6 +642,40 @@ export function App() {
   );
 }
 
+function CatalogShelf({
+  title,
+  items,
+  onSelectBook,
+  onSelectAuthor,
+  onSelectSeries,
+}: {
+  title: string;
+  items: CatalogBook[];
+  onSelectBook: (book: CatalogBook) => void;
+  onSelectAuthor: (author: string) => void;
+  onSelectSeries: (seriesTitle: string) => void;
+}) {
+  return (
+    <section>
+      <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
+        {title}
+      </h2>
+      <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
+        {items.map((book) => (
+          <div key={book.id} className="w-36 sm:w-40 shrink-0">
+            <CatalogCard
+              book={book}
+              onClick={() => onSelectBook(book)}
+              onSelectAuthor={onSelectAuthor}
+              onSelectSeries={onSelectSeries}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function LibraryCard({
   item,
   onClick,
@@ -730,7 +757,11 @@ function CatalogCard({
           />
           <div className="absolute top-2 left-2 flex gap-1">
             {book.inLibrary ? (
-              <span className="rounded-full bg-emerald-950/90 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 flex items-center gap-1 backdrop-blur">
+              <span
+                aria-label="In Library"
+                title="In Library"
+                className="rounded-full bg-emerald-950/90 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 flex items-center gap-1 backdrop-blur"
+              >
                 <CheckCircle2 className="w-2.5 h-2.5" /> Library
               </span>
             ) : (

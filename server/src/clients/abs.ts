@@ -1,4 +1,9 @@
-import type { AuthUser, LibraryItem, PlaybackSession } from '@audiostream/shared';
+import type {
+  AudioBookmark,
+  AuthUser,
+  LibraryItem,
+  PlaybackSession,
+} from '@audiostream/shared';
 
 export interface AbsUserProgress {
   libraryItemId: string;
@@ -287,6 +292,58 @@ export class AbsClient {
     );
     if (!res.ok) {
       throw new Error(`ABS progress update failed (${res.status})`);
+    }
+  }
+
+  async listBookmarks(token: string, itemId: string): Promise<AudioBookmark[]> {
+    const res = await fetch(`${this.baseUrl}/api/me`, {
+      headers: this.headers(token),
+    });
+    if (!res.ok) {
+      throw new Error(`ABS list bookmarks failed (${res.status})`);
+    }
+    const data = (await res.json()) as {
+      bookmarks?: AudioBookmark[];
+    };
+    return (data.bookmarks ?? [])
+      .filter((b) => b.libraryItemId === itemId)
+      .sort((a, b) => a.time - b.time);
+  }
+
+  async createBookmark(
+    token: string,
+    itemId: string,
+    title: string,
+    time: number
+  ): Promise<AudioBookmark> {
+    const res = await fetch(
+      `${this.baseUrl}/api/me/item/${encodeURIComponent(itemId)}/bookmark`,
+      {
+        method: 'POST',
+        headers: this.headers(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ title, time }),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`ABS create bookmark failed (${res.status})`);
+    }
+    return (await res.json()) as AudioBookmark;
+  }
+
+  async deleteBookmark(
+    token: string,
+    itemId: string,
+    time: number
+  ): Promise<void> {
+    const res = await fetch(
+      `${this.baseUrl}/api/me/item/${encodeURIComponent(itemId)}/bookmark/${encodeURIComponent(String(time))}`,
+      {
+        method: 'DELETE',
+        headers: this.headers(token),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`ABS delete bookmark failed (${res.status})`);
     }
   }
 }
