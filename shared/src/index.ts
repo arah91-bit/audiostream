@@ -129,3 +129,10 @@ export type UserPreferencesPatch = Partial<
     'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds'
   >
 >;
+
+export interface AudioBookmark {
+  libraryItemId: string;
+  title: string;
+  time: number;
+  createdAt: number;
+}

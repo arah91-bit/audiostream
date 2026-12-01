@@ -11,6 +11,7 @@ import { loadConfig, type AppConfig } from './config.js';
 import { PreferencesStore } from './db/preferences-store.js';
 import { openDatabase } from './db/sqlite.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerBookmarkRoutes } from './routes/bookmarks.js';
 import { registerJobRoutes } from './routes/jobs.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { registerPlayerRoutes } from './routes/player.js';
@@ -63,6 +64,7 @@ export async function buildApp(
   registerPlayerRoutes(app, abs, config);
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config);
+  registerBookmarkRoutes(app, abs, config);
 
   const webDist = path.resolve(__dirname, '../../web/dist');
   if (fs.existsSync(webDist)) {
