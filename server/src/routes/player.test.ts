@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { CatalogBook, GrabJob, PlaybackSession } from '@audiostream/shared';
 import { buildApp } from '../app.js';
-import type { AbsClient } from '../clients/abs.js';
+import { AbsClient, mapAbsItem } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import { SavedStore } from '../db/saved-store.js';
 import { openDatabase } from '../db/sqlite.js';
@@ -67,6 +67,7 @@ describe('player download proxy routes (app.inject)', () => {
   const apps: FastifyInstance[] = [];
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
     while (apps.length > 0) {
       await apps.pop()?.close();
     }
@@ -121,7 +122,34 @@ describe('player download proxy routes (app.inject)', () => {
     expect(new Uint8Array(res.rawPayload)).toEqual(audioBytes);
   });
 
-  it('returns download-session without clearing unstarted grabs', async () => {
+  it('closes the authenticated ABS session with its final listening update', async () => {
+    const config = makeTestConfig();
+    const fetchAbs = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchAbs);
+    const abs = new AbsClient(config.absUrl, config.absLibraryId);
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs });
+    apps.push(app);
+    const progress = { currentTime: 123, timeListened: 3, duration: 3600 };
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/player/session/sess-1/close',
+      headers: { cookie: authCookie(config) },
+      payload: progress,
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(fetchAbs.mock.calls).toEqual([[
+      'http://abs.test/api/session/sess-1/close',
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token-user-1', 'Content-Type': 'application/json' },
+        body: JSON.stringify(progress),
+      },
+    ]]);
+  });
+
+  it('returns offline audio metadata without opening a session or clearing unstarted grabs', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
     const savedStore = new SavedStore(db);
@@ -137,14 +165,17 @@ describe('player download proxy routes (app.inject)', () => {
     savedStore.upsertGrab('user-1', makeBook(), grab);
 
     const session: PlaybackSession = {
-      sessionId: 'sess-1',
+      sessionId: 'offline-item-1',
       libraryItemId: 'item-1',
       title: 'Book One',
       authorName: 'Author',
+      authors: ['Author'],
       narratorName: null,
+      seriesName: null,
+      series: [],
       coverUrl: '/api/covers/item-1',
       duration: 3600,
-      currentTime: 0,
+      currentTime: 25,
       chapters: [],
       tracks: [
         {
@@ -158,9 +189,18 @@ describe('player download proxy routes (app.inject)', () => {
       ],
     };
 
-    const abs = {
-      startPlayback: vi.fn().mockResolvedValue(session),
-    } as unknown as AbsClient;
+    const fetchAbs = vi.fn().mockResolvedValue(Response.json({
+      id: 'item-1',
+      userMediaProgress: { currentTime: 25 },
+      media: {
+        duration: 3600,
+        metadata: { title: 'Book One', authorName: 'Author' },
+        chapters: [],
+        tracks: [{ index: 0, ino: 'ino-1', startOffset: 0, duration: 3600, mimeType: 'audio/mp4' }],
+      },
+    }));
+    vi.stubGlobal('fetch', fetchAbs);
+    const abs = new AbsClient(config.absUrl, config.absLibraryId);
     const app = await buildApp({ config, db, abs });
     apps.push(app);
 
@@ -172,9 +212,68 @@ describe('player download proxy routes (app.inject)', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ session });
+    expect(fetchAbs.mock.calls).toEqual([[
+      'http://abs.test/api/items/item-1?expanded=1&include=progress',
+      { headers: { Authorization: 'Bearer token-user-1' } },
+    ]]);
     // Unstarted grab should still be present until playback actually starts
     expect(savedStore.get('user-1', 'author::book-1')?.unstartedGrab?.id).toBe(
       'job-1'
     );
+  });
+
+  it('extracts structured authors, narrators, and series from ABS /play response', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: 'sess-abs-1',
+          libraryItemId: '9e13b1f9-3bb4-49fd-82fd-438bbb675c78',
+          duration: 44692.5,
+          currentTime: 36558.9,
+          displayTitle: 'Engaging the Enemy',
+          displayAuthor: 'Elizabeth Moon',
+          mediaMetadata: {
+            title: 'Engaging the Enemy',
+            authors: [{ id: 'auth-1', name: 'Elizabeth Moon' }],
+            narrators: ['Full Cast'],
+            series: [{ id: 'ser-1', name: "Vatta's War", sequence: '3' }],
+          },
+          chapters: [],
+          audioTracks: [],
+        }),
+        { status: 200 }
+      )
+    );
+
+    try {
+      const client = new AbsClient('http://abs.test', 'lib-1');
+      const session = await client.startPlayback(
+        'token-1',
+        '9e13b1f9-3bb4-49fd-82fd-438bbb675c78'
+      );
+
+      expect(session.authorName).toBe('Elizabeth Moon');
+      expect(session.authors).toEqual(['Elizabeth Moon']);
+      expect(session.narratorName).toBe('Full Cast');
+      expect(session.seriesName).toBe("Vatta's War #3");
+      expect(session.series).toEqual([{ title: "Vatta's War", seq: '3' }]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('normalizes empty seriesName strings to null in mapAbsItem', () => {
+    const mapped = mapAbsItem({
+      id: 'item-no-series',
+      media: {
+        duration: 1200,
+        metadata: {
+          title: 'The Art of Living',
+          authorName: 'Thich Nhat Hanh',
+          seriesName: '',
+        },
+      },
+    });
+    expect(mapped.seriesName).toBeNull();
   });
 });

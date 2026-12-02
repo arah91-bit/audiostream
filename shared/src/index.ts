@@ -30,6 +30,7 @@ export interface Edition {
   minutes: number | null;
   partCount: number;
   coverUrl: string | null;
+  publisher?: string | null;
   /** Non-null if Part 1 (or the full edition) is already in Audiobookshelf. */
   libraryItemId: string | null;
 }
@@ -43,6 +44,9 @@ export interface CatalogBook {
   series: { title: string; seq: string | null }[];
   summary: string | null;
   coverUrl: string | null;
+  publisher?: string | null;
+  genres?: string[];
+  rating?: number | null;
   /** True if at least one edition / part is available in Audiobookshelf. */
   inLibrary: boolean;
   libraryItemId: string | null;
@@ -132,7 +136,10 @@ export interface PlaybackSession {
   libraryItemId: string;
   title: string;
   authorName: string;
+  authors?: string[];
   narratorName: string | null;
+  seriesName?: string | null;
+  series?: { title: string; seq: string | null }[];
   coverUrl: string;
   duration: number;
   currentTime: number;
@@ -193,6 +200,16 @@ export interface BrowseFeed {
 export interface BrowseCategoryResponse {
   category: BrowseCategory;
   items: CatalogBook[];
+  total?: number;
+  hasMore?: boolean;
+  nextOffset?: number;
+}
+
+export interface SearchCatalogResponse {
+  items: CatalogBook[];
+  total?: number;
+  hasMore?: boolean;
+  nextOffset?: number;
 }
 
 export type PlayQueueSource = 'manual' | 'series';

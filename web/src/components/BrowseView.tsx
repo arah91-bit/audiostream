@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Loader2, Search, X } from 'lucide-react';
 import type { BrowseCategory, BrowseFeed, CatalogBook } from '@audiostream/shared';
 import { CatalogCard } from './CatalogCard';
@@ -7,11 +8,17 @@ interface BrowseViewProps {
   onQueryChange: (q: string) => void;
   searchResults: CatalogBook[] | null;
   searching: boolean;
+  searchHasMore?: boolean;
+  loadingMoreSearch?: boolean;
+  onLoadMoreSearch?: () => void;
   browseFeed: BrowseFeed | null;
   loadingBrowse: boolean;
   activeCategory: BrowseCategory | null;
   categoryResults: CatalogBook[] | null;
   loadingCategory: boolean;
+  categoryHasMore?: boolean;
+  loadingMoreCategory?: boolean;
+  onLoadMoreCategory?: () => void;
   onSelectCategory: (category: BrowseCategory | null) => void;
   onSelectBook: (book: CatalogBook) => void;
   onSelectAuthor: (author: string) => void;
@@ -26,11 +33,17 @@ export function BrowseView({
   onQueryChange,
   searchResults,
   searching,
+  searchHasMore = false,
+  loadingMoreSearch = false,
+  onLoadMoreSearch,
   browseFeed,
   loadingBrowse,
   activeCategory,
   categoryResults,
   loadingCategory,
+  categoryHasMore = false,
+  loadingMoreCategory = false,
+  onLoadMoreCategory,
   onSelectCategory,
   onSelectBook,
   onSelectAuthor,
@@ -102,6 +115,9 @@ export function BrowseView({
           loading={searching && searchResults.length === 0}
           emptyMessage={`No audiobooks found for "${query}".`}
           items={searchResults}
+          hasMore={searchHasMore}
+          loadingMore={loadingMoreSearch}
+          onLoadMore={onLoadMoreSearch}
           onSelectBook={onSelectBook}
           onSelectAuthor={onSelectAuthor}
           onSelectSeries={onSelectSeries}
@@ -116,6 +132,9 @@ export function BrowseView({
           loading={loadingCategory && !categoryResults}
           emptyMessage={`No audiobooks found in ${activeCategory.label}.`}
           items={categoryResults ?? []}
+          hasMore={categoryHasMore}
+          loadingMore={loadingMoreCategory}
+          onLoadMore={onLoadMoreCategory}
           onClear={() => onSelectCategory(null)}
           onSelectBook={onSelectBook}
           onSelectAuthor={onSelectAuthor}
@@ -157,6 +176,9 @@ function CatalogGridSection({
   loading,
   emptyMessage,
   items,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
   onClear,
   onSelectBook,
   onSelectAuthor,
@@ -166,11 +188,48 @@ function CatalogGridSection({
   loading: boolean;
   emptyMessage: string;
   items: CatalogBook[];
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   onClear?: () => void;
   onSelectBook: (book: CatalogBook) => void;
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
 }) {
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!hasMore || loadingMore || !onLoadMore) return;
+    const el = sentinelRef.current;
+    if (!el) return;
+
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            onLoadMore();
+          }
+        },
+        { rootMargin: '200px 0px' }
+      );
+      observer.observe(el);
+    }
+
+    const handleScroll = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.top <= window.innerHeight + 200) {
+        onLoadMore();
+      }
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('scroll', handleScroll);
+    };
+  }, [hasMore, loadingMore, onLoadMore, items.length]);
+
   return (
     <section>
       <div className="flex items-center justify-between mb-4">
@@ -197,17 +256,37 @@ function CatalogGridSection({
           {emptyMessage}
         </p>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-          {items.map((book) => (
-            <CatalogCard
-              key={book.id}
-              book={book}
-              onClick={() => onSelectBook(book)}
-              onSelectAuthor={onSelectAuthor}
-              onSelectSeries={onSelectSeries}
-            />
-          ))}
-        </div>
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+            {items.map((book) => (
+              <CatalogCard
+                key={book.id}
+                book={book}
+                onClick={() => onSelectBook(book)}
+                onSelectAuthor={onSelectAuthor}
+                onSelectSeries={onSelectSeries}
+              />
+            ))}
+          </div>
+          {hasMore && (
+            <div ref={sentinelRef} className="py-6 flex justify-center">
+              {loadingMore ? (
+                <Loader2
+                  className="w-5 h-5 animate-spin text-[var(--accent)]"
+                  aria-label="Loading more"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={onLoadMore}
+                  className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  Load more
+                </button>
+              )}
+            </div>
+          )}
+        </>
       )}
     </section>
   );

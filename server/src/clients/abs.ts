@@ -1,12 +1,15 @@
-import type {
-  AudioBookmark,
-  AuthSession,
-  AuthSessionsResponse,
-  AuthUser,
-  LibraryItem,
-  PlaybackSession,
+import {
+  parseSeriesLabel,
+  type AudioBookmark,
+  type AudioTrack,
+  type AuthSession,
+  type AuthSessionsResponse,
+  type AuthUser,
+  type LibraryItem,
+  type PlaybackSession,
 } from '@audiostream/shared';
 import { absAuthContext } from '../lib/auth-guard.js';
+import { normalizeKey, stripReleaseNoise } from '../services/grouping.js';
 
 export interface AbsUserProgress {
   libraryItemId: string;
@@ -38,18 +41,129 @@ export interface AbsProgressUpdate {
   progress?: number;
 }
 
+export interface AbsRawMetadata {
+  title?: string;
+  subtitle?: string | null;
+  authorName?: string;
+  authors?: { id?: string; name?: string }[];
+  narratorName?: string | null;
+  narrators?: string[];
+  seriesName?: string | null;
+  series?: { id?: string; name?: string; sequence?: string | number | null }[];
+  asin?: string | null;
+  genres?: string[];
+  publisher?: string | null;
+  publishedYear?: string | null;
+  publishedDate?: string | null;
+}
+
 export interface AbsRawItem {
   id: string;
   media?: {
     duration?: number;
-    metadata?: {
-      title?: string;
-      subtitle?: string | null;
-      authorName?: string;
-      narratorName?: string | null;
-      seriesName?: string | null;
-      asin?: string | null;
-    };
+    metadata?: AbsRawMetadata;
+  };
+}
+
+export interface NormalizedAbsMetadata {
+  title: string;
+  subtitle: string | null;
+  authors: string[];
+  authorName: string;
+  narrators: string[];
+  narratorName: string | null;
+  series: { title: string; seq: string | null }[];
+  seriesName: string | null;
+  asin: string | null;
+  genres: string[];
+  publisher: string | null;
+  releaseDate: string | null;
+}
+
+/**
+ * Normalizes Audiobookshelf metadata across endpoints that return either flattened strings
+ * (`/personalized`, `/items`) or structured arrays (`/play`, `/items/:id?expanded=1`, `/search`).
+ */
+export function normalizeAbsMetadata(
+  meta?: AbsRawMetadata,
+  fallbackDisplayAuthor?: string | null
+): NormalizedAbsMetadata {
+  const title = meta?.title?.trim() || 'Untitled';
+  const subtitle = meta?.subtitle?.trim() || null;
+
+  const structuredAuthors = (meta?.authors ?? [])
+    .map((a) => (typeof a?.name === 'string' ? a.name.trim() : ''))
+    .filter(Boolean);
+  const rawAuthorStr = meta?.authorName?.trim() || fallbackDisplayAuthor?.trim() || '';
+  const authors =
+    structuredAuthors.length > 0
+      ? structuredAuthors
+      : rawAuthorStr
+        ? rawAuthorStr
+            .split(',')
+            .map((a) => a.trim())
+            .filter(Boolean)
+        : [];
+  const authorName = authors.length > 0 ? authors.join(', ') : 'Unknown Author';
+
+  const structuredNarrators = (meta?.narrators ?? [])
+    .map((n) => (typeof n === 'string' ? n.trim() : ''))
+    .filter(Boolean);
+  const rawNarratorStr = meta?.narratorName?.trim() || '';
+  const narrators =
+    structuredNarrators.length > 0
+      ? structuredNarrators
+      : rawNarratorStr
+        ? rawNarratorStr
+            .split(',')
+            .map((n) => n.trim())
+            .filter(Boolean)
+        : [];
+  const narratorName = narrators.length > 0 ? narrators.join(', ') : null;
+
+  const structuredSeries = (meta?.series ?? [])
+    .filter((s) => typeof s?.name === 'string' && s.name.trim().length > 0)
+    .map((s) => ({
+      title: s.name!.trim(),
+      seq:
+        s.sequence != null && String(s.sequence).trim() !== ''
+          ? String(s.sequence).trim()
+          : null,
+    }));
+  const rawSeriesStr = meta?.seriesName?.trim() || '';
+  const series =
+    structuredSeries.length > 0
+      ? structuredSeries
+      : rawSeriesStr
+        ? rawSeriesStr
+            .split(',')
+            .map((entry) => parseSeriesLabel(entry))
+            .filter((s) => s.title.length > 0)
+        : [];
+  const seriesName =
+    rawSeriesStr ||
+    (series.length > 0
+      ? series
+          .map((s) => (s.seq ? `${s.title} #${s.seq}` : s.title))
+          .join(', ')
+      : null);
+
+  return {
+    title,
+    subtitle,
+    authors,
+    authorName,
+    narrators,
+    narratorName,
+    series,
+    seriesName,
+    asin: meta?.asin?.trim() || null,
+    genres: (meta?.genres ?? [])
+      .map((g) => (typeof g === 'string' ? g.trim() : ''))
+      .filter(Boolean),
+    publisher: meta?.publisher?.trim() || null,
+    releaseDate:
+      meta?.publishedDate?.trim() || meta?.publishedYear?.trim() || null,
   };
 }
 
@@ -57,15 +171,15 @@ export function mapAbsItem(
   raw: AbsRawItem,
   progressMap?: Map<string, AbsUserProgress>
 ): LibraryItem {
-  const meta = raw.media?.metadata ?? {};
+  const norm = normalizeAbsMetadata(raw.media?.metadata);
   const prog = progressMap?.get(raw.id) ?? null;
   return {
     id: raw.id,
-    title: meta.title ?? 'Untitled',
-    subtitle: meta.subtitle ?? null,
-    authorName: meta.authorName ?? 'Unknown Author',
-    narratorName: meta.narratorName ?? null,
-    seriesName: meta.seriesName ?? null,
+    title: norm.title,
+    subtitle: norm.subtitle,
+    authorName: norm.authorName,
+    narratorName: norm.narratorName,
+    seriesName: norm.seriesName,
     duration: raw.media?.duration ?? 0,
     coverUrl: `/api/covers/${raw.id}`,
     progress: prog
@@ -78,6 +192,19 @@ export function mapAbsItem(
         }
       : null,
   };
+}
+
+type AbsAudioTrack = Omit<AudioTrack, 'streamUrl'>;
+
+function mapAudioTracks(itemId: string, tracks: AbsAudioTrack[]): AudioTrack[] {
+  return tracks.map(({ index, ino, startOffset, duration, mimeType }) => ({
+    index,
+    ino,
+    startOffset,
+    duration,
+    mimeType,
+    streamUrl: `/api/player/stream/${encodeURIComponent(itemId)}/${encodeURIComponent(ino)}`,
+  }));
 }
 
 export class AbsClient {
@@ -348,6 +475,67 @@ export class AbsClient {
     return (data.book ?? []).map((b) => b.libraryItem).filter(Boolean);
   }
 
+  /**
+   * Triggers a fast incremental Audiobookshelf scan (without `force=1`) so
+   * newly imported folders are indexed without re-reading all existing books.
+   */
+  async triggerScan(token: string): Promise<boolean> {
+    try {
+      const res = await this.authorizedFetch(
+        `${this.baseUrl}/api/libraries/${this.libraryId}/scan`,
+        {
+          method: 'POST',
+          headers: this.headers(token),
+        }
+      );
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Looks up a newly imported library item by exact ASIN first, falling back
+   * to normalized `(primaryAuthor, baseTitle)` when an author is known.
+   */
+  async findItemByAsinOrTitle(
+    token: string,
+    asin: string,
+    title: string,
+    authors: string[] = []
+  ): Promise<string | null> {
+    const query = stripReleaseNoise(title) || title;
+    const candidates = await this.searchLibrary(token, query).catch(() => []);
+    if (candidates.length === 0) return null;
+
+    const targetAsin = asin.trim().toUpperCase();
+    for (const item of candidates) {
+      const norm = normalizeAbsMetadata(item.media?.metadata);
+      if (norm.asin && norm.asin.toUpperCase() === targetAsin) {
+        return item.id;
+      }
+    }
+
+    const targetTitleKey = normalizeKey(stripReleaseNoise(title));
+    const targetAuthorKeys = new Set(
+      authors.map((a) => normalizeKey(a)).filter(Boolean)
+    );
+    if (!targetTitleKey || targetAuthorKeys.size === 0) {
+      return null;
+    }
+
+    for (const item of candidates) {
+      const norm = normalizeAbsMetadata(item.media?.metadata);
+      const itemTitleKey = normalizeKey(stripReleaseNoise(norm.title));
+      if (itemTitleKey !== targetTitleKey) continue;
+      if (norm.authors.some((a) => targetAuthorKeys.has(normalizeKey(a)))) {
+        return item.id;
+      }
+    }
+
+    return null;
+  }
+
   async getLibraryItems(token: string, limit = 500): Promise<AbsRawItem[]> {
     const res = await this.authorizedFetch(
       `${this.baseUrl}/api/libraries/${this.libraryId}/items?limit=${limit}`,
@@ -403,39 +591,68 @@ export class AbsClient {
       libraryItemId: string;
       duration: number;
       currentTime: number;
-      mediaMetadata?: {
-        title?: string;
-        authorName?: string;
-        narratorName?: string | null;
-      };
+      displayTitle?: string;
+      displayAuthor?: string;
+      mediaMetadata?: AbsRawMetadata;
       chapters?: { id: number; start: number; end: number; title: string }[];
-      audioTracks?: {
-        index: number;
-        ino: string;
-        startOffset: number;
-        duration: number;
-        mimeType: string;
-      }[];
+      audioTracks?: AbsAudioTrack[];
     };
+
+    const norm = normalizeAbsMetadata(data.mediaMetadata, data.displayAuthor);
 
     return {
       sessionId: data.id,
       libraryItemId: data.libraryItemId,
-      title: data.mediaMetadata?.title ?? 'Audiobook',
-      authorName: data.mediaMetadata?.authorName ?? 'Unknown Author',
-      narratorName: data.mediaMetadata?.narratorName ?? null,
+      title: data.mediaMetadata?.title?.trim() || data.displayTitle?.trim() || 'Audiobook',
+      authorName: norm.authorName,
+      authors: norm.authors,
+      narratorName: norm.narratorName,
+      seriesName: norm.seriesName,
+      series: norm.series,
       coverUrl: `/api/covers/${data.libraryItemId}`,
       duration: data.duration ?? 0,
       currentTime: data.currentTime ?? 0,
       chapters: data.chapters ?? [],
-      tracks: (data.audioTracks ?? []).map((t) => ({
-        index: t.index,
-        ino: t.ino,
-        startOffset: t.startOffset,
-        duration: t.duration,
-        mimeType: t.mimeType,
-        streamUrl: `/api/player/stream/${data.libraryItemId}/${t.ino}`,
-      })),
+      tracks: mapAudioTracks(data.libraryItemId, data.audioTracks ?? []),
+    };
+  }
+
+  async getDownloadManifest(token: string, itemId: string): Promise<PlaybackSession> {
+    const res = await this.authorizedFetch(
+      `${this.baseUrl}/api/items/${encodeURIComponent(itemId)}?expanded=1&include=progress`,
+      { headers: this.headers(token) }
+    );
+    if (!res.ok) {
+      throw new Error(`ABS item metadata failed (${res.status})`);
+    }
+    const data = (await res.json()) as AbsRawItem & {
+      media?: {
+        chapters?: PlaybackSession['chapters'];
+        tracks?: AbsAudioTrack[];
+      };
+      userMediaProgress?: Pick<AbsUserProgress, 'currentTime' | 'isFinished'>;
+    };
+    const { title, authorName, authors, narratorName, seriesName, series } =
+      normalizeAbsMetadata(data.media?.metadata);
+    if (!data.media?.tracks?.length) {
+      throw new Error('ABS item has no downloadable audio tracks');
+    }
+    return {
+      sessionId: `offline-${data.id}`,
+      libraryItemId: data.id,
+      title,
+      authorName,
+      authors,
+      narratorName,
+      seriesName,
+      series,
+      coverUrl: `/api/covers/${encodeURIComponent(data.id)}`,
+      duration: data.media.duration ?? 0,
+      currentTime: data.userMediaProgress?.isFinished
+        ? 0
+        : (data.userMediaProgress?.currentTime ?? 0),
+      chapters: data.media.chapters ?? [],
+      tracks: mapAudioTracks(data.id, data.media.tracks),
     };
   }
 
@@ -446,11 +663,36 @@ export class AbsClient {
     timeListened: number,
     duration: number
   ): Promise<void> {
-    await this.authorizedFetch(`${this.baseUrl}/api/session/${sessionId}/sync`, {
-      method: 'POST',
-      headers: this.headers(token, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ currentTime, timeListened, duration }),
+    await this.sendSessionProgress(token, sessionId, 'sync', {
+      currentTime, timeListened, duration,
     });
+  }
+
+  async closeSession(
+    token: string,
+    sessionId: string,
+    progress: { currentTime: number; timeListened: number; duration: number }
+  ): Promise<void> {
+    await this.sendSessionProgress(token, sessionId, 'close', progress);
+  }
+
+  private async sendSessionProgress(
+    token: string,
+    sessionId: string,
+    action: 'sync' | 'close',
+    progress: { currentTime: number; timeListened: number; duration: number }
+  ): Promise<void> {
+    const response = await this.authorizedFetch(
+      `${this.baseUrl}/api/session/${encodeURIComponent(sessionId)}/${action}`,
+      {
+        method: 'POST',
+        headers: this.headers(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify(progress),
+      }
+    );
+    if (!response.ok) {
+      throw new Error(`ABS session ${action} failed (${response.status})`);
+    }
   }
 
   async fetchCover(token: string, itemId: string): Promise<Response> {

@@ -3,11 +3,17 @@ import type {
   BrowseCategory,
   BrowseCategoryResponse,
   BrowseFeed,
+  CatalogBook,
 } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import {
+  paginateItems,
+  parsePaginationParams,
+  TtlCache,
+} from '../lib/pagination.js';
 import { toAbsMatchCandidates } from '../services/catalog.js';
 import { groupCatalogBooks } from '../services/grouping.js';
 
@@ -31,6 +37,7 @@ export function registerBrowseRoutes(
   config: AppConfig
 ): void {
   const requireAuth = makeAuthGuard(config);
+  const categoryCache = new TtlCache<CatalogBook[]>();
 
   app.get('/api/browse', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
@@ -56,7 +63,10 @@ export function registerBrowseRoutes(
     return feed;
   });
 
-  app.get<{ Params: { categoryId: string } }>(
+  app.get<{
+    Params: { categoryId: string };
+    Querystring: { offset?: string; limit?: string };
+  }>(
     '/api/browse/categories/:categoryId',
     { preHandler: requireAuth },
     async (request, reply) => {
@@ -68,21 +78,31 @@ export function registerBrowseRoutes(
       }
 
       const token = request.session!.absToken;
-      const [spokarrRaw, absSearchRaw, absLibraryRaw] = await Promise.all([
-        spokarr.search(category.query, 50).catch(() => []),
-        abs.searchLibrary(token, category.query).catch(() => []),
-        abs.getLibraryItems(token).catch(() => []),
-      ]);
+      const pagination = parsePaginationParams(request.query);
+      const allItems = await categoryCache.getOrLoad(
+        `${token}:${category.id}`,
+        async () => {
+          const [spokarrRaw, absSearchRaw, absLibraryRaw] = await Promise.all([
+            spokarr
+              .search('', 250, { genre: category.query })
+              .catch(() => []),
+            abs.searchLibrary(token, category.query).catch(() => []),
+            abs.getLibraryItems(token).catch(() => []),
+          ]);
 
-      const absCandidates = toAbsMatchCandidates([
-        ...absSearchRaw,
-        ...absLibraryRaw,
-      ]);
+          const absCandidates = toAbsMatchCandidates([
+            ...absSearchRaw,
+            ...absLibraryRaw,
+          ]);
 
-      const items = groupCatalogBooks(spokarrRaw, absCandidates);
+          return groupCatalogBooks(spokarrRaw, absCandidates);
+        }
+      );
+
+      const page = paginateItems(allItems, pagination);
       const response: BrowseCategoryResponse = {
         category,
-        items,
+        ...page,
       };
       return response;
     }

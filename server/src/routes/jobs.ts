@@ -35,6 +35,33 @@ function fallbackCatalogBook(title: string, asins: string[]): CatalogBook {
   };
 }
 
+function bindSavedGrabUpdates(
+  orchestrator: GrabOrchestrator,
+  savedStore: SavedStore,
+  userId: string,
+  targetBook: CatalogBook,
+  jobId: string
+): void {
+  let finished = false;
+  let unsubscribe: (() => void) | null = null;
+  unsubscribe = orchestrator.subscribe(jobId, (updated) => {
+    try {
+      savedStore.upsertGrab(userId, targetBook, updated);
+    } catch {
+      finished = true;
+      unsubscribe?.();
+      return;
+    }
+    if (updated.status === 'ready' || updated.status === 'failed') {
+      finished = true;
+      unsubscribe?.();
+    }
+  });
+  if (finished) {
+    unsubscribe();
+  }
+}
+
 export function registerJobRoutes(
   app: FastifyInstance,
   orchestrator: GrabOrchestrator,
@@ -54,35 +81,62 @@ export function registerJobRoutes(
       if (asins.length === 0) {
         return reply.code(400).send({ error: 'Valid ASINs are required' });
       }
+      const rawBook = request.body?.book;
+      const targetBook =
+        rawBook && typeof rawBook.id === 'string' && rawBook.id.trim()
+          ? rawBook
+          : fallbackCatalogBook(title, asins);
+
       const job = await orchestrator.startGrab(
         title,
         asins,
-        request.session!.user.username
+        request.session!.user.username,
+        {
+          absToken: request.session!.absToken,
+          authors: targetBook.authors,
+        }
       );
 
       if (savedStore) {
         const userId = request.session!.user.id;
-        const rawBook = request.body?.book;
-        const targetBook =
-          rawBook && typeof rawBook.id === 'string' && rawBook.id.trim()
-            ? rawBook
-            : fallbackCatalogBook(title, asins);
-
         savedStore.upsertGrab(userId, targetBook, job);
-        let unsubscribe = () => {};
-        unsubscribe = orchestrator.subscribe(job.id, (updated) => {
-          try {
-            savedStore.upsertGrab(userId, targetBook, updated);
-          } catch {
-            unsubscribe();
-            return;
-          }
-          if (updated.status === 'ready' || updated.status === 'failed') {
-            unsubscribe();
-          }
-        });
+        bindSavedGrabUpdates(
+          orchestrator,
+          savedStore,
+          userId,
+          targetBook,
+          job.id
+        );
       }
 
+      return { job };
+    }
+  );
+
+  app.get<{ Params: { id: string } }>(
+    '/api/jobs/:id',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const userId = request.session!.user.id;
+      const savedEntry = savedStore?.getByJobId(userId, request.params.id);
+      const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
+        absToken: request.session!.absToken,
+        fallbackGrab: savedEntry?.unstartedGrab ?? null,
+        authors: savedEntry?.book.authors ?? [],
+        requestedByUsername: request.session!.user.username,
+      });
+      if (!job) {
+        return reply.code(404).send({ error: 'Job not found' });
+      }
+      if (savedStore && savedEntry) {
+        bindSavedGrabUpdates(
+          orchestrator,
+          savedStore,
+          userId,
+          savedEntry.book,
+          job.id
+        );
+      }
       return { job };
     }
   );
@@ -91,11 +145,28 @@ export function registerJobRoutes(
     '/api/jobs/:id/events',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const job = orchestrator.getJob(request.params.id);
+      const userId = request.session!.user.id;
+      const savedEntry = savedStore?.getByJobId(userId, request.params.id);
+      const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
+        absToken: request.session!.absToken,
+        fallbackGrab: savedEntry?.unstartedGrab ?? null,
+        authors: savedEntry?.book.authors ?? [],
+        requestedByUsername: request.session!.user.username,
+      });
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
       }
+      if (savedStore && savedEntry) {
+        bindSavedGrabUpdates(
+          orchestrator,
+          savedStore,
+          userId,
+          savedEntry.book,
+          job.id
+        );
+      }
 
+      reply.hijack();
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache, no-transform',
@@ -107,7 +178,22 @@ export function registerJobRoutes(
         reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
       };
 
-      const unsubscribe = orchestrator.subscribe(request.params.id, (updated) => {
+      let closed = false;
+      let heartbeat: ReturnType<typeof setInterval> | null = null;
+      let unsubscribe: (() => void) | null = null;
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (heartbeat) {
+          clearInterval(heartbeat);
+          heartbeat = null;
+        }
+        unsubscribe?.();
+      };
+
+      unsubscribe = orchestrator.subscribe(job.id, (updated) => {
+        if (closed) return;
         send(updated);
         if (updated.status === 'ready' || updated.status === 'failed') {
           cleanup();
@@ -115,17 +201,16 @@ export function registerJobRoutes(
         }
       });
 
-      const heartbeat = setInterval(() => {
+      if (closed) {
+        unsubscribe();
+        return;
+      }
+
+      heartbeat = setInterval(() => {
         reply.raw.write(': keepalive\n\n');
       }, 15000);
 
-      const cleanup = () => {
-        clearInterval(heartbeat);
-        unsubscribe();
-      };
-
       request.raw.on('close', cleanup);
-      return reply;
     }
   );
 }

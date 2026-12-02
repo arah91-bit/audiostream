@@ -63,6 +63,20 @@ export function registerPlayerRoutes(
   savedStore?: SavedStore
 ): void {
   const requireAuth = makeAuthGuard(config);
+  const sessionUpdates = new Map<string, Promise<void>>();
+
+  async function updateSession(userId: string, sessionId: string, update: () => Promise<void>) {
+    const key = JSON.stringify([userId, sessionId]);
+    // A page can dispatch its final close while the last sync is still running.
+    const previous = sessionUpdates.get(key);
+    const next = previous ? previous.catch(() => {}).then(update) : update();
+    sessionUpdates.set(key, next);
+    try {
+      await next;
+    } finally {
+      if (sessionUpdates.get(key) === next) sessionUpdates.delete(key);
+    }
+  }
 
   app.post<{ Params: { itemId: string } }>(
     '/api/player/:itemId/play',
@@ -90,7 +104,7 @@ export function registerPlayerRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       try {
-        const session = await abs.startPlayback(
+        const session = await abs.getDownloadManifest(
           request.session!.absToken,
           request.params.itemId
         );
@@ -113,12 +127,28 @@ export function registerPlayerRoutes(
     async (request) => {
       const { currentTime = 0, timeListened = 0, duration = 0 } =
         request.body ?? {};
-      await abs.syncSession(
-        request.session!.absToken,
-        request.params.sessionId,
-        currentTime,
-        timeListened,
-        duration
+      const { absToken, user } = request.session!;
+      const { sessionId } = request.params;
+      await updateSession(user.id, sessionId, () =>
+        abs.syncSession(absToken, sessionId, currentTime, timeListened, duration)
+      );
+      return { ok: true };
+    }
+  );
+
+  app.post<{
+    Params: { sessionId: string };
+    Body: { currentTime?: number; timeListened?: number; duration?: number };
+  }>(
+    '/api/player/session/:sessionId/close',
+    { preHandler: requireAuth },
+    async (request) => {
+      const { currentTime = 0, timeListened = 0, duration = 0 } =
+        request.body ?? {};
+      const { absToken, user } = request.session!;
+      const { sessionId } = request.params;
+      await updateSession(user.id, sessionId, () =>
+        abs.closeSession(absToken, sessionId, { currentTime, timeListened, duration })
       );
       return { ok: true };
     }

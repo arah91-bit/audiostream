@@ -65,7 +65,8 @@ export async function buildApp(
   const orchestrator = new GrabOrchestrator(
     spokarr,
     config.pushbulletApiKey,
-    options.grabPollIntervalMs
+    options.grabPollIntervalMs,
+    abs
   );
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
@@ -81,11 +82,12 @@ export async function buildApp(
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config);
   registerQueueRoutes(app, queueStore, config);
-  registerSavedRoutes(app, savedStore, config);
+  registerSavedRoutes(app, savedStore, config, orchestrator);
   registerSyncRoutes(
     app,
     { preferencesStore, queueStore, savedStore },
-    config
+    config,
+    orchestrator
   );
   registerBookmarkRoutes(app, abs, config);
 
