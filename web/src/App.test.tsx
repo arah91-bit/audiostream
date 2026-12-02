@@ -360,10 +360,16 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
 }
 
 describe('Finished audiobook playback', () => {
+  async function playContinueListeningBook(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: /Mistborn: The Final Empire/i }));
+    const detail = await screen.findByRole('dialog', { name: /Mistborn: The Final Empire/i });
+    await user.click(within(detail).getByRole('button', { name: /^play$/i }));
+  }
   it.each([
-    { title: 'Closing Credits', time: 3350 },
-    { title: 'Chapter 20', time: 3560 },
-  ])('marks a LibraryItem finished when playback stops at $time in $title', async ({ title, time }) => {
+    { title: 'Closing Credits', time: 3350, endpoint: 'sync' },
+    { title: 'Chapter 20', time: 3560, endpoint: 'sync' },
+    { title: 'Outro', time: 3450, endpoint: 'close' },
+  ])('marks a LibraryItem finished when playback stops at $time in $title', async ({ title, time, endpoint }) => {
     const { fetchMock } = stubApiFetch();
     const handleOtherRequests = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (input, init) => {
@@ -383,22 +389,31 @@ describe('Finished audiobook playback', () => {
 
     const user = userEvent.setup();
     const { container } = render(<App />);
-    await user.click(await screen.findByRole('button', { name: /Mistborn: The Final Empire/i }));
+    await playContinueListeningBook(user);
     const audio = await waitFor(() => {
       const element = container.querySelector('audio');
       expect(element).toBeInTheDocument();
       return element!;
     });
 
+    fireEvent.loadedMetadata(audio);
     fireEvent.play(audio);
+    fireEvent.playing(audio);
     audio.currentTime = time;
     fireEvent.timeUpdate(audio);
-    fireEvent.pause(audio);
+    if (endpoint === 'close') {
+      fireEvent(window, new PageTransitionEvent('pagehide', { persisted: false }));
+    } else {
+      fireEvent.pause(audio);
+    }
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/items/item-1/progress/finish',
-        expect.objectContaining({ method: 'POST' })
+        `/api/player/session/sess-1/${endpoint}`,
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.stringContaining('"finishedLibraryItemId":"item-1"'),
+        })
       );
       expect(screen.queryByRole('heading', { name: 'Continue Listening' })).not.toBeInTheDocument();
     });
@@ -418,13 +433,15 @@ describe('Finished audiobook playback', () => {
     expect(getPrefs().autoFinishNearEnd).toBe(false);
 
     await user.click(screen.getByRole('button', { name: /^home$/i }));
-    await user.click(await screen.findByRole('button', { name: /Mistborn: The Final Empire/i }));
+    await playContinueListeningBook(user);
     const audio = await waitFor(() => {
       const element = container.querySelector('audio');
       expect(element).toBeInTheDocument();
       return element!;
     });
+    fireEvent.loadedMetadata(audio);
     fireEvent.play(audio);
+    fireEvent.playing(audio);
     audio.currentTime = 3560;
     fireEvent.timeUpdate(audio);
     fireEvent.pause(audio);
@@ -432,10 +449,12 @@ describe('Finished audiobook playback', () => {
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/player/session/sess-1/sync',
-        expect.objectContaining({ method: 'POST' })
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.not.stringContaining('finishedLibraryItemId'),
+        })
       );
     });
-    expect(fetchMock).not.toHaveBeenCalledWith('/api/items/item-1/progress/finish', expect.anything());
     expect(screen.getByRole('heading', { name: 'Continue Listening' })).toBeInTheDocument();
   });
 });
@@ -525,6 +544,19 @@ describe('App phone-first shell, navigation, and themes', () => {
 
     const bookCard = await screen.findByText('Mistborn: The Final Empire');
     await user.click(bookCard);
+    const detailDialog = await screen.findByRole('dialog', {
+      name: 'Mistborn: The Final Empire',
+    });
+    await user.click(
+      within(detailDialog).getByRole('button', { name: /^Play$/i })
+    );
+
+    // Clicking Play on the book card immediately opens full-screen Now Playing
+    const dialog = await screen.findByRole('dialog', { name: /now playing/i });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /back 10 seconds/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /forward 45 seconds/i })).toBeInTheDocument();
+    expect(screen.getByText('1.5x Speed')).toBeInTheDocument();
 
     const nowPlayingBtn = await screen.findByRole('button', {
       name: /now playing: mistborn: the final empire/i,
@@ -536,13 +568,11 @@ describe('App phone-first shell, navigation, and themes', () => {
     const thumb = nowPlayingBtn.querySelector('img');
     expect(thumb).toHaveAttribute('src', '/api/covers/item-1');
 
-    // Clicking center launcher opens full-screen Now Playing sheet with user's skip intervals
+    // Minimizing and clicking center launcher re-opens full-screen Now Playing sheet
+    await user.click(screen.getByRole('button', { name: /minimize/i }));
+    expect(screen.queryByRole('dialog', { name: /now playing/i })).not.toBeInTheDocument();
     await user.click(nowPlayingBtn);
-    const dialog = await screen.findByRole('dialog', { name: /now playing/i });
-    expect(dialog).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /back 10 seconds/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /forward 45 seconds/i })).toBeInTheDocument();
-    expect(screen.getByText('1.5x Speed')).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: /now playing/i })).toBeInTheDocument();
   });
 
   it('navigates to dedicated Series and Author views from CatalogCard and BookDetailModal', async () => {
@@ -759,6 +789,115 @@ describe('App phone-first shell, navigation, and themes', () => {
     });
     await waitFor(() => {
       expect(screen.queryByText(/^Ready$/i)).not.toBeInTheDocument();
+    });
+  });
+
+  it('recovers from an SSE disconnect during processing via GET /api/jobs/:id fallback instead of staying stuck on Importing', async () => {
+    const instances: Array<{
+      onmessage: ((ev: MessageEvent) => void) | null;
+      onerror: (() => void) | null;
+      close: () => void;
+    }> = [];
+    class MockEventSource {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      close = vi.fn();
+      constructor() {
+        instances.push(this);
+      }
+    }
+    vi.stubGlobal('EventSource', MockEventSource);
+
+    const unownedHome = makeHomeFeed();
+    unownedHome.discoverRows[0].items[0] = {
+      ...unownedHome.discoverRows[0].items[0],
+      inLibrary: false,
+      libraryItemId: null,
+      defaultEdition: {
+        ...unownedHome.discoverRows[0].items[0].defaultEdition,
+        libraryItemId: null,
+      },
+      editions: [
+        {
+          ...unownedHome.discoverRows[0].items[0].editions[0],
+          libraryItemId: null,
+        },
+      ],
+    };
+
+    const { fetchMock } = stubApiFetch();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/home') {
+        return new Response(JSON.stringify(unownedHome), { status: 200 });
+      }
+      if (url === '/api/jobs/job-1') {
+        return new Response(
+          JSON.stringify({
+            job: {
+              id: 'job-1',
+              title: 'The Way of Kings',
+              asins: ['B003ZWFO7E'],
+              status: 'ready',
+              progress: 100,
+              message: 'Ready to play!',
+              libraryItemId: 'abs-item-77',
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return baseImpl(input, init);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(
+      await screen.findByRole('button', { name: /The Way of Kings/i })
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: /Import & Play/i })
+    );
+
+    // Job enters processing ("Importing into your library…"), then SSE errors/disconnects
+    act(() => {
+      instances[0]?.onmessage?.(
+        new MessageEvent('message', {
+          data: JSON.stringify({
+            id: 'job-1',
+            title: 'The Way of Kings',
+            asins: ['B003ZWFO7E'],
+            status: 'processing',
+            progress: 100,
+            message: 'Importing into your library…',
+            libraryItemId: null,
+          }),
+        })
+      );
+    });
+    expect(
+      await within(dialog).findByText(/Importing into your library/i)
+    ).toBeInTheDocument();
+
+    act(() => {
+      instances[0]?.onerror?.();
+    });
+
+    // Fallback GET /api/jobs/job-1 recovers 'ready' and launches playback automatically
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/jobs/job-1',
+        expect.anything()
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/player/abs-item-77/play',
+        expect.objectContaining({ method: 'POST' })
+      );
     });
   });
 
@@ -1015,6 +1154,233 @@ describe('Catalog-First Browse tab', () => {
       name: /Project Hail Mary/i,
     });
     expect(dialog).toBeInTheDocument();
+  });
+
+  it('ignores stale out-of-order search responses that resolve after a newer query', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    let resolveSlowPrefix!: (res: Response) => void;
+
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/search?q=H') {
+        return new Promise<Response>((resolve) => {
+          resolveSlowPrefix = resolve;
+        });
+      }
+      return baseImpl(input);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+    const searchInput = screen.getByPlaceholderText(/search any audiobook/i);
+
+    // Type 'H' and wait for the 300ms debounce to fire /api/search?q=H
+    await user.type(searchInput, 'H');
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/search?q=H',
+        expect.anything()
+      );
+    });
+
+    // Now type 'olly' -> newer /api/search?q=Holly resolves immediately with Project Hail Mary
+    await user.type(searchInput, 'olly');
+    expect(
+      await screen.findByRole('button', { name: /Project Hail Mary/i })
+    ).toBeInTheDocument();
+
+    // Stale /api/search?q=H finishes late with empty items; it must NOT wipe out 'Holly' results
+    await act(async () => {
+      resolveSlowPrefix(
+        new Response(JSON.stringify({ items: [] }), { status: 200 })
+      );
+    });
+
+    expect(
+      screen.getByRole('button', { name: /Project Hail Mary/i })
+    ).toBeInTheDocument();
+  });
+
+  it('loads additional category pages automatically when scrolling to the bottom', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const baseImpl = fetchMock.getMockImplementation()!;
+
+    const sciFiBook1 = makeCatalogBook({
+      id: 'author::scifi-1',
+      title: 'Dune',
+      authors: ['Frank Herbert'],
+    });
+    const sciFiBook2 = makeCatalogBook({
+      id: 'author::scifi-2',
+      title: 'Hyperion',
+      authors: ['Dan Simmons'],
+    });
+
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/browse/categories/sci-fi') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              category: { id: 'sci-fi', label: 'Sci-Fi', query: 'science fiction' },
+              items: [sciFiBook1],
+              total: 2,
+              hasMore: true,
+              nextOffset: 1,
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (url === '/api/browse/categories/sci-fi?offset=1') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              category: { id: 'sci-fi', label: 'Sci-Fi', query: 'science fiction' },
+              items: [sciFiBook2],
+              total: 2,
+              hasMore: false,
+              nextOffset: 2,
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return baseImpl(input);
+    });
+
+    let triggerIntersect: (() => void) | null = null;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        private cb: IntersectionObserverCallback;
+        constructor(cb: IntersectionObserverCallback) {
+          this.cb = cb;
+        }
+        observe() {
+          triggerIntersect = () =>
+            this.cb(
+              [{ isIntersecting: true } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver
+            );
+        }
+        disconnect() {}
+        unobserve() {}
+      }
+    );
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+    await user.click(await screen.findByRole('button', { name: 'Sci-Fi' }));
+
+    expect(await screen.findByText('Dune')).toBeInTheDocument();
+    expect(screen.queryByText('Hyperion')).not.toBeInTheDocument();
+
+    await act(async () => {
+      triggerIntersect?.();
+    });
+
+    expect(await screen.findByText('Hyperion')).toBeInTheDocument();
+    expect(screen.getByText('Dune')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/browse/categories/sci-fi?offset=1',
+      expect.anything()
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it('loads additional search result pages automatically when scrolling to the bottom', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const baseImpl = fetchMock.getMockImplementation()!;
+
+    const searchBook1 = makeCatalogBook({
+      id: 'author::search-1',
+      title: 'Dune Messiah',
+      authors: ['Frank Herbert'],
+    });
+    const searchBook2 = makeCatalogBook({
+      id: 'author::search-2',
+      title: 'Children of Dune',
+      authors: ['Frank Herbert'],
+    });
+
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/search?q=Dune') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [searchBook1],
+              total: 2,
+              hasMore: true,
+              nextOffset: 1,
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (url === '/api/search?q=Dune&offset=1') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [searchBook2],
+              total: 2,
+              hasMore: false,
+              nextOffset: 2,
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return baseImpl(input);
+    });
+
+    let triggerIntersect: (() => void) | null = null;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        private cb: IntersectionObserverCallback;
+        constructor(cb: IntersectionObserverCallback) {
+          this.cb = cb;
+        }
+        observe() {
+          triggerIntersect = () =>
+            this.cb(
+              [{ isIntersecting: true } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver
+            );
+        }
+        disconnect() {}
+        unobserve() {}
+      }
+    );
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+    const searchInput = screen.getByPlaceholderText(/search any audiobook/i);
+    await user.type(searchInput, 'Dune');
+
+    expect(await screen.findByText('Dune Messiah')).toBeInTheDocument();
+    expect(screen.queryByText('Children of Dune')).not.toBeInTheDocument();
+
+    await act(async () => {
+      triggerIntersect?.();
+    });
+
+    expect(await screen.findByText('Children of Dune')).toBeInTheDocument();
+    expect(screen.getByText('Dune Messiah')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/search?q=Dune&offset=1',
+      expect.anything()
+    );
+    vi.unstubAllGlobals();
   });
 });
 
@@ -1283,8 +1649,8 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     ).toBeInTheDocument();
   });
 
-  it('adds a book via + Queue in BookDetailModal and advances to it when current book ends', async () => {
-    const { fetchMock } = stubQueueFetch();
+  it('adds an unowned book via + Queue, immediately kicks off download & import, and advances to it without duplicate grab when current book ends', async () => {
+    const { fetchMock, grabCalls } = stubQueueFetch();
     const user = userEvent.setup();
 
     const { container } = render(<App />);
@@ -1304,17 +1670,29 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       expect.objectContaining({ method: 'POST' })
     );
 
-    // Close modal and play Mistborn: The Final Empire from Continue Listening
+    // Adding an unowned book to the queue immediately kicks off /api/jobs/grab
+    await waitFor(() => {
+      expect(grabCalls).toHaveLength(1);
+    });
+    expect(grabCalls[0]).toEqual({
+      title: 'The Well of Ascension',
+      asins: ['B002V0Q002'],
+    });
+
+    // Close modal and play The Way of Kings (owned)
     await user.click(within(wellDialog).getByRole('button', { name: /^Close$/i }));
 
-    // Mock /api/player/item-1/play and /api/series/Mistborn
-    // Start The Way of Kings (owned) and finish it -> should advance to The Well of Ascension (triggers grab)
     await user.click(
       screen.getAllByRole('button', { name: /The Way of Kings/i })[0]
     );
     const kingsDialog = await screen.findByRole('dialog', {
       name: /The Way of Kings/i,
     });
+
+    // Adding an already-owned book to the queue does NOT trigger a grab
+    await user.click(within(kingsDialog).getByRole('button', { name: /\+ Queue/i }));
+    expect(grabCalls).toHaveLength(1);
+
     await user.click(within(kingsDialog).getByRole('button', { name: /^Play$/i }));
 
     const audio = await waitFor(() => {
@@ -1327,13 +1705,8 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       fireEvent.ended(audio);
     });
 
-    // Advancing to unowned The Well of Ascension triggers grab for its defaultEdition
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/jobs/grab',
-        expect.objectContaining({ method: 'POST' })
-      );
-    });
+    // Advancing to The Well of Ascension reuses the in-flight grab without duplicating it
+    expect(grabCalls).toHaveLength(1);
   });
 
   it('pre-grabs nextItem.edition and avoids duplicate grab when advancing to an already in-flight queued book', async () => {
@@ -1397,5 +1770,176 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     await waitFor(() => {
       expect(grabCalls).toHaveLength(1);
     });
+  });
+
+  it('renders series and clickable author/series links on Continue Listening cards', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/auth/me') {
+          return Response.json({
+            user: { id: 'u-1', username: 'alice', type: 'user' },
+          });
+        }
+        if (url === '/api/preferences') {
+          return Response.json({
+            preferences: {
+              theme: 'dark',
+              defaultSpeed: 1,
+              skipForwardSeconds: 30,
+              skipBackSeconds: 15,
+              updatedAt: 0,
+            },
+          });
+        }
+        if (url === '/api/saved') return Response.json({ items: [] });
+        if (url === '/api/queue') {
+          return Response.json({ items: [], overridden: false, updatedAt: 0 });
+        }
+        if (url === '/api/home') {
+          return Response.json(makeHomeFeed());
+        }
+        if (url === '/api/series/Mistborn') {
+          return Response.json({
+            series: 'Mistborn',
+            items: makeHomeFeed().recommendationRows[0].items,
+          });
+        }
+        if (url === '/api/authors/Brandon%20Sanderson') {
+          return Response.json({
+            author: 'Brandon Sanderson',
+            items: makeHomeFeed().recommendationRows[0].items,
+          });
+        }
+        return Response.json({ error: 'Not found' }, { status: 404 });
+      })
+    );
+
+    render(<App />);
+
+    // Continue Listening card displays seriesName ("Mistborn #1") and clickable author
+    const seriesBtn = await screen.findByRole('button', {
+      name: 'Mistborn #1',
+    });
+    expect(seriesBtn).toBeInTheDocument();
+
+    await user.click(seriesBtn);
+    expect(
+      await screen.findByRole('heading', { name: 'Mistborn' })
+    ).toBeInTheDocument();
+  });
+
+  it('opens BookDetailModal when tapping a Continue Listening card and steps back one level on popstate', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/auth/me') {
+          return Response.json({
+            user: { id: 'u-1', username: 'alice', type: 'user' },
+          });
+        }
+        if (url === '/api/preferences') {
+          return Response.json({
+            preferences: {
+              theme: 'dark',
+              defaultSpeed: 1,
+              skipForwardSeconds: 30,
+              skipBackSeconds: 15,
+              updatedAt: 0,
+            },
+          });
+        }
+        if (url === '/api/saved') return Response.json({ items: [] });
+        if (url === '/api/queue') {
+          return Response.json({ items: [], overridden: false, updatedAt: 0 });
+        }
+        if (url === '/api/home') {
+          return Response.json(makeHomeFeed());
+        }
+        if (url === '/api/player/item-1/play') {
+          return Response.json({
+            session: {
+              sessionId: 'sess-1',
+              libraryItemId: 'item-1',
+              title: 'Mistborn: The Final Empire',
+              authorName: 'Brandon Sanderson',
+              authors: ['Brandon Sanderson'],
+              narratorName: 'Michael Kramer',
+              seriesName: 'Mistborn #1',
+              series: [{ title: 'Mistborn', seq: '1' }],
+              coverUrl: '/api/covers/item-1',
+              duration: 3600,
+              currentTime: 900,
+              chapters: [],
+              tracks: [],
+            } satisfies PlaybackSession,
+          });
+        }
+        if (url === '/api/series/Mistborn') {
+          return Response.json({
+            series: 'Mistborn',
+            items: makeHomeFeed().recommendationRows[0].items,
+          });
+        }
+        return Response.json({ error: 'Not found' }, { status: 404 });
+      })
+    );
+
+    const pushStateSpy = vi.spyOn(window.history, 'pushState');
+
+    render(<App />);
+
+    // 1. Switch to Browse tab (pushes history state)
+    await screen.findByText('Mistborn: The Final Empire');
+    await user.click(screen.getByRole('button', { name: 'Browse' }));
+    expect(screen.getByRole('heading', { name: 'Browse' })).toBeInTheDocument();
+    expect(pushStateSpy).toHaveBeenCalled();
+
+    // 2. Return to Home tab and tap Continue Listening card -> opens BookDetailModal
+    await user.click(screen.getByRole('button', { name: 'Home' }));
+    await user.click(screen.getByText('Mistborn: The Final Empire'));
+
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Mistborn: The Final Empire',
+    });
+    expect(
+      within(dialog).getByRole('button', { name: 'Brandon Sanderson' })
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: 'Mistborn #1' })
+    ).toBeInTheDocument();
+
+    // 3. Hardware Back (popstate) closes BookDetailModal instead of exiting
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(
+      screen.queryByRole('dialog', { name: 'Mistborn: The Final Empire' })
+    ).not.toBeInTheDocument();
+
+    // 4. Play from BookDetailModal immediately opens Now Playing, then Back minimizes Now Playing
+    await user.click(screen.getByText('Mistborn: The Final Empire'));
+    const reopenDialog = await screen.findByRole('dialog', {
+      name: 'Mistborn: The Final Empire',
+    });
+    await user.click(
+      within(reopenDialog).getByRole('button', { name: /^Play$/i })
+    );
+    expect(
+      await screen.findByRole('dialog', { name: /Now Playing/i })
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(
+      screen.queryByRole('dialog', { name: /Now Playing/i })
+    ).not.toBeInTheDocument();
+
+    pushStateSpy.mockRestore();
   });
 });

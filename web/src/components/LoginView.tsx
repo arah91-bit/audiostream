@@ -44,10 +44,12 @@ export function LoginView({ onSuccess }: Props) {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+            <label htmlFor="login-username" className="block text-xs font-medium text-zinc-400 mb-1.5">
               Username
             </label>
             <input
+              id="login-username"
+              name="username"
               type="text"
               autoComplete="username"
               required
@@ -59,10 +61,12 @@ export function LoginView({ onSuccess }: Props) {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+            <label htmlFor="login-password" className="block text-xs font-medium text-zinc-400 mb-1.5">
               Password
             </label>
             <input
+              id="login-password"
+              name="password"
               type="password"
               autoComplete="current-password"
               required

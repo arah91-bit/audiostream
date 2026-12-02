@@ -45,6 +45,7 @@ export type OfflineMutation =
       timeListened: number;
       duration: number;
       isFinished?: boolean;
+      closeSession?: boolean;
       timestamp: number;
     }
   | {
@@ -225,18 +226,21 @@ export function enqueueOfflineMutation(
   mutation: OfflineMutation
 ): OfflineMutation[] {
   const existing = readOfflineMutations(userId);
-  // Coalesce repeated playback_progress for the same libraryItemId
-  const filtered =
-    mutation.type === 'playback_progress'
-      ? existing.filter(
-          (m) =>
-            !(
-              m.type === 'playback_progress' &&
-              m.libraryItemId === mutation.libraryItemId
-            )
-        )
-      : existing;
-  const next = [...filtered, mutation];
+  const next = existing.filter((entry) => {
+    if (mutation.type !== 'playback_progress' || entry.type !== 'playback_progress') {
+      return true;
+    }
+    if (entry.sessionId !== mutation.sessionId || entry.libraryItemId !== mutation.libraryItemId) {
+      return true;
+    }
+    mutation = {
+      ...mutation,
+      timeListened: entry.timeListened + mutation.timeListened,
+      closeSession: entry.closeSession || mutation.closeSession,
+    };
+    return false;
+  });
+  next.push(mutation);
   writeOfflineMutations(userId, next);
   return next;
 }

@@ -147,6 +147,7 @@ export function groupCatalogBooks(
         minutes: totalMinutes > 0 ? totalMinutes : null,
         partCount: parts.length,
         coverUrl: first.cover ?? first.coverSmall ?? null,
+        publisher: first.publisher?.trim() || null,
         libraryItemId: absId,
       });
     }
@@ -158,6 +159,14 @@ export function groupCatalogBooks(
       editions.find((e) => e.libraryItemId)?.libraryItemId ??
       absByKey.get(groupKey) ??
       null;
+
+    const genres = Array.from(
+      new Set(
+        [...(rep.categories ?? []), ...(rep.genres ?? [])]
+          .map((g) => g.trim())
+          .filter(Boolean)
+      )
+    );
 
     results.push({
       id: groupKey,
@@ -172,6 +181,12 @@ export function groupCatalogBooks(
       coverUrl: matchedLibraryId
         ? `/api/covers/${matchedLibraryId}`
         : defaultEdition.coverUrl,
+      publisher: defaultEdition.publisher ?? (rep.publisher?.trim() || null),
+      genres,
+      rating:
+        typeof rep.rating === 'number' && Number.isFinite(rep.rating)
+          ? rep.rating
+          : null,
       inLibrary: Boolean(matchedLibraryId),
       libraryItemId: matchedLibraryId,
       defaultEdition,

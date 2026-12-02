@@ -19,14 +19,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type {
-  AudioBookmark,
-  AudioTrack,
-  CatalogBook,
-  Edition,
-  PlaybackSession,
-  PlayQueueItem,
-  UserPreferences,
+import {
+  isAtPlaybackEnd,
+  parseSeriesLabel,
+  type AudioBookmark,
+  type AudioTrack,
+  type CatalogBook,
+  type Edition,
+  type PlaybackSession,
+  type PlayQueueItem,
+  type UserPreferences,
 } from '@audiostream/shared';
 import {
   applyAmbientAccent,
@@ -36,6 +38,10 @@ import {
 } from '../ambientColor';
 import { api, formatTimestamp } from '../api';
 import type { ActivePlaybackState } from './BottomNav';
+import {
+  usePlaybackSessionSync,
+  type OfflinePlaybackProgress,
+} from './usePlaybackSessionSync';
 
 interface Props {
   session: PlaybackSession;
@@ -53,19 +59,14 @@ interface Props {
   onNearEnd?: (info: { globalTime: number; duration: number }) => void;
   onBookEnded?: () => void;
   onFinished?: (libraryItemId: string) => void;
-  onRestart?: () => void;
+  onRestart?: () => Promise<void>;
+  onSelectAuthor?: (author: string) => void;
+  onSelectSeries?: (seriesTitle: string) => void;
   isDownloaded?: boolean;
   downloading?: boolean;
   downloadProgress?: number;
   onDownload?: (libraryItemId: string) => void;
-  onOfflineProgress?: (info: {
-    libraryItemId: string;
-    sessionId: string;
-    currentTime: number;
-    timeListened: number;
-    duration: number;
-    isFinished?: boolean;
-  }) => void;
+  onOfflineProgress?: (info: OfflinePlaybackProgress) => void;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -104,6 +105,8 @@ export function AudioPlayer({
   onBookEnded,
   onFinished,
   onRestart,
+  onSelectAuthor,
+  onSelectSeries,
   isDownloaded = false,
   downloading = false,
   downloadProgress = 0,
@@ -149,10 +152,8 @@ export function AudioPlayer({
     getFallbackAmbientAccent(session.coverUrl)
   );
 
-  const lastSyncTimeRef = useRef(Date.now());
   const pendingSeekRef = useRef<number | null>(null);
-  const progressSyncRef = useRef(Promise.resolve());
-  const finishedSyncRef = useRef<Promise<void> | null>(null);
+  const restartingRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -275,45 +276,51 @@ export function AudioPlayer({
   const activeChapter =
     activeChapterIndex >= 0 ? session.chapters[activeChapterIndex] : null;
 
-  function syncProgress(time: number, isFinished = false) {
-    if (finishedSyncRef.current) return;
-
-    const now = Date.now();
-    const listened = Math.max(0, (now - lastSyncTimeRef.current) / 1000);
-    lastSyncTimeRef.current = now;
-    const isOffline =
-      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-      session.sessionId.startsWith('offline-');
-    const queueProgress = () => onOfflineProgress?.({
-      libraryItemId: session.libraryItemId,
-      sessionId: session.sessionId,
-      currentTime: time,
-      timeListened: listened,
-      duration: session.duration,
-      ...(isFinished && { isFinished }),
-    });
-
-    if (isOffline) {
-      queueProgress();
-      if (isFinished) finishedSyncRef.current = Promise.resolve();
-    } else {
-      progressSyncRef.current = progressSyncRef.current
-        .then(async () => {
-          if (isFinished) {
-            await api.syncSession(session.sessionId, time, listened, session.duration)
-              .catch(() => {});
-            await api.markFinished(session.libraryItemId);
-          } else {
-            await api.syncSession(session.sessionId, time, listened, session.duration);
-          }
-        })
-        .catch(queueProgress);
-      if (isFinished) finishedSyncRef.current = progressSyncRef.current;
+  const sessionAuthors = useMemo(() => {
+    if (session.authors && session.authors.length > 0) {
+      return session.authors;
     }
-    if (isFinished) onFinished?.(session.libraryItemId);
+    if (session.authorName && session.authorName !== 'Unknown Author') {
+      return session.authorName
+        .split(',')
+        .map((a) => a.trim())
+        .filter(Boolean);
+    }
+    return [];
+  }, [session.authors, session.authorName]);
+
+  const sessionSeries = useMemo(() => {
+    if (session.series && session.series.length > 0) {
+      return session.series;
+    }
+    if (session.seriesName?.trim()) {
+      return session.seriesName
+        .split(',')
+        .map((entry) => parseSeriesLabel(entry))
+        .filter((s) => s.title.length > 0);
+    }
+    return [];
+  }, [session.series, session.seriesName]);
+
+  const progress = usePlaybackSessionSync(
+    session,
+    playing,
+    refreshPosition,
+    onOfflineProgress,
+    (time) => preferences?.autoFinishNearEnd !== false && shouldAutoFinish(session, time),
+    onFinished
+  );
+
+  function refreshPosition() {
+    const audio = audioRef.current;
+    if (audio && activeTrack && pendingSeekRef.current === null && !audio.seeking) {
+      progress.recordPosition(activeTrack.startOffset + audio.currentTime, audio.playbackRate);
+    }
   }
 
   function seekToGlobal(targetTime: number) {
+    refreshPosition();
+    progress.stop();
     const clamped = Math.max(0, Math.min(session.duration, targetTime));
     const targetIdx = session.tracks.findIndex(
       (t) => clamped >= t.startOffset && clamped < t.startOffset + t.duration
@@ -329,13 +336,19 @@ export function AudioPlayer({
         pendingSeekRef.current = localTime;
       }
     }
-    syncProgress(clamped);
+    progress.sync(clamped);
   }
 
   async function resumePlayback() {
-    if (finishedSyncRef.current && onRestart) {
-      await finishedSyncRef.current;
-      onRestart();
+    if (onRestart && (progress.isFinished() || isAtPlaybackEnd(globalTime, session.duration))) {
+      if (restartingRef.current) return;
+      restartingRef.current = true;
+      try {
+        await progress.close();
+        await onRestart();
+      } finally {
+        restartingRef.current = false;
+      }
       return;
     }
     try {
@@ -359,8 +372,6 @@ export function AudioPlayer({
   // Initialize playback when session changes
   useEffect(() => {
     setGlobalTime(session.currentTime);
-    lastSyncTimeRef.current = Date.now();
-    finishedSyncRef.current = null;
     const audio = audioRef.current;
     if (!audio || !activeTrack) return;
 
@@ -393,16 +404,6 @@ export function AudioPlayer({
     });
   }, [playing, globalTime, session.duration, onPlaybackStateChange]);
 
-  // Periodic sync every 15s while playing
-  useEffect(() => {
-    if (!playing) return;
-    const id = setInterval(() => {
-      syncProgress(globalTime);
-    }, 15000);
-    return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, globalTime]);
-
   // Sleep timer check
   useEffect(() => {
     if (!sleepUntilMs || !playing) return;
@@ -423,7 +424,11 @@ export function AudioPlayer({
     const metadataInit: MediaMetadataInit = {
       title: session.title,
       artist: session.authorName,
-      album: activeChapter?.title ?? session.narratorName ?? 'AudioStream',
+      album:
+        activeChapter?.title ??
+        session.seriesName ??
+        session.narratorName ??
+        'AudioStream',
       artwork: [{ src: session.coverUrl, sizes: '512x512', type: 'image/jpeg' }],
     };
     if (typeof MediaMetadata !== 'undefined') {
@@ -536,6 +541,7 @@ export function AudioPlayer({
         }}
         onTimeUpdate={() => {
           if (!audioRef.current || !activeTrack) return;
+          refreshPosition();
           const nextGlobal =
             activeTrack.startOffset + audioRef.current.currentTime;
           if (
@@ -562,15 +568,32 @@ export function AudioPlayer({
         onPlay={() => {
           setPlaying(true);
           setNeedsTapToPlay(false);
-          lastSyncTimeRef.current = Date.now();
         }}
-        onPause={(event) => {
+        onPlaying={({ currentTarget: audio }) => {
+          if (activeTrack && pendingSeekRef.current === null) {
+            progress.start(activeTrack.startOffset + audio.currentTime, audio.playbackRate);
+          }
+        }}
+        onWaiting={() => {
+          refreshPosition();
+          progress.stop();
+        }}
+        onSeeking={() => progress.stop()}
+        onSeeked={({ currentTarget: audio }) => {
+          if (activeTrack && !audio.paused && audio.readyState >= audio.HAVE_FUTURE_DATA) {
+            progress.start(activeTrack.startOffset + audio.currentTime, audio.playbackRate);
+          }
+        }}
+        onRateChange={refreshPosition}
+        onPause={({ currentTarget: audio }) => {
+          refreshPosition();
+          progress.stop();
           setPlaying(false);
-          if (event.currentTarget.ended || !activeTrack) return;
-          const time = activeTrack.startOffset + event.currentTarget.currentTime;
-          syncProgress(time, preferences?.autoFinishNearEnd !== false && shouldAutoFinish(session, time));
+          if (!audio.ended) void progress.pause();
         }}
         onEnded={() => {
+          refreshPosition();
+          progress.stop();
           const next = session.tracks[activeTrackIndex + 1];
           if (next) {
             pendingSeekRef.current = 0;
@@ -578,7 +601,7 @@ export function AudioPlayer({
             setTimeout(() => void audioRef.current?.play(), 50);
           } else {
             setPlaying(false);
-            syncProgress(session.duration, true);
+            void progress.finish();
             onBookEnded?.();
           }
         }}
@@ -691,6 +714,18 @@ export function AudioPlayer({
                 aria-label="Chapters"
               >
                 <ListMusic className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  refreshPosition();
+                  progress.close();
+                  onClose();
+                }}
+                className="p-2 text-[var(--text-secondary)] cursor-pointer"
+                aria-label="Close player"
+              >
+                <X className="w-5 h-5" />
               </button>
             </div>
           </div>
@@ -1041,9 +1076,64 @@ export function AudioPlayer({
                   <h2 className="text-xl font-bold text-[var(--text-primary)] line-clamp-2">
                     {session.title}
                   </h2>
-                  <p className="text-sm text-[var(--text-secondary)] mt-1">
-                    {session.authorName}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 mt-1">
+                    {sessionAuthors.length > 0 ? (
+                      sessionAuthors.map((author) =>
+                        onSelectAuthor ? (
+                          <button
+                            key={author}
+                            type="button"
+                            onClick={() => {
+                              setExpanded(false);
+                              onSelectAuthor(author);
+                            }}
+                            className="text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline cursor-pointer"
+                          >
+                            {author}
+                          </button>
+                        ) : (
+                          <span
+                            key={author}
+                            className="text-sm text-[var(--text-secondary)]"
+                          >
+                            {author}
+                          </span>
+                        )
+                      )
+                    ) : (
+                      <span className="text-sm text-[var(--text-secondary)]">
+                        {session.authorName}
+                      </span>
+                    )}
+                  </div>
+                  {sessionSeries.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-center gap-1.5 mt-1.5">
+                      {sessionSeries.map((s) =>
+                        onSelectSeries ? (
+                          <button
+                            key={`${s.title}-${s.seq ?? ''}`}
+                            type="button"
+                            onClick={() => {
+                              setExpanded(false);
+                              onSelectSeries(s.title);
+                            }}
+                            className="inline-flex items-center rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 transition cursor-pointer"
+                          >
+                            {s.title}
+                            {s.seq ? ` #${s.seq}` : ''}
+                          </button>
+                        ) : (
+                          <span
+                            key={`${s.title}-${s.seq ?? ''}`}
+                            className="inline-flex items-center rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+                          >
+                            {s.title}
+                            {s.seq ? ` #${s.seq}` : ''}
+                          </span>
+                        )
+                      )}
+                    </div>
+                  )}
                   {activeChapter && (
                     <p
                       className="text-xs font-medium mt-1 truncate"

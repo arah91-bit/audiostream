@@ -142,7 +142,7 @@ export function getOfflinePlaybackSession(
 
   // Prefer latest queued offline progress, then home continueListening snapshot
   const mutations = readOfflineMutations(userId);
-  const queuedProgress = mutations.find(
+  const queuedProgress = mutations.slice().reverse().find(
     (m) =>
       m.type === 'playback_progress' && m.libraryItemId === libraryItemId
   );
@@ -159,7 +159,7 @@ export function getOfflinePlaybackSession(
 
   return {
     ...record.session,
-    sessionId: record.session.sessionId || `offline-${libraryItemId}`,
+    sessionId: `offline-${libraryItemId}`,
     currentTime: isAtPlaybackEnd(resumeTime, record.session.duration) ? 0 : resumeTime,
   };
 }

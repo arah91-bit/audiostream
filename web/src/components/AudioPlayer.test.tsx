@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type {
@@ -48,6 +49,189 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
     ...overrides,
   };
 }
+
+describe('AudioPlayer session sync', () => {
+  it('syncs continuous playback on schedule even while the position keeps updating', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ ok: true })
+    );
+    const player = render(<AudioPlayer session={makeSession()} onClose={vi.fn()} />);
+    const audio = player.container.querySelector('audio')!;
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+      });
+
+      for (let seconds = 1; seconds <= 16; seconds += 1) {
+        audio.currentTime = 1300 + seconds;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+          fireEvent.timeUpdate(audio);
+        });
+      }
+
+      const syncs = fetchMock.mock.calls.filter(
+        ([url]) => url === '/api/player/session/sess-1/sync'
+      );
+      expect(syncs).toHaveLength(1);
+      expect(JSON.parse(String(syncs[0][1]?.body))).toEqual({
+        currentTime: 1315,
+        timeListened: 15,
+        duration: 3600,
+      });
+    } finally {
+      player.unmount();
+      vi.useRealTimers();
+    }
+  });
+  it('spaces out sync requests after switching to cellular mid-playback', async () => {
+    vi.useFakeTimers();
+    const connection = Object.assign(new EventTarget(), { type: 'wifi' });
+    Object.defineProperty(navigator, 'connection', { configurable: true, value: connection });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ ok: true })
+    );
+    const player = render(<AudioPlayer session={makeSession()} onClose={vi.fn()} />);
+    const audio = player.container.querySelector('audio')!;
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+      });
+      connection.type = 'cellular';
+      connection.dispatchEvent(new Event('change'));
+      const syncs = () => fetchMock.mock.calls.filter(
+        ([url]) => url === '/api/player/session/sess-1/sync'
+      );
+      await act(() => vi.advanceTimersByTimeAsync(15000));
+      expect(syncs()).toHaveLength(0);
+      audio.currentTime = 1330;
+      await act(() => vi.advanceTimersByTimeAsync(15000));
+      expect(syncs()).toHaveLength(1);
+    } finally {
+      player.unmount();
+      Reflect.deleteProperty(navigator, 'connection');
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts actual listening seconds across buffering, pauses, and seek jumps', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ ok: true })
+    );
+    const player = render(
+      <AudioPlayer session={makeSession()} preferences={makePreferences({ defaultSpeed: 2 })} onClose={vi.fn()} />
+    );
+    const audio = player.container.querySelector('audio')!;
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+      });
+      act(() => {
+        vi.advanceTimersByTime(2000);
+        audio.currentTime = 1304;
+        fireEvent.waiting(audio);
+      });
+      act(() => {
+        vi.advanceTimersByTime(9000);
+        fireEvent.playing(audio);
+        vi.advanceTimersByTime(3000);
+        audio.currentTime = 1310;
+        fireEvent.timeUpdate(audio);
+        fireEvent.seeking(audio);
+        audio.currentTime = 1600;
+        fireEvent.seeked(audio);
+        fireEvent.pause(audio);
+      });
+      act(() => {
+        vi.advanceTimersByTime(10000);
+        fireEvent.pause(audio);
+      });
+
+      const syncs = fetchMock.mock.calls
+        .filter(([url]) => url === '/api/player/session/sess-1/sync')
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(syncs).toEqual([
+        { currentTime: 1600, timeListened: 5, duration: 3600 },
+        { currentTime: 1600, timeListened: 0, duration: 3600 },
+      ]);
+    } finally {
+      player.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes when hidden and closes with a keepalive request when leaving the page', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ ok: true })
+    );
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const { container } = render(<AudioPlayer session={makeSession()} onClose={vi.fn()} />);
+    const audio = container.querySelector('audio')!;
+    await act(async () => {
+      fireEvent.loadedMetadata(audio);
+      audio.currentTime = 1350;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => {
+      audio.currentTime = 1351;
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    const sync = fetchMock.mock.calls.find(([url]) => url === '/api/player/session/sess-1/sync');
+    const close = fetchMock.mock.calls.find(([url]) => url === '/api/player/session/sess-1/close');
+    expect(sync?.[1]?.keepalive).toBe(true);
+    expect(JSON.parse(String(sync?.[1]?.body))).toMatchObject({ currentTime: 1350 });
+    expect(close?.[1]?.keepalive).toBe(true);
+    expect(JSON.parse(String(close?.[1]?.body))).toMatchObject({ currentTime: 1351 });
+    visibility.mockRestore();
+  });
+
+  it('closes the previous live session on book switch and closes the current one on request', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ ok: true })
+    );
+    const onClose = vi.fn();
+    const firstBook = makeSession();
+    const nextBook = makeSession({ sessionId: 'sess-2', libraryItemId: 'item-2' });
+    const player = render(
+      <StrictMode><AudioPlayer session={firstBook} onClose={onClose} expanded /></StrictMode>
+    );
+    const audio = player.container.querySelector('audio')!;
+    const closeRequests = () => fetchMock.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.endsWith('/close')
+    );
+    await act(async () => {
+      fireEvent.loadedMetadata(audio);
+      audio.currentTime = 1310;
+      fireEvent.timeUpdate(audio);
+    });
+    expect(closeRequests()).toHaveLength(0);
+
+    await act(async () => {
+      player.rerender(
+        <StrictMode><AudioPlayer session={nextBook} onClose={onClose} expanded /></StrictMode>
+      );
+    });
+    expect(closeRequests().map(([url]) => url)).toEqual(['/api/player/session/sess-1/close']);
+    expect(JSON.parse(String(closeRequests()[0][1]?.body))).toMatchObject({ currentTime: 1310 });
+
+    await userEvent.click(screen.getByRole('button', { name: /close player/i }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(closeRequests().map(([url]) => url)).toEqual([
+      '/api/player/session/sess-1/close',
+      '/api/player/session/sess-2/close',
+    ]);
+  });
+
+});
 
 describe('AudioPlayer Now Playing sheet', () => {
   it('applies cover-art ambient accents and supports chapter + book scrubbing, configured skips, and chapter stepping', async () => {
@@ -560,5 +744,43 @@ describe('AudioPlayer Now Playing sheet', () => {
     await user.click(addBtn);
 
     expect(onAddToQueue).toHaveBeenCalledWith(heroBook, heroBook.defaultEdition);
+  });
+
+  it('renders clickable author and series links in Now Playing and minimizes when clicked', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    );
+
+    const user = userEvent.setup();
+    const onSelectAuthor = vi.fn();
+    const onSelectSeries = vi.fn();
+    const onExpandedChange = vi.fn();
+
+    render(
+      <AudioPlayer
+        session={makeSession({
+          title: 'Engaging the Enemy',
+          authorName: 'Elizabeth Moon',
+          authors: ['Elizabeth Moon'],
+          seriesName: "Vatta's War #3",
+          series: [{ title: "Vatta's War", seq: '3' }],
+        })}
+        preferences={makePreferences()}
+        expanded
+        onExpandedChange={onExpandedChange}
+        onSelectAuthor={onSelectAuthor}
+        onSelectSeries={onSelectSeries}
+        onClose={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Elizabeth Moon' }));
+    expect(onSelectAuthor).toHaveBeenCalledWith('Elizabeth Moon');
+    expect(onExpandedChange).toHaveBeenCalledWith(false);
+
+    await user.click(screen.getByRole('button', { name: "Vatta's War #3" }));
+    expect(onSelectSeries).toHaveBeenCalledWith("Vatta's War");
+    expect(onExpandedChange).toHaveBeenCalledWith(false);
   });
 });

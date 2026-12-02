@@ -8,6 +8,7 @@ import type { PreferencesStore } from '../db/preferences-store.js';
 import type { QueueStore } from '../db/queue-store.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 /**
  * Registers the latest-timestamp-wins sync reconciliation endpoint for
@@ -20,7 +21,8 @@ export function registerSyncRoutes(
     queueStore: QueueStore;
     savedStore: SavedStore;
   },
-  config: AppConfig
+  config: AppConfig,
+  orchestrator?: GrabOrchestrator
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -89,7 +91,14 @@ export function registerSyncRoutes(
         }
       }
 
-      const saved = stores.savedStore.list(userId);
+      const rawSaved = stores.savedStore.list(userId);
+      const saved = orchestrator
+        ? await orchestrator.reconcileSavedItems(
+            rawSaved,
+            (book, job) => stores.savedStore.upsertGrab(userId, book, job),
+            request.session!.absToken
+          )
+        : rawSaved;
 
       return {
         preferences,

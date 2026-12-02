@@ -51,6 +51,38 @@ function makeCatalogBook(overrides: Partial<CatalogBook> = {}): CatalogBook {
 }
 
 describe('BookDetailModal (CatalogBook bottom sheet)', () => {
+  it('preserves prose formatting while removing disallowed synopsis markup', () => {
+    const book = makeCatalogBook({
+      summary: [
+        '<p onclick="">A <strong>bold</strong> and <em>quiet</em> world.<br>Chapter one.</p>',
+        '<ul><li>Stone</li></ul><ol><li>Storms</li></ol>',
+        '<script type="application/json">{"fixture":"metadata"}</script>',
+        '<button type="button">Extra detail</button>',
+        '<a href="javascript:">More about Roshar</a>',
+      ].join(''),
+    });
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+      />
+    );
+
+    const synopsis = screen.getByText(/Chapter one/).parentElement;
+    expect(synopsis?.querySelector('script, button, [onclick], [href]')).toBeNull();
+    expect(synopsis?.querySelector('p strong')).toHaveTextContent('bold');
+    expect(synopsis?.querySelector('p em')).toHaveTextContent('quiet');
+    expect(synopsis?.querySelector('p br')).toBeInTheDocument();
+    expect(synopsis?.querySelector('ul > li')).toHaveTextContent('Stone');
+    expect(synopsis?.querySelector('ol > li')).toHaveTextContent('Storms');
+    expect(synopsis).toHaveTextContent('More about Roshar');
+    expect(synopsis).not.toHaveTextContent('metadata');
+  });
+
   it('renders full synopsis, narrators, duration, Edition selector, Import & Play, and interactive Author/Series links for unowned books', async () => {
     const user = userEvent.setup();
     const book = makeCatalogBook();
@@ -184,5 +216,108 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
     expect(onProgressUpdated).toHaveBeenCalledWith('item-99', {
       isFinished: false,
     });
+  });
+
+  it('prefers Play over a stale processing activeGrab when the book already has a libraryItemId', async () => {
+    const user = userEvent.setup();
+    const ownedEdition = makeEdition({
+      primaryAsin: 'B003C26RG4',
+      asins: ['B003C26RG4'],
+      libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+    });
+    const book = makeCatalogBook({
+      title: "Sheepfarmer's Daughter",
+      inLibrary: true,
+      libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+      defaultEdition: ownedEdition,
+      editions: [ownedEdition],
+    });
+    const onPlayLibraryItem = vi.fn();
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={{
+          id: 'grab-B003C26RG4',
+          title: "Sheepfarmer's Daughter",
+          asins: ['B003C26RG4'],
+          status: 'processing',
+          progress: 100,
+          message: 'Importing into your library…',
+          libraryItemId: null,
+        }}
+        onClose={vi.fn()}
+        onPlayLibraryItem={onPlayLibraryItem}
+        onGrabEdition={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.queryByText(/Importing into your library/i)
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Play$/i }));
+    expect(onPlayLibraryItem).toHaveBeenCalledWith(
+      'ed745720-17bc-442c-af0d-c8b3243dce8c'
+    );
+  });
+
+  it('renders full book metadata (Series, Author, Narrator, Length, Edition, Released, Genre, Publisher, Rating, ASIN) below synopsis', () => {
+    const edition = makeEdition({
+      asins: ['B0HR78QRF1'],
+      primaryAsin: 'B0HR78QRF1',
+      narrators: ['Aubrey Parsons'],
+      minutes: 436,
+      isGraphicAudio: false,
+      isUnabridged: true,
+      releaseDate: '2026-11-30',
+      publisher: 'Weirdstone Publishing',
+    });
+    const book = makeCatalogBook({
+      title: 'Close to Home',
+      authors: ['David J. Gatward'],
+      series: [{ title: 'DCI Harry Grimm', seq: '25' }],
+      summary: '<p>A new DCI Harry Grimm thriller.</p>',
+      genres: [
+        'Mystery, Thriller & Suspense > Crime Fiction',
+        'Mystery, Thriller & Suspense > Mystery > Police Procedurals',
+      ],
+      publisher: 'Weirdstone Publishing',
+      rating: 5,
+      defaultEdition: edition,
+      editions: [edition],
+    });
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('DCI Harry Grimm Book 25')).toBeInTheDocument();
+    expect(screen.getByText('11/30/2026')).toBeInTheDocument();
+    expect(
+      screen.getByText('Mystery, Thriller & Suspense > Crime Fiction')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Mystery, Thriller & Suspense > Mystery > Police Procedurals'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText('Weirdstone Publishing')).toBeInTheDocument();
+    expect(screen.getByText('5')).toBeInTheDocument();
+    expect(screen.getByText('B0HR78QRF1')).toBeInTheDocument();
+    expect(screen.getByText('Series')).toBeInTheDocument();
+    expect(screen.getByText('Author')).toBeInTheDocument();
+    expect(screen.getByText('Narrator')).toBeInTheDocument();
+    expect(screen.getByText('Length')).toBeInTheDocument();
+    expect(screen.getByText('Released')).toBeInTheDocument();
+    expect(screen.getByText('Genre')).toBeInTheDocument();
+    expect(screen.getByText('Publisher')).toBeInTheDocument();
+    expect(screen.getByText('Rating')).toBeInTheDocument();
+    expect(screen.getByText('ASIN')).toBeInTheDocument();
   });
 });

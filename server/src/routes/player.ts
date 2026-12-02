@@ -56,6 +56,13 @@ async function proxyAudioStream(
   return reply.send(Readable.fromWeb(upstream.body as never));
 }
 
+interface PlaybackProgressBody {
+  currentTime?: number;
+  timeListened?: number;
+  duration?: number;
+  finishedLibraryItemId?: string;
+}
+
 export function registerPlayerRoutes(
   app: FastifyInstance,
   abs: AbsClient,
@@ -63,6 +70,20 @@ export function registerPlayerRoutes(
   savedStore?: SavedStore
 ): void {
   const requireAuth = makeAuthGuard(config);
+  const sessionUpdates = new Map<string, Promise<void>>();
+
+  async function updateSession(userId: string, sessionId: string, update: () => Promise<void>) {
+    const key = JSON.stringify([userId, sessionId]);
+    // A page can dispatch its final close while the last sync is still running.
+    const previous = sessionUpdates.get(key);
+    const next = previous ? previous.catch(() => {}).then(update) : update();
+    sessionUpdates.set(key, next);
+    try {
+      await next;
+    } finally {
+      if (sessionUpdates.get(key) === next) sessionUpdates.delete(key);
+    }
+  }
 
   app.post<{ Params: { itemId: string } }>(
     '/api/player/:itemId/play',
@@ -71,8 +92,7 @@ export function registerPlayerRoutes(
       try {
         const session = await abs.startPlayback(
           request.session!.absToken,
-          request.params.itemId,
-          { restartFinished: true }
+          request.params.itemId
         );
         savedStore?.clearUnstartedGrabByLibraryItemId(
           request.session!.user.id,
@@ -91,7 +111,7 @@ export function registerPlayerRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       try {
-        const session = await abs.startPlayback(
+        const session = await abs.getDownloadManifest(
           request.session!.absToken,
           request.params.itemId
         );
@@ -107,20 +127,48 @@ export function registerPlayerRoutes(
 
   app.post<{
     Params: { sessionId: string };
-    Body: { currentTime?: number; timeListened?: number; duration?: number };
+    Body: PlaybackProgressBody;
   }>(
     '/api/player/session/:sessionId/sync',
     { preHandler: requireAuth },
     async (request) => {
-      const { currentTime = 0, timeListened = 0, duration = 0 } =
+      const { currentTime = 0, timeListened = 0, duration = 0, finishedLibraryItemId } =
         request.body ?? {};
-      await abs.syncSession(
-        request.session!.absToken,
-        request.params.sessionId,
-        currentTime,
-        timeListened,
-        duration
-      );
+      const { absToken, user } = request.session!;
+      const { sessionId } = request.params;
+      await updateSession(user.id, sessionId, async () => {
+        await abs.syncSession(absToken, sessionId, currentTime, timeListened, duration);
+        if (typeof finishedLibraryItemId === 'string' && finishedLibraryItemId) {
+          await abs.updateProgress(absToken, finishedLibraryItemId, { isFinished: true });
+        }
+      });
+      return { ok: true };
+    }
+  );
+
+  app.post<{
+    Params: { sessionId: string };
+    Body: PlaybackProgressBody;
+  }>(
+    '/api/player/session/:sessionId/close',
+    { preHandler: requireAuth },
+    async (request) => {
+      const { currentTime = 0, timeListened = 0, duration = 0, finishedLibraryItemId } =
+        request.body ?? {};
+      const { absToken, user } = request.session!;
+      const { sessionId } = request.params;
+      await updateSession(user.id, sessionId, async () => {
+        try {
+          await abs.closeSession(absToken, sessionId, { currentTime, timeListened, duration });
+        } catch (err) {
+          if (!finishedLibraryItemId || !(err instanceof Error) || err.message !== 'ABS session close failed (404)') {
+            throw err;
+          }
+        }
+        if (typeof finishedLibraryItemId === 'string' && finishedLibraryItemId) {
+          await abs.updateProgress(absToken, finishedLibraryItemId, { isFinished: true });
+        }
+      });
       return { ok: true };
     }
   );

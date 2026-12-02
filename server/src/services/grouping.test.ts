@@ -81,4 +81,36 @@ describe('grouping', () => {
     expect(grouped[0].libraryItemId).toBe('abs-123');
     expect(grouped[0].coverUrl).toBe('/api/covers/abs-123');
   });
+
+  it('preserves publisher, deduplicated genres/categories, and rating on grouped CatalogBook', () => {
+    const books: SpokarrBook[] = [
+      {
+        asin: 'B0HR78QRF1',
+        title: 'Close to Home',
+        authors: ['David J. Gatward'],
+        narrators: ['Aubrey Parsons'],
+        minutes: 436,
+        abridged: false,
+        release: '2026-11-30',
+        series: [{ title: 'DCI Harry Grimm', seq: '25' }],
+        publisher: 'Weirdstone Publishing',
+        genres: ['Mystery, Thriller & Suspense > Crime Fiction'],
+        categories: [
+          'Mystery, Thriller & Suspense > Crime Fiction',
+          'Mystery, Thriller & Suspense > Mystery > Police Procedurals',
+        ],
+        rating: 5,
+      },
+    ];
+
+    const grouped = groupCatalogBooks(books);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0].publisher).toBe('Weirdstone Publishing');
+    expect(grouped[0].defaultEdition.publisher).toBe('Weirdstone Publishing');
+    expect(grouped[0].genres).toEqual([
+      'Mystery, Thriller & Suspense > Crime Fiction',
+      'Mystery, Thriller & Suspense > Mystery > Police Procedurals',
+    ]);
+    expect(grouped[0].rating).toBe(5);
+  });
 });
