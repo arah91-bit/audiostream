@@ -16,6 +16,7 @@ import { registerAuthSessionHooks } from './lib/auth-guard.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBookmarkRoutes } from './routes/bookmarks.js';
 import { registerBrowseRoutes } from './routes/browse.js';
+import { registerEventRoutes } from './routes/events.js';
 import { registerJobRoutes } from './routes/jobs.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { registerPlayerRoutes } from './routes/player.js';
@@ -24,6 +25,7 @@ import { registerProgressRoutes } from './routes/progress.js';
 import { registerQueueRoutes } from './routes/queue.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
+import { AbsEvents } from './services/abs-events.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -74,7 +76,12 @@ export async function buildApp(
 
   app.get('/api/health', async () => ({ ok: true }));
 
-  registerAuthRoutes(app, abs, config);
+  const absEvents = new AbsEvents(config.absUrl, config.absLibraryId, (userId, token) => {
+    orchestrator.libraryChanged(userId, token);
+  });
+  app.addHook('preClose', async () => orchestrator.close());
+  registerAuthRoutes(app, abs, config, absEvents);
+  registerEventRoutes(app, abs, config, absEvents);
   registerLibraryRoutes(app, abs, spokarr, config);
   registerBrowseRoutes(app, abs, spokarr, config);
   registerJobRoutes(app, orchestrator, config, savedStore);

@@ -96,6 +96,7 @@ export function registerSyncRoutes(
         ? await orchestrator.reconcileSavedItems(
             rawSaved,
             (book, job) => stores.savedStore.upsertGrab(userId, book, job),
+            userId,
             request.session!.absToken
           )
         : rawSaved;

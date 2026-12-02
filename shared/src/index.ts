@@ -73,6 +73,11 @@ export interface PlaybackPosition {
   lastUpdate: number;
 }
 
+export type ListeningEvent =
+  | { type: 'resync' }
+  | { type: 'library' }
+  | ({ type: 'progress'; libraryItemId: string; isFinished: boolean; sessionId?: string } & PlaybackPosition);
+
 export function shouldPullServer(local: PlaybackPosition, remote: PlaybackPosition | null): boolean {
   return remote !== null && remote.lastUpdate > local.lastUpdate &&
     local.currentTime - remote.currentTime <= 30;

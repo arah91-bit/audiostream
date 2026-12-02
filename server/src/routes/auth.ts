@@ -6,7 +6,8 @@ import {
   makeAuthGuard,
   setSessionCookie,
 } from '../lib/auth-guard.js';
-import { SESSION_COOKIE_NAME, unsealSession } from '../lib/cookie.js';
+import { SESSION_COOKIE_NAME, unsealSession, type SessionPayload } from '../lib/cookie.js';
+import type { AbsEvents } from '../services/abs-events.js';
 
 function unavailable(reply: FastifyReply) {
   return reply
@@ -23,9 +24,15 @@ function clearSession(reply: FastifyReply) {
 export function registerAuthRoutes(
   app: FastifyInstance,
   abs: AbsClient,
-  config: AppConfig
+  config: AppConfig,
+  events: Pick<AbsEvents, 'disconnectSession'>
 ): void {
   const requireAuth = makeAuthGuard(config);
+
+  function disconnectSession(session: SessionPayload, allDevices = false) {
+    const latest = absAuthContext.getStore()?.latest(session) ?? session;
+    events.disconnectSession(session.user.id, allDevices ? undefined : [session.absToken, latest.absToken]);
+  }
 
   app.post<{ Body: { username?: string; password?: string } }>(
     '/api/auth/login',
@@ -89,6 +96,7 @@ export function registerAuthRoutes(
           return unavailable(reply);
         }
       }
+      if (session) disconnectSession(session, allDevices);
       clearSession(reply);
       return { ok: true };
     }
@@ -100,6 +108,7 @@ export function registerAuthRoutes(
       return { user: request.session!.user };
     } catch (error) {
       if (error instanceof AbsHttpError && error.status === 401) {
+        disconnectSession(request.session!);
         clearSession(reply);
         return reply.code(401).send({ error: 'Audiobookshelf session expired' });
       }
@@ -133,7 +142,10 @@ export function registerAuthRoutes(
         const session = sessions.find(item => item.id === request.params.id);
         if (!session) return reply.code(404).send({ error: 'Audiobookshelf session not found' });
         await abs.revokeAuthSession(absToken, session.id);
-        if (session.current) clearSession(reply);
+        if (session.current) {
+          disconnectSession(request.session!);
+          clearSession(reply);
+        }
         return { signedOut: session.current };
       } catch {
         return unavailable(reply);
