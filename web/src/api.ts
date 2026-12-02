@@ -13,6 +13,7 @@ import type {
   PlayQueueSource,
   PlayQueueState,
   SavedBook,
+  SearchCatalogResponse,
   SeriesCatalogResponse,
   SyncReconcileRequest,
   SyncReconcileResponse,
@@ -47,13 +48,17 @@ export const api = {
     jsonFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   home: () => jsonFetch<HomeFeed>('/api/home'),
   browse: () => jsonFetch<BrowseFeed>('/api/browse'),
-  browseCategory: (categoryId: string) =>
+  browseCategory: (categoryId: string, offset = 0) =>
     jsonFetch<BrowseCategoryResponse>(
-      `/api/browse/categories/${encodeURIComponent(categoryId)}`
+      offset > 0
+        ? `/api/browse/categories/${encodeURIComponent(categoryId)}?offset=${offset}`
+        : `/api/browse/categories/${encodeURIComponent(categoryId)}`
     ),
-  search: (q: string) =>
-    jsonFetch<{ items: CatalogBook[] }>(
-      `/api/search?q=${encodeURIComponent(q)}`
+  search: (q: string, offset = 0) =>
+    jsonFetch<SearchCatalogResponse>(
+      offset > 0
+        ? `/api/search?q=${encodeURIComponent(q)}&offset=${offset}`
+        : `/api/search?q=${encodeURIComponent(q)}`
     ),
   author: (name: string) =>
     jsonFetch<AuthorCatalogResponse>(
@@ -68,6 +73,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ title, asins, ...(book ? { book } : {}) }),
     }),
+  getJob: (jobId: string) =>
+    jsonFetch<{ job: GrabJob }>(`/api/jobs/${encodeURIComponent(jobId)}`),
   getSaved: () => jsonFetch<{ items: SavedBook[] }>('/api/saved'),
   saveBook: (book: CatalogBook) =>
     jsonFetch<{ item: SavedBook }>('/api/saved', {

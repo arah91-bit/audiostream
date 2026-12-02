@@ -10,10 +10,25 @@ import {
   Play,
   RotateCcw,
   Sparkles,
+  Star,
   X,
 } from 'lucide-react';
 import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
 import { api, formatDuration } from '../api';
+import { BookSynopsis } from './BookSynopsis';
+
+function formatReleaseDate(value: string): string {
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (isoMatch) {
+    const [, year, month, day] = isoMatch;
+    return `${Number(month)}/${Number(day)}/${year}`;
+  }
+  const parsed = new Date(value);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toLocaleDateString('en-US');
+  }
+  return value;
+}
 
 interface Props {
   book: CatalogBook;
@@ -68,18 +83,20 @@ export function BookDetailModal({
     book.editions.length > 0 ? book.editions : [book.defaultEdition];
   const selected = editions[selectedIdx] ?? book.defaultEdition;
 
+  const resolvedItemId = selected.libraryItemId ?? book.libraryItemId;
+
   const isGrabbingThis =
+    !resolvedItemId &&
     activeGrab !== null &&
     activeGrab.asins[0] === selected.primaryAsin &&
     activeGrab.status !== 'failed' &&
     activeGrab.status !== 'ready';
 
   const isFailedThis =
+    !resolvedItemId &&
     activeGrab !== null &&
     activeGrab.asins[0] === selected.primaryAsin &&
     activeGrab.status === 'failed';
-
-  const resolvedItemId = selected.libraryItemId ?? book.libraryItemId;
 
   function handlePlayClick() {
     if (resolvedItemId) {
@@ -434,17 +451,118 @@ export function BookDetailModal({
             </div>
           )}
 
-          {book.summary && (
-            <div className="mt-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2">
-                Synopsis
-              </h3>
-              <div
-                className="text-sm text-[var(--text-secondary)] leading-relaxed space-y-2"
-                dangerouslySetInnerHTML={{ __html: book.summary }}
-              />
+          {book.summary && <BookSynopsis summary={book.summary} />}
+
+          <dl className="mt-6 pt-5 border-t border-[var(--border-subtle)] grid grid-cols-2 gap-x-4 gap-y-3.5">
+            {book.series.length > 0 && (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Series
+                </dt>
+                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
+                  {book.series
+                    .map((s) => (s.seq ? `${s.title} Book ${s.seq}` : s.title))
+                    .join(', ')}
+                </dd>
+              </div>
+            )}
+            {book.authors.length > 0 && (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Author
+                </dt>
+                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
+                  {book.authors.join(', ')}
+                </dd>
+              </div>
+            )}
+            {selected.narrators.length > 0 && (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Narrator
+                </dt>
+                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
+                  {selected.narrators.join(', ')}
+                </dd>
+              </div>
+            )}
+            {selected.minutes && (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Length
+                </dt>
+                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
+                  {formatDuration(selected.minutes * 60)}
+                </dd>
+              </div>
+            )}
+            <div>
+              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Edition
+              </dt>
+              <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
+                {selected.isGraphicAudio
+                  ? 'GraphicAudio (Dramatized)'
+                  : selected.isUnabridged
+                    ? 'Unabridged'
+                    : 'Abridged'}
+                {selected.partCount > 1 ? ` · ${selected.partCount} Parts` : ''}
+              </dd>
             </div>
-          )}
+            {selected.releaseDate && (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Released
+                </dt>
+                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
+                  {formatReleaseDate(selected.releaseDate)}
+                </dd>
+              </div>
+            )}
+            {(book.genres?.length ?? 0) > 0 && (
+              <div className="col-span-2">
+                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Genre
+                </dt>
+                <dd className="mt-1 flex flex-col gap-1 text-sm text-[var(--text-primary)]">
+                  {book.genres!.map((genre) => (
+                    <span key={genre}>{genre}</span>
+                  ))}
+                </dd>
+              </div>
+            )}
+            {(selected.publisher ?? book.publisher) && (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Publisher
+                </dt>
+                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
+                  {selected.publisher ?? book.publisher}
+                </dd>
+              </div>
+            )}
+            {book.rating != null && (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Rating
+                </dt>
+                <dd className="mt-0.5 inline-flex items-center gap-1 text-sm text-[var(--text-primary)]">
+                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                  <span>{book.rating}</span>
+                </dd>
+              </div>
+            )}
+            {selected.asins.length > 0 && (
+              <div>
+                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  ASIN
+                </dt>
+                <dd className="mt-0.5 font-mono text-xs text-[var(--text-secondary)]">
+                  {selected.asins.join(', ')}
+                </dd>
+              </div>
+            )}
+          </dl>
         </div>
       </div>
     </div>

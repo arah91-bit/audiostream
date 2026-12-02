@@ -19,14 +19,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type {
-  AudioBookmark,
-  AudioTrack,
-  CatalogBook,
-  Edition,
-  PlaybackSession,
-  PlayQueueItem,
-  UserPreferences,
+import {
+  parseSeriesLabel,
+  type AudioBookmark,
+  type AudioTrack,
+  type CatalogBook,
+  type Edition,
+  type PlaybackSession,
+  type PlayQueueItem,
+  type UserPreferences,
 } from '@audiostream/shared';
 import {
   applyAmbientAccent,
@@ -56,6 +57,8 @@ interface Props {
   onPlayQueueItem?: (item: PlayQueueItem) => void;
   onNearEnd?: (info: { globalTime: number; duration: number }) => void;
   onBookEnded?: () => void;
+  onSelectAuthor?: (author: string) => void;
+  onSelectSeries?: (seriesTitle: string) => void;
   isDownloaded?: boolean;
   downloading?: boolean;
   downloadProgress?: number;
@@ -81,6 +84,8 @@ export function AudioPlayer({
   onPlayQueueItem,
   onNearEnd,
   onBookEnded,
+  onSelectAuthor,
+  onSelectSeries,
   isDownloaded = false,
   downloading = false,
   downloadProgress = 0,
@@ -249,6 +254,32 @@ export function AudioPlayer({
   const activeChapter =
     activeChapterIndex >= 0 ? session.chapters[activeChapterIndex] : null;
 
+  const sessionAuthors = useMemo(() => {
+    if (session.authors && session.authors.length > 0) {
+      return session.authors;
+    }
+    if (session.authorName && session.authorName !== 'Unknown Author') {
+      return session.authorName
+        .split(',')
+        .map((a) => a.trim())
+        .filter(Boolean);
+    }
+    return [];
+  }, [session.authors, session.authorName]);
+
+  const sessionSeries = useMemo(() => {
+    if (session.series && session.series.length > 0) {
+      return session.series;
+    }
+    if (session.seriesName?.trim()) {
+      return session.seriesName
+        .split(',')
+        .map((entry) => parseSeriesLabel(entry))
+        .filter((s) => s.title.length > 0);
+    }
+    return [];
+  }, [session.series, session.seriesName]);
+
   const progress = usePlaybackSessionSync(session, playing, refreshPosition, onOfflineProgress);
 
   function refreshPosition() {
@@ -349,7 +380,11 @@ export function AudioPlayer({
     const metadataInit: MediaMetadataInit = {
       title: session.title,
       artist: session.authorName,
-      album: activeChapter?.title ?? session.narratorName ?? 'AudioStream',
+      album:
+        activeChapter?.title ??
+        session.seriesName ??
+        session.narratorName ??
+        'AudioStream',
       artwork: [{ src: session.coverUrl, sizes: '512x512', type: 'image/jpeg' }],
     };
     if (typeof MediaMetadata !== 'undefined') {
@@ -997,9 +1032,64 @@ export function AudioPlayer({
                   <h2 className="text-xl font-bold text-[var(--text-primary)] line-clamp-2">
                     {session.title}
                   </h2>
-                  <p className="text-sm text-[var(--text-secondary)] mt-1">
-                    {session.authorName}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 mt-1">
+                    {sessionAuthors.length > 0 ? (
+                      sessionAuthors.map((author) =>
+                        onSelectAuthor ? (
+                          <button
+                            key={author}
+                            type="button"
+                            onClick={() => {
+                              setExpanded(false);
+                              onSelectAuthor(author);
+                            }}
+                            className="text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline cursor-pointer"
+                          >
+                            {author}
+                          </button>
+                        ) : (
+                          <span
+                            key={author}
+                            className="text-sm text-[var(--text-secondary)]"
+                          >
+                            {author}
+                          </span>
+                        )
+                      )
+                    ) : (
+                      <span className="text-sm text-[var(--text-secondary)]">
+                        {session.authorName}
+                      </span>
+                    )}
+                  </div>
+                  {sessionSeries.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-center gap-1.5 mt-1.5">
+                      {sessionSeries.map((s) =>
+                        onSelectSeries ? (
+                          <button
+                            key={`${s.title}-${s.seq ?? ''}`}
+                            type="button"
+                            onClick={() => {
+                              setExpanded(false);
+                              onSelectSeries(s.title);
+                            }}
+                            className="inline-flex items-center rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 transition cursor-pointer"
+                          >
+                            {s.title}
+                            {s.seq ? ` #${s.seq}` : ''}
+                          </button>
+                        ) : (
+                          <span
+                            key={`${s.title}-${s.seq ?? ''}`}
+                            className="inline-flex items-center rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+                          >
+                            {s.title}
+                            {s.seq ? ` #${s.seq}` : ''}
+                          </span>
+                        )
+                      )}
+                    </div>
+                  )}
                   {activeChapter && (
                     <p
                       className="text-xs font-medium mt-1 truncate"
