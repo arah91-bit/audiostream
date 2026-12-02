@@ -18,6 +18,7 @@ import {
   GrabJob,
   HomeFeed,
   LibraryItem,
+  type ListeningEvent,
   OfflineDownloadRecord,
   PlaybackSession,
   PlayQueueItem,
@@ -136,6 +137,8 @@ function libraryItemToCatalogBook(item: LibraryItem): CatalogBook {
 
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const userIdRef = useRef(user?.id);
+  userIdRef.current = user?.id;
   const [authChecked, setAuthChecked] = useState(false);
   const [authUnavailable, setAuthUnavailable] = useState(false);
 
@@ -148,6 +151,22 @@ export function App() {
 
   const [home, setHome] = useState<HomeFeed | null>(null);
   const [loadingHome, setLoadingHome] = useState(false);
+  const homeRequestRef = useRef(0);
+  const refreshHome = useCallback(async () => {
+    const userId = userIdRef.current;
+    if (!userId) return;
+    const requestId = ++homeRequestRef.current;
+    try {
+      const feed = await api.home();
+      if (userIdRef.current !== userId || homeRequestRef.current !== requestId) return;
+      setHome(feed);
+      writeOfflineSnapshot(userId, { home: feed });
+    } catch {
+      // Keep the last Home feed when the service is temporarily unavailable.
+    } finally {
+      if (userIdRef.current === userId && homeRequestRef.current === requestId) setLoadingHome(false);
+    }
+  }, []);
 
   const [browseFeed, setBrowseFeed] = useState<BrowseFeed | null>(null);
   const [loadingBrowse, setLoadingBrowse] = useState(false);
@@ -202,6 +221,12 @@ export function App() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [activeGrab, setActiveGrab] = useState<GrabJob | null>(null);
   const [session, setSession] = useState<PlaybackSession | null>(null);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const [livePlayback, setLivePlayback] = useState<{
+    session: PlaybackSession;
+    event: Extract<ListeningEvent, { type: 'progress' | 'resync' }>;
+  } | null>(null);
   const [offlineSessionLaunch, setOfflineSessionLaunch] = useState(0);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [playbackState, setPlaybackState] = useState<ActivePlaybackState>({
@@ -443,16 +468,9 @@ export function App() {
         })
         .catch(() => {});
     }
-    api
-      .home()
-      .then((feed) => {
-        setHome(feed);
-        writeOfflineSnapshot(user.id, { home: feed });
-      })
-      .catch(() => {})
-      .finally(() => setLoadingHome(false));
+    void refreshHome();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, loadPreferencesFromServer, refreshStorageUsage]);
+  }, [user, loadPreferencesFromServer, refreshStorageUsage, refreshHome]);
 
   useEffect(() => {
     if (!user) return;
@@ -1471,7 +1489,7 @@ export function App() {
             expandPlayer: options?.expandPlayer,
           });
         }
-        api.home().then(setHome).catch(() => {});
+        void refreshHome();
       } else if (updated.status === 'failed') {
         preGrabbedBookIdsRef.current.delete(targetBook.id);
         cleanup();
@@ -1594,6 +1612,7 @@ export function App() {
       cleanup();
     }
     preGrabCleanupsRef.current.clear();
+    userIdRef.current = undefined;
     setLastKnownUser(null);
     setUser(null);
     setHome(null);
@@ -1603,6 +1622,7 @@ export function App() {
     preGrabbedBookIdsRef.current.clear();
     setActiveGrab(null);
     setSession(null);
+    setLivePlayback(null);
     setPlayerExpanded(false);
     setActiveTab('home');
   }, [handleCancelDownload]);
@@ -1611,6 +1631,74 @@ export function App() {
     window.addEventListener(AUTH_EXPIRED_EVENT, handleSignedOut);
     return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleSignedOut);
   }, [handleSignedOut]);
+
+  const liveUserId = user?.id;
+  useEffect(() => {
+    if (!liveUserId || !isOnline || typeof EventSource !== 'function') return;
+    let stopped = false;
+    let source: EventSource;
+    let homeTimer: number | undefined;
+    let retryTimer: number | undefined;
+    let retryDelay = 1000;
+
+    function connect() {
+      source = new EventSource(`/api/events?userId=${encodeURIComponent(liveUserId!)}`);
+      source.onopen = () => { retryDelay = 1000; };
+      source.onmessage = (message) => {
+        if (stopped || userIdRef.current !== liveUserId) return;
+        let event: ListeningEvent;
+        try { event = JSON.parse(message.data); } catch { return; }
+        if (!event || !['resync', 'progress', 'library'].includes(event.type)) return;
+        const currentSession = sessionRef.current;
+        if (currentSession && (
+          event.type === 'resync' ||
+          (event.type === 'progress' && event.libraryItemId === currentSession.libraryItemId &&
+            event.sessionId !== currentSession.sessionId)
+        )) {
+          setLivePlayback({ session: currentSession, event });
+        }
+        if (homeTimer === undefined) {
+          homeTimer = window.setTimeout(() => {
+            homeTimer = undefined;
+            void refreshHome();
+          }, 100);
+        }
+      };
+      source.onerror = () => {
+        // EventSource reconnects after a lost connection. A rejected HTTP
+        // response closes it permanently, so check the account before reopening.
+        if (source.readyState !== EventSource.CLOSED || stopped || retryTimer !== undefined) return;
+        source.close();
+        retryTimer = window.setTimeout(async () => {
+          try {
+            const { user: currentUser } = await api.me();
+            if (stopped) return;
+            if (currentUser.id !== liveUserId) {
+              handleSignedOut();
+              return;
+            }
+          } catch (error) {
+            if (stopped) return;
+            if (error instanceof ApiError && error.status === 401) {
+              handleSignedOut();
+              return;
+            }
+          }
+          retryTimer = undefined;
+          connect();
+        }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 30_000);
+      };
+    }
+
+    connect();
+    return () => {
+      stopped = true;
+      source.close();
+      window.clearTimeout(homeTimer);
+      window.clearTimeout(retryTimer);
+    };
+  }, [liveUserId, isOnline, refreshHome, handleSignedOut]);
 
   async function handleLogout() {
     try {
@@ -1627,15 +1715,6 @@ export function App() {
     } else {
       setNotice('Start an audiobook to open Now Playing.');
       setTimeout(() => setNotice(null), 2500);
-    }
-  }
-
-  async function refreshHome() {
-    try {
-      const feed = await api.home();
-      setHome(feed);
-    } catch {
-      // ignore transient refresh failure
     }
   }
 
@@ -1915,6 +1994,7 @@ export function App() {
         <AudioPlayer
           key={session.sessionId.startsWith('offline-') ? offlineSessionLaunch : session.sessionId}
           session={session}
+          liveUpdate={livePlayback?.session === session ? livePlayback.event : undefined}
           preferences={preferences}
           onUpdatePreferences={handleUpdatePreferences}
           theme={resolvedTheme}

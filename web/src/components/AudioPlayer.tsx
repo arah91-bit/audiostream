@@ -30,6 +30,7 @@ import {
   type AudioTrack,
   type CatalogBook,
   type Edition,
+  type ListeningEvent,
   type PlaybackPosition,
   type PlaybackSession,
   type PlayQueueItem,
@@ -56,6 +57,7 @@ import {
 
 interface Props {
   session: PlaybackSession;
+  liveUpdate?: Extract<ListeningEvent, { type: 'progress' | 'resync' }>;
   onClose: () => void;
   preferences?: UserPreferences;
   onUpdatePreferences?: (patch: UserPreferencesPatch) => void;
@@ -104,6 +106,7 @@ function shouldAutoFinish(session: PlaybackSession, time: number) {
 
 export function AudioPlayer({
   session,
+  liveUpdate,
   onClose,
   preferences,
   onUpdatePreferences,
@@ -187,6 +190,7 @@ export function AudioPlayer({
   );
 
   const pendingSeekRef = useRef<number | null>(null);
+  const remoteTrackChangeRef = useRef(false);
   const restartingRef = useRef(false);
   const sleepRewoundRef = useRef(false);
   const continuingTrackRef = useRef(false);
@@ -407,6 +411,20 @@ export function AudioPlayer({
     return { clamped, trackChanged };
   }
 
+  function adoptRemotePosition(remote: PlaybackPosition & { isFinished?: boolean }) {
+    const audio = audioRef.current;
+    if (!audio?.paused || audio.seeking || progress.isFinished() ||
+      !shouldAdoptServerAtCachedStart(progress.getPosition(), remote) ||
+      isAtPlaybackEnd(remote.currentTime, session.duration)) return false;
+
+    const { clamped, trackChanged } = setAudioPosition(remote.currentTime);
+    if (trackChanged) remoteTrackChangeRef.current = true;
+    const position = { currentTime: clamped, lastUpdate: remote.lastUpdate };
+    progress.adoptPosition(position);
+    onRemotePosition?.(position);
+    return trackChanged;
+  }
+
   function seekToGlobal(targetTime: number) {
     playAfterSeekRef.current = false;
     refreshPosition();
@@ -457,13 +475,8 @@ export function AudioPlayer({
       }
       if (resumeRequestRef.current !== controller || audioRef.current !== audio) return;
       resumeRequestRef.current = null;
-      const latestLocal = progress.getPosition();
-      if (remote && latestLocal.revision === local.revision && audio.paused &&
-        shouldAdoptServerAtCachedStart(local, remote) && !isAtPlaybackEnd(remote.currentTime, session.duration)) {
-        const { clamped, trackChanged } = setAudioPosition(remote.currentTime);
-        progress.adoptPosition({ currentTime: clamped, lastUpdate: remote.lastUpdate });
-        onRemotePosition?.({ currentTime: clamped, lastUpdate: remote.lastUpdate });
-        if (trackChanged) playAfterSeekRef.current = true;
+      if (remote && progress.getPosition().revision === local.revision && adoptRemotePosition(remote)) {
+        playAfterSeekRef.current = true;
       }
       // A second tap after browser autoplay rejection must keep its user gesture.
       checkedPositionRef.current = { revision: progress.getPosition().revision, at: Date.now() };
@@ -506,6 +519,33 @@ export function AudioPlayer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.sessionId]);
+
+  useEffect(() => {
+    if (!liveUpdate || !audioRef.current?.paused) return;
+    refreshPosition();
+    if (liveUpdate.type === 'progress') {
+      adoptRemotePosition(liveUpdate);
+      return;
+    }
+
+    const { revision } = progress.getPosition();
+    const controller = new AbortController();
+    const deadline = window.setTimeout(() => controller.abort(), 1500);
+    void api.getItemProgress(session.libraryItemId, controller.signal)
+      .then(({ progress: remote }) => {
+        if (!remote || controller.signal.aborted) return;
+        refreshPosition();
+        if (progress.getPosition().revision === revision) adoptRemotePosition(remote);
+      })
+      .catch(() => {})
+      .finally(() => window.clearTimeout(deadline));
+    return () => {
+      controller.abort();
+      window.clearTimeout(deadline);
+    };
+    // Adoption runs only when a live event arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveUpdate, progress, session.libraryItemId]);
 
   // Apply playback speed
   useEffect(() => {
@@ -647,6 +687,7 @@ export function AudioPlayer({
         src={activeTrack?.streamUrl}
         preload="metadata"
         onLoadedMetadata={() => {
+          remoteTrackChangeRef.current = false;
           if (pendingSeekRef.current !== null && audioRef.current) {
             audioRef.current.currentTime = pendingSeekRef.current;
             pendingSeekRef.current = null;
@@ -661,7 +702,7 @@ export function AudioPlayer({
         }}
         onTimeUpdate={() => {
           const audio = audioRef.current;
-          if (!audio || !activeTrack) return;
+          if (!audio || !activeTrack || remoteTrackChangeRef.current) return;
           if (sleepRewoundRef.current && pendingSeekRef.current !== null) return;
           refreshPosition();
           const nextGlobal = activeTrack.startOffset + audio.currentTime;

@@ -25,6 +25,7 @@ export function registerSavedRoutes(
     const items = await orchestrator.reconcileSavedItems(
       rawItems,
       (book, job) => store.upsertGrab(userId, book, job),
+      userId,
       request.session!.absToken
     );
     return { items };

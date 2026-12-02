@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   BrowseCategoryResponse,
   BrowseFeed,
@@ -358,6 +358,118 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
   vi.stubGlobal('fetch', fetchMock);
   return { fetchMock, getPrefs: () => prefs };
 }
+
+describe('Live Audiobookshelf updates', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('moves a paused player to newer progress from another session and leaves it paused', async () => {
+    const stream = { close: vi.fn(), onmessage: null as ((event: MessageEvent) => void) | null };
+    vi.stubGlobal('EventSource', function () { return stream; });
+    stubApiFetch();
+    const listener = userEvent.setup();
+    const { container } = render(<App />);
+
+    await listener.click(await screen.findByRole('button', { name: /Mistborn: The Final Empire/i }));
+    const details = screen.getByRole('dialog', { name: /Mistborn: The Final Empire/i });
+    await listener.click(within(details).getByRole('button', { name: /^play$/i }));
+    const audio = await waitFor(() => {
+      const element = container.querySelector('audio');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(900);
+    const emit = (currentTime: number, lastUpdate: number, sessionId = 'other') => {
+      act(() => stream.onmessage?.(new MessageEvent('message', {
+        data: JSON.stringify({ type: 'progress', libraryItemId: 'item-1', currentTime, lastUpdate, isFinished: false, sessionId }),
+      })));
+    };
+
+    emit(1020, 200, 'sess-1');
+    expect(audio.currentTime).toBe(900);
+    emit(970, 200);
+    expect(audio.currentTime).toBe(970);
+    expect(audio.paused).toBe(true);
+
+    emit(1020, 100);
+    emit(700, 300);
+    expect(audio.currentTime).toBe(970);
+
+    Object.defineProperty(audio, 'paused', { value: false });
+    fireEvent.play(audio);
+    emit(1020, 300);
+    expect(audio.currentTime).toBe(970);
+  });
+
+  it('reopens a closed stream and refreshes changes missed while the BFF was unavailable', async () => {
+    class Stream {
+      static CLOSED = 2;
+      readyState = 2;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      close = vi.fn();
+
+      constructor() {
+        streams.push(this);
+      }
+    }
+    const streams: Stream[] = [];
+    vi.stubGlobal('EventSource', Stream);
+    const { fetchMock } = stubApiFetch();
+    const otherRequests = fetchMock.getMockImplementation()!;
+    const feed = makeHomeFeed();
+    let home = feed;
+    fetchMock.mockImplementation((input, init) => input === '/api/home'
+      ? Promise.resolve(Response.json(home))
+      : otherRequests(input, init));
+
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Continue Listening' })).toBeInTheDocument();
+    act(() => streams[0].onerror?.());
+    expect(streams[0].close).toHaveBeenCalledOnce();
+    home = { ...feed, continueListening: [] };
+    await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+    act(() => streams[1].onmessage?.(new MessageEvent('message', { data: '{"type":"resync"}' })));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Continue Listening' })).not.toBeInTheDocument());
+  });
+
+  it('refreshes Continue Listening and updates availability after a LibraryItem is scanned', async () => {
+    const stream = { close: vi.fn(), onmessage: null as ((event: MessageEvent) => void) | null };
+    const eventSource = vi.fn(function () { return stream; });
+    vi.stubGlobal('EventSource', eventSource);
+    const { fetchMock } = stubApiFetch();
+    const otherRequests = fetchMock.getMockImplementation()!;
+    const home = makeHomeFeed();
+    const book = home.discoverRows[0].items[0];
+    home.discoverRows[0].items = [{ ...book, inLibrary: false, libraryItemId: null }];
+    let latest: HomeFeed = home;
+    fetchMock.mockImplementation((input, init) => input === '/api/home'
+      ? Promise.resolve(Response.json(latest))
+      : otherRequests(input, init));
+
+    const { unmount } = render(<App />);
+    const title = 'Mistborn: The Final Empire';
+    await screen.findByRole('button', { name: new RegExp(title) });
+    expect(eventSource).toHaveBeenCalledWith('/api/events?userId=u1');
+
+    latest = { ...home, continueListening: [] };
+    act(() => stream.onmessage?.(new MessageEvent('message', {
+      data: JSON.stringify({ type: 'progress', libraryItemId: 'item-1', currentTime: 3600, lastUpdate: 1700000000001, isFinished: true }),
+    })));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Continue Listening' })).not.toBeInTheDocument());
+
+    latest = {
+      ...latest,
+      discoverRows: [{ ...home.discoverRows[0], items: [book] }],
+    };
+    act(() => stream.onmessage?.(new MessageEvent('message', { data: '{"type":"library"}' })));
+    const card = screen.getByRole('button', { name: /The Way of Kings/ });
+    expect(await within(card).findByLabelText('In library')).toBeInTheDocument();
+
+    unmount();
+    expect(stream.close).toHaveBeenCalledOnce();
+  });
+});
 
 describe('Finished audiobook playback', () => {
   async function playContinueListeningBook(user: ReturnType<typeof userEvent.setup>) {
@@ -747,8 +859,8 @@ describe('App phone-first shell, navigation, and themes', () => {
       onmessage: ((ev: MessageEvent) => void) | null = null;
       onerror: (() => void) | null = null;
       close = vi.fn();
-      constructor() {
-        instances.push(this);
+      constructor(url: string) {
+        if (url.startsWith('/api/jobs/')) instances.push(this);
       }
     }
     vi.stubGlobal('EventSource', MockEventSource);
@@ -862,8 +974,8 @@ describe('App phone-first shell, navigation, and themes', () => {
       onmessage: ((ev: MessageEvent) => void) | null = null;
       onerror: (() => void) | null = null;
       close = vi.fn();
-      constructor() {
-        instances.push(this);
+      constructor(url: string) {
+        if (url.startsWith('/api/jobs/')) instances.push(this);
       }
     }
     vi.stubGlobal('EventSource', MockEventSource);
