@@ -231,6 +231,54 @@ describe('preferences routes (SQLite + app.inject)', () => {
     expect(retrieved.json().preferences.sleepTimer).toEqual(changed);
   });
 
+  it('persists global audio processing and per-book overrides through partial updates and offline sync', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:') });
+    apps.push(app);
+    const headers = { cookie: authCookie(config, 'user-1') };
+    const defaults = { volumeBoost: true, loudnessLeveling: true, voiceEq: 'voice-clarity' };
+    const audioProcessing = {
+      defaults,
+      overrides: { 'item-1': { volumeBoost: false, loudnessLeveling: false, voiceEq: 'off' } },
+    };
+
+    const saved = await app.inject({
+      method: 'PUT', url: '/api/preferences', headers, payload: { audioProcessing },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().preferences.audioProcessing).toEqual(audioProcessing);
+
+    const invalid = await app.inject({
+      method: 'PUT', url: '/api/preferences', headers,
+      payload: { audioProcessing: { ...audioProcessing, defaults: { ...defaults, voiceEq: 'unknown' } } },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const updated = await app.inject({
+      method: 'PUT', url: '/api/preferences', headers, payload: { defaultSpeed: 1.5 },
+    });
+    expect(updated.json().preferences.audioProcessing).toEqual(audioProcessing);
+
+    const withoutOverride = { defaults, overrides: {} };
+    const synced = await app.inject({
+      method: 'POST', url: '/api/sync', headers,
+      payload: { preferences: {
+        ...updated.json().preferences,
+        audioProcessing: withoutOverride,
+        updatedAt: updated.json().preferences.updatedAt + 1,
+      } },
+    });
+    expect(synced.json().preferences.audioProcessing).toEqual(withoutOverride);
+
+    const retrieved = await app.inject({ method: 'GET', url: '/api/preferences', headers });
+    expect(retrieved.json().preferences.audioProcessing).toEqual(withoutOverride);
+
+    const otherUser = await app.inject({
+      method: 'GET', url: '/api/preferences', headers: { cookie: authCookie(config, 'user-2') },
+    });
+    expect(otherUser.json().preferences.audioProcessing).toBeUndefined();
+  });
+
   it('rejects invalid preference payloads with 400', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
