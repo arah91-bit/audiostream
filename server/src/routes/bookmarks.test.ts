@@ -37,10 +37,37 @@ describe('bookmark proxy routes (app.inject + stubbed AbsClient)', () => {
   const apps: FastifyInstance[] = [];
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     while (apps.length > 0) {
       const app = apps.pop();
       await app?.close();
     }
+  });
+
+  it('renames an existing bookmark in Audiobookshelf without moving its timestamp', async () => {
+    const config = makeTestConfig();
+    const bookmark = { libraryItemId: 'item-42', title: 'Opening', time: 615.5, createdAt: 1700000000000 };
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      expect(url).toBe('http://abs.test/api/me/item/item-42/bookmark');
+      expect(init?.method).toBe('PATCH');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer token-user-1');
+      const update = JSON.parse(String(init?.body));
+      expect(update).toEqual({ title: 'Bridge Four', time: 615.5 });
+      return Response.json({ ...bookmark, title: update.title });
+    });
+    const app = await buildApp({ config });
+    apps.push(app);
+    const url = '/api/items/item-42/bookmarks/615.5';
+    const payload = { title: '  Bridge Four  ' };
+    expect((await app.inject({ method: 'PATCH', url, payload })).statusCode).toBe(401);
+    expect((await app.inject({
+      method: 'PATCH', url, payload: { title: ' ' }, headers: { cookie: authCookie(config) },
+    })).statusCode).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+
+    const response = await app.inject({ method: 'PATCH', url, payload, headers: { cookie: authCookie(config) } });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ bookmark: { ...bookmark, title: 'Bridge Four' } });
   });
 
   it('requires authentication for bookmark endpoints', async () => {

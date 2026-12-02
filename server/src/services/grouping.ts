@@ -1,28 +1,10 @@
-import type { CatalogBook, Edition } from '@audiostream/shared';
+import { catalogBookKey, normalizeKey, stripReleaseNoise, type CatalogBook, type Edition } from '@audiostream/shared';
 import type { SpokarrBook } from '../clients/spokarr.js';
 
 const DRAMATIZED_RE =
   /dramatiz(?:ed|ation)|\bgraphic\s*audio\b|[\(\[]GA[\)\]]/i;
 const PART_RE = /\s*[\(\[]?\s*(?:part\s*)?(\d+)\s*of\s*(\d+)\s*[\)\]]?/i;
-const FORMAT_RE =
-  /\s*[\(\[]\s*(?:dramatiz\w*(?:\s+adaptation)?|GA|unabridged|abridged)\s*[\)\]]/gi;
-const SERIES_COLON_RE = /:\s*[^:]+,\s*Book\s*\d+$/i;
-
-export function stripReleaseNoise(text: string): string {
-  if (!text) return '';
-  let out = text.replace(FORMAT_RE, '');
-  out = out.replace(PART_RE, '');
-  out = out.replace(SERIES_COLON_RE, '');
-  return out.replace(/^[\s\-:,;[\](){}]+|[\s\-:,;[\](){}]+$/g, '');
-}
-
-export function normalizeKey(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '');
-}
+export { normalizeKey, stripReleaseNoise } from '@audiostream/shared';
 
 export function extractPartInfo(title: string): {
   partNumber: number;
@@ -84,7 +66,7 @@ export function groupCatalogBooks(
 ): CatalogBook[] {
   const absByKey = new Map<string, string>();
   for (const item of absMatches) {
-    const key = `${normalizeKey(item.authorName)}::${normalizeKey(stripReleaseNoise(item.title))}`;
+    const key = catalogBookKey(item.title, item.authorName);
     if (!absByKey.has(key)) {
       absByKey.set(key, item.id);
     }
@@ -92,9 +74,8 @@ export function groupCatalogBooks(
 
   const bookGroups = new Map<string, SpokarrBook[]>();
   for (const b of spokarrBooks) {
-    const baseTitle = stripReleaseNoise(b.title);
     const primaryAuthor = b.authors?.[0] ?? '';
-    const key = `${normalizeKey(primaryAuthor)}::${normalizeKey(baseTitle)}`;
+    const key = catalogBookKey(b.title, primaryAuthor);
     const list = bookGroups.get(key) ?? [];
     list.push(b);
     bookGroups.set(key, list);

@@ -9,6 +9,7 @@ import type {
   UserPreferences,
 } from '@audiostream/shared';
 import { AudioPlayer } from './AudioPlayer';
+import { BookDetailModal } from './BookDetailModal';
 
 function makeSession(overrides?: Partial<PlaybackSession>): PlaybackSession {
   return {
@@ -724,6 +725,141 @@ describe('AudioPlayer Now Playing sheet', () => {
       handlers.get('seekforward')?.();
     });
     expect(audio.currentTime).toBe(1328);
+  });
+
+  it('quick bookmarks the current audio position without changing playback', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/items/item-1/bookmarks' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        expect(body).toEqual({ time: 1300.75, title: 'Bookmark at 21:40' });
+        return Response.json({ bookmark: { libraryItemId: 'item-1', ...body, createdAt: 1700000000000 } });
+      }
+      return Response.json({ ok: true });
+    });
+    const { container } = render(<AudioPlayer session={makeSession()} expanded onClose={vi.fn()} />);
+    const audio = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(audio);
+    fireEvent.play(audio);
+    audio.currentTime = 1300.75;
+    fireEvent.timeUpdate(audio);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Quick Bookmark' }));
+
+    expect(await screen.findByRole('status', { name: 'Quick Bookmark' })).toHaveTextContent('Bookmark saved');
+    expect(audio.currentTime).toBe(1300.75);
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Book progress')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
+  });
+
+  it('renames a bookmark and keeps its chapter context', async () => {
+    const bookmark = { libraryItemId: 'item-1', title: 'Opening scene', time: 1215, createdAt: 1700000000000 };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/items/item-1/bookmarks/1215' && init?.method === 'PATCH') {
+        const { title } = JSON.parse(String(init.body));
+        return Response.json({ bookmark: { ...bookmark, title } });
+      }
+      return Response.json({ bookmarks: [bookmark] });
+    });
+    const user = userEvent.setup();
+    render(<AudioPlayer session={makeSession()} expanded onClose={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Bookmarks' }));
+    expect(await screen.findByText('Opening scene')).toBeInTheDocument();
+    expect(screen.getByText('Chapter 1: Ash')).toBeInTheDocument();
+    expect(screen.getByText('0:15')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Rename bookmark Opening scene' }));
+    const title = screen.getByLabelText('Rename bookmark');
+    await user.clear(title);
+    await user.type(title, 'Bridge Four');
+    await user.click(screen.getByRole('button', { name: 'Save bookmark title' }));
+
+    expect(await screen.findByText('Bridge Four')).toBeInTheDocument();
+    expect(screen.getByText('0:15')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/items/item-1/bookmarks/1215', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ title: 'Bridge Four' }),
+    }));
+  });
+
+  it('previews eight seconds across tracks without seeking or syncing the active PlaybackSession', async () => {
+    const bookmark = { libraryItemId: 'item-1', title: 'Track boundary', time: 1198, createdAt: 1700000000000 };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ bookmarks: [bookmark] }));
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause');
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const tracks = [
+      { index: 0, ino: 'first', startOffset: 0, duration: 1200, mimeType: 'audio/mpeg', streamUrl: '/first' },
+      { index: 1, ino: 'second', startOffset: 1200, duration: 2400, mimeType: 'audio/mpeg', streamUrl: '/second' },
+    ];
+    const { container } = render(<AudioPlayer session={makeSession({ tracks })} expanded onClose={vi.fn()} />);
+    const active = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(active);
+    const ready = await screen.findByRole('button', { name: 'Bookmarks' });
+    fireEvent.click(ready);
+    play.mockClear();
+    pause.mockClear();
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview bookmark Track boundary' }));
+
+    const preview = [...container.querySelectorAll('audio')].find((audio) => audio !== active)!;
+    fireEvent.loadedMetadata(preview);
+    expect(preview).toHaveAttribute('src', '/first');
+    expect(preview.currentTime).toBe(1198);
+    expect(play.mock.contexts).toEqual([preview]);
+
+    fireEvent.ended(preview);
+    fireEvent.loadedMetadata(preview);
+    expect(preview).toHaveAttribute('src', '/second');
+    expect(preview.currentTime).toBe(0);
+    preview.currentTime = 5.9;
+    fireEvent.timeUpdate(preview);
+    expect(screen.getByRole('button', { name: 'Stop preview Track boundary' })).toBeInTheDocument();
+    preview.currentTime = 6;
+    fireEvent.timeUpdate(preview);
+    expect(screen.getByRole('button', { name: 'Preview bookmark Track boundary' })).toBeInTheDocument();
+    expect(pause.mock.contexts).toEqual([preview]);
+    expect(active.currentTime).toBe(100);
+    expect(active).toHaveAttribute('src', '/second');
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/sync'))).toHaveLength(0);
+  });
+
+  it('shares a CatalogBook note between its detail sheet and Now Playing', async () => {
+    const session = makeSession({ title: 'Mistborn: The Final Empire (Dramatized Adaptation) (Part 1 of 2)' });
+    const edition = {
+      asins: [], primaryAsin: 'item-1', title: session.title, narrators: [],
+      isGraphicAudio: true, isUnabridged: true, isUsaRegion: true, releaseDate: null,
+      minutes: 60, partCount: 2, coverUrl: null, libraryItemId: 'item-1',
+    };
+    const book: CatalogBook = {
+      id: 'brandonsanderson::mistbornthefinalempire', title: 'Mistborn: The Final Empire',
+      subtitle: null, authors: ['Brandon Sanderson'], series: [], summary: null,
+      coverUrl: null, inLibrary: true, libraryItemId: 'item-1', defaultEdition: edition, editions: [edition],
+    };
+    let note: { bookId: string; text: string; updatedAt: number } | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (!String(url).startsWith('/api/book-notes?')) return Response.json({ sessions: [], total: 0 });
+      expect(String(url)).toBe('/api/book-notes?bookId=brandonsanderson%3A%3Amistbornthefinalempire');
+      if (init?.method === 'PUT') note = { bookId: book.id, text: JSON.parse(String(init.body)).text, updatedAt: 123 };
+      if (init?.method === 'DELETE') {
+        note = null;
+        return Response.json({ ok: true });
+      }
+      return Response.json({ note });
+    });
+    const user = userEvent.setup();
+    const detail = render(<BookDetailModal
+      book={book} activeGrab={null} onClose={vi.fn()} onPlayLibraryItem={vi.fn()} onGrabEdition={vi.fn()}
+    />);
+    await user.click(screen.getByRole('button', { name: 'Notes' }));
+    await user.type(await screen.findByRole('textbox', { name: 'Personal note' }), 'Bridge Four notes');
+    await user.click(screen.getByRole('button', { name: 'Save note' }));
+    expect(await screen.findByText('Note saved')).toBeInTheDocument();
+    detail.unmount();
+
+    render(<AudioPlayer session={session} expanded onClose={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Notes' }));
+    expect(await screen.findByRole('textbox', { name: 'Personal note' })).toHaveValue('Bridge Four notes');
+    await user.click(screen.getByRole('button', { name: 'Delete note' }));
+    expect(await screen.findByText('Note deleted')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Personal note' })).toHaveValue('');
   });
 
   it('opens Bookmarks drawer, creates at current timestamp, taps to seek, and deletes bookmarks', async () => {

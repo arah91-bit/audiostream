@@ -8,6 +8,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { AbsClient } from './clients/abs.js';
 import { SpokarrClient } from './clients/spokarr.js';
 import { loadConfig, type AppConfig } from './config.js';
+import { NotesStore } from './db/notes-store.js';
 import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
@@ -18,6 +19,7 @@ import { registerBookmarkRoutes } from './routes/bookmarks.js';
 import { registerBrowseRoutes } from './routes/browse.js';
 import { registerJobRoutes } from './routes/jobs.js';
 import { registerLibraryRoutes } from './routes/library.js';
+import { registerNotesRoutes } from './routes/notes.js';
 import { registerPlayerRoutes } from './routes/player.js';
 import { registerPreferencesRoutes } from './routes/preferences.js';
 import { registerProgressRoutes } from './routes/progress.js';
@@ -69,6 +71,7 @@ export async function buildApp(
     options.grabPollIntervalMs,
     abs
   );
+  const notesStore = new NotesStore(db);
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
   const savedStore = new SavedStore(db);
@@ -91,6 +94,7 @@ export async function buildApp(
     orchestrator
   );
   registerBookmarkRoutes(app, abs, config);
+  registerNotesRoutes(app, notesStore, config);
   registerStatsRoutes(app, abs, config);
 
   const webDist = path.resolve(__dirname, '../../web/dist');
