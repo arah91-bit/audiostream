@@ -39,6 +39,7 @@ interface Props {
   onGrabEdition: (title: string, edition: Edition) => void;
   onSelectAuthor?: (authorName: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
+  onSelectGenre?: (genre: string) => void;
   onAddToQueue?: (book: CatalogBook, edition: Edition) => void;
   isInQueue?: boolean;
   onToggleSave?: (book: CatalogBook) => void;
@@ -64,6 +65,7 @@ export function BookDetailModal({
   onGrabEdition,
   onSelectAuthor,
   onSelectSeries,
+  onSelectGenre,
   onAddToQueue,
   isInQueue = false,
   onToggleSave,
@@ -543,9 +545,16 @@ export function BookDetailModal({
                 <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Genre
                 </dt>
-                <dd className="mt-1 flex flex-col gap-1 text-sm text-[var(--text-primary)]">
+                <dd className="mt-1 flex flex-wrap gap-1.5 text-sm text-[var(--text-primary)]">
                   {book.genres!.map((genre) => (
-                    <span key={genre}>{genre}</span>
+                    <button
+                      key={genre}
+                      type="button"
+                      onClick={() => onSelectGenre?.(genre)}
+                      className="rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-2.5 py-1 text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
+                    >
+                      {genre}
+                    </button>
                   ))}
                 </dd>
               </div>

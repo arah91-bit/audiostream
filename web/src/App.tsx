@@ -1,3 +1,4 @@
+import { genreBrowseCategory } from '@audiostream/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
@@ -1102,6 +1103,7 @@ export function App() {
           const rest = prev.filter((item) => item.id !== book.id);
           return res.item ? [res.item, ...rest] : rest;
         });
+        void refreshHome();
       } catch (err) {
         if (user && isOfflineOrNetworkError(err)) {
           const next = enqueueOfflineMutation(user.id, {
@@ -1153,6 +1155,7 @@ export function App() {
 
     try {
       const res = await api.saveBook(book);
+      void refreshHome();
       setSavedItems((prev) => [
         res.item,
         ...prev.filter((item) => item.id !== book.id),
@@ -1758,6 +1761,15 @@ export function App() {
     void openCatalogCollection('series', seriesTitle);
   }
 
+  function handleSelectGenre(genre: string) {
+    setSelectedBook(null);
+    setQuery('');
+    setSearchResults(null);
+    setCategoryResults(null);
+    setActiveCategory(genreBrowseCategory(genre));
+    handleSelectTab('browse');
+  }
+
   function handleSelectTab(tab: NavTab) {
     setCatalogView(null);
     setActiveTab(tab);
@@ -1963,6 +1975,7 @@ export function App() {
           }
           onSelectAuthor={handleSelectAuthor}
           onSelectSeries={handleSelectSeries}
+          onSelectGenre={handleSelectGenre}
           onAddToQueue={(b, ed) => void handleAddToQueue(b, ed)}
           isInQueue={queue.some((q) => q.book.id === selectedBook.id)}
           isSaved={savedItems.some(

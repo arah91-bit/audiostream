@@ -83,9 +83,9 @@ export async function buildApp(
   app.addHook('preClose', async () => orchestrator.close());
   registerAuthRoutes(app, abs, config, absEvents);
   registerEventRoutes(app, abs, config, absEvents);
-  registerLibraryRoutes(app, abs, spokarr, config);
+  registerLibraryRoutes(app, abs, spokarr, config, savedStore);
   registerBrowseRoutes(app, abs, spokarr, config);
-  registerJobRoutes(app, orchestrator, config, savedStore);
+  registerJobRoutes(app, orchestrator, config, { savedStore, abs, spokarr });
   registerPlayerRoutes(app, abs, config, savedStore);
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config);

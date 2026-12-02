@@ -43,6 +43,7 @@ function makeHomeFeed(): HomeFeed {
           {
             id: 'brandon sanderson::the well of ascension',
             title: 'The Well of Ascension',
+            genres: ['Space Opera & Adventure'],
             subtitle: null,
             authors: ['Brandon Sanderson'],
             series: [{ title: 'Mistborn', seq: '2' }],
@@ -214,6 +215,13 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
       return new Response(JSON.stringify({ ok: true, item: null }), { status: 200 });
     }
 
+    if (url === '/api/browse/categories/genre%3ASpace%20Opera%20%26%20Adventure') {
+      return Response.json({
+        category: { id: 'genre:Space Opera & Adventure', label: 'Space Opera & Adventure', query: 'Space Opera & Adventure' },
+        items: [makeHomeFeed().discoverRows[0].items[0]],
+      });
+    }
+
     if (url === '/api/jobs/grab' && init?.method === 'POST') {
       const { title, asins, book } = JSON.parse(String(init.body ?? '{}')) as {
         title: string;
@@ -358,6 +366,19 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
   vi.stubGlobal('fetch', fetchMock);
   return { fetchMock, getPrefs: () => prefs };
 }
+
+it('opens Browse with an exact genre filter when a book genre is clicked', async () => {
+  const user = userEvent.setup();
+  stubApiFetch();
+  render(<App />);
+
+  await user.click(await screen.findByText('The Well of Ascension'));
+  await user.click(screen.getByRole('button', { name: 'Space Opera & Adventure' }));
+
+  expect(await screen.findByRole('heading', { name: 'Space Opera & Adventure (1)' })).toBeInTheDocument();
+  expect(screen.getByRole('searchbox')).toHaveValue('');
+  expect(screen.getByText('The Way of Kings')).toBeInTheDocument();
+});
 
 describe('Live Audiobookshelf updates', () => {
   afterEach(() => vi.unstubAllGlobals());
