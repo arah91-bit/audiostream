@@ -280,11 +280,12 @@ export class AbsClient {
   ): Promise<Response> {
     const context = absAuthContext.getStore();
     const session = context?.session;
+    if (!context || !session?.absRefreshToken) return fetch(url, init);
+
     const headers = new Headers(init.headers);
-    if (!context || !session || headers.get('authorization') !== `Bearer ${session.absToken}`) {
+    if (headers.get('authorization') !== `Bearer ${session.absToken}`) {
       return fetch(url, init);
     }
-
     const current = context.latest(session);
     const applyCredentials = (credentials: typeof session) => {
       headers.set('authorization', `Bearer ${credentials.absToken}`);

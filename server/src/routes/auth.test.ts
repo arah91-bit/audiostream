@@ -68,6 +68,11 @@ describe('Audiobookshelf authentication', () => {
 
   it('refreshes once across concurrent requests and retries with rotated credentials', async () => {
     let refreshes = 0;
+    let expiredRequests = 0;
+    let releaseRefresh!: () => void;
+    const bothRequestsExpired = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
     let expireRotatedAccess = false;
     const refreshHeaders: Array<string | null> = [];
     upstream.mockImplementation(async (url, init) => {
@@ -84,12 +89,16 @@ describe('Audiobookshelf authentication', () => {
       }
       if (url === 'http://abs.test/auth/refresh') {
         refreshes++;
+        const generation = refreshes + 1;
         refreshHeaders.push(headers.get('x-refresh-token'));
+        if (headers.get('x-refresh-token') === 'refresh-1') {
+          await bothRequestsExpired;
+        }
         return Response.json({
           user: {
             ...user,
-            accessToken: `access-${refreshes + 1}`,
-            refreshToken: `refresh-${refreshes + 1}`,
+            accessToken: `access-${generation}`,
+            refreshToken: `refresh-${generation}`,
           },
         });
       }
@@ -98,6 +107,7 @@ describe('Audiobookshelf authentication', () => {
         token === 'Bearer access-1' ||
         (token === 'Bearer access-2' && expireRotatedAccess)
       ) {
+        if (token === 'Bearer access-1' && ++expiredRequests === 2) releaseRefresh();
         return new Response(null, { status: 401 });
       }
       expect(token).toBe(`Bearer access-${refreshes + 1}`);
@@ -237,5 +247,28 @@ describe('Audiobookshelf authentication', () => {
     expect(logout.statusCode).toBe(200);
     expect(logout.cookies[0].value).toBe('');
     expect(sessions).toEqual([]);
+  });
+
+  it('keeps modern sign-in working when the server predates session management', async () => {
+    upstream.mockImplementation(async (url) => {
+      if (url === 'http://abs.test/login') {
+        return Response.json({
+          user: { ...user, accessToken: 'access-1', refreshToken: 'refresh-1' },
+        });
+      }
+      if (String(url).startsWith('http://abs.test/api/me/sessions?')) {
+        return new Response(null, { status: 404 });
+      }
+      throw new Error(`Unexpected request to ${url}`);
+    });
+    const cookie = await login();
+    const list = await app.inject({ url: '/api/auth/sessions', headers: { cookie } });
+    expect(list.json()).toEqual({ supported: false, sessions: [] });
+    const logout = await app.inject({
+      method: 'POST', url: '/api/auth/logout?allDevices=1', headers: { cookie },
+    });
+    expect(logout.statusCode).toBe(501);
+    expect(logout.cookies.every((item) => item.value)).toBe(true);
+    expect(upstream.mock.calls.map(([url]) => url)).not.toContain('http://abs.test/logout?allDevices=1');
   });
 });
