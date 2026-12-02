@@ -30,24 +30,24 @@ async function serveCachedRange(cachedResponse, rangeHeader) {
   if (!rangeHeader) {
     return cachedResponse;
   }
-  const match = /^bytes=(\d+)-(\d*)$/i.exec(rangeHeader.trim());
-  if (!match) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match || (!match[1] && !match[2])) {
     return cachedResponse;
   }
-  const buf = await cachedResponse.arrayBuffer();
-  const total = buf.byteLength;
-  const start = Number(match[1]);
-  const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+  const blob = await cachedResponse.blob();
+  const total = blob.size;
+  const start = match[1] ? Number(match[1]) : Math.max(0, total - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
   if (start >= total || start > end) {
     return new Response(null, {
       status: 416,
       headers: { 'Content-Range': `bytes */${total}` },
     });
   }
-  const sliced = buf.slice(start, end + 1);
+  const sliced = blob.slice(start, end + 1);
   const headers = new Headers(cachedResponse.headers);
   headers.set('Content-Range', `bytes ${start}-${end}/${total}`);
-  headers.set('Content-Length', String(sliced.byteLength));
+  headers.set('Content-Length', String(sliced.size));
   headers.set('Accept-Ranges', 'bytes');
   return new Response(sliced, {
     status: 206,

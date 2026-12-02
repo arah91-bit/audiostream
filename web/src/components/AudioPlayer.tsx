@@ -63,6 +63,7 @@ interface Props {
   downloading?: boolean;
   downloadProgress?: number;
   onDownload?: (libraryItemId: string) => void;
+  onCancelDownload?: () => void;
   onOfflineProgress?: (info: OfflinePlaybackProgress) => void;
 }
 
@@ -90,6 +91,7 @@ export function AudioPlayer({
   downloading = false,
   downloadProgress = 0,
   onDownload,
+  onCancelDownload,
   onOfflineProgress,
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -594,21 +596,34 @@ export function AudioPlayer({
               {onDownload && (
                 <button
                   type="button"
-                  onClick={() => onDownload(session.libraryItemId)}
-                  disabled={downloading || isDownloaded}
+                  onClick={() => {
+                    if (downloading) {
+                      onCancelDownload?.();
+                    } else {
+                      onDownload(session.libraryItemId);
+                    }
+                  }}
+                  disabled={downloading ? !onCancelDownload : isDownloaded}
                   className="p-2 cursor-pointer disabled:opacity-75"
                   style={{
                     color: isDownloaded ? '#10b981' : 'var(--text-secondary)',
                   }}
                   aria-label={
                     downloading
-                      ? `Downloading ${downloadProgress}%`
+                      ? onCancelDownload
+                        ? `Cancel offline download (${downloadProgress}%)`
+                        : `Downloading ${downloadProgress}%`
                       : isDownloaded
                         ? 'Downloaded'
                         : 'Download for offline'
                   }
                 >
-                  {downloading ? (
+                  {downloading && onCancelDownload ? (
+                    <span className="flex items-center gap-1 text-xs">
+                      {downloadProgress}%
+                      <X className="w-4 h-4" />
+                    </span>
+                  ) : downloading ? (
                     <Loader2 className="w-5 h-5 animate-spin" />
                   ) : isDownloaded ? (
                     <CheckCircle2 className="w-5 h-5" />
