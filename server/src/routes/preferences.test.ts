@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
@@ -139,6 +143,49 @@ describe('preferences routes (SQLite + app.inject)', () => {
       autoFinishNearEnd: true,
       updatedAt: 0,
     });
+  });
+
+  it('keeps existing preferences and enables auto-finish when upgrading a legacy database', async () => {
+    const config = makeTestConfig();
+    const directory = mkdtempSync(join(tmpdir(), 'audiostream-preferences-'));
+    const dbPath = join(directory, 'db.sqlite');
+    const oldDatabase = new DatabaseSync(dbPath);
+    oldDatabase.exec(`
+      CREATE TABLE user_preferences (
+        user_id TEXT PRIMARY KEY,
+        theme TEXT NOT NULL,
+        default_speed REAL NOT NULL,
+        skip_forward_seconds INTEGER NOT NULL,
+        skip_back_seconds INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO user_preferences VALUES ('user-1', 'light', 1.5, 45, 10, 1000);
+    `);
+    oldDatabase.close();
+
+    const db = openDatabase(dbPath);
+    const app = await buildApp({ config, db });
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/preferences',
+        headers: { cookie: authCookie(config, 'user-1') },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({
+        preferences: {
+          theme: 'light',
+          defaultSpeed: 1.5,
+          skipForwardSeconds: 45,
+          skipBackSeconds: 10,
+          autoFinishNearEnd: true,
+          updatedAt: 1000,
+        },
+      });
+    } finally {
+      await app.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('rejects invalid preference payloads with 400', async () => {
