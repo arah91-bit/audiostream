@@ -1904,6 +1904,7 @@ export function App() {
               (selectedBook.libraryItemId ??
                 selectedBook.defaultEdition.libraryItemId)
           }
+          isOnline={isOnline}
           downloadProgress={downloadProgress}
           onCancelDownload={handleCancelDownload}
           onProgressUpdated={() => void refreshHome()}

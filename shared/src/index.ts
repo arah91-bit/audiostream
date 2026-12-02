@@ -307,3 +307,38 @@ export function parseSeriesLabel(raw: string): {
   }
   return { title: trimmed, seq: null };
 }
+
+export interface FinishedBook {
+  libraryItemId: string;
+  title: string | null;
+  finishedAt: number | null;
+}
+
+export interface ListeningStats {
+  totalTime: number;
+  days: Record<string, number>;
+  finishedBooks: FinishedBook[];
+}
+
+export interface YearListeningStats {
+  totalListeningTime: number;
+  numBooksFinished: number;
+  numBooksListened: number;
+  topAuthors: { name: string; time: number }[];
+}
+
+export interface ListeningSessionEntry {
+  id: string;
+  date: string;
+  timeListening: number;
+  startTime: number;
+  currentTime: number;
+}
+
+export interface ListeningSessionsPage {
+  total: number;
+  numPages: number;
+  page: number;
+  itemsPerPage: number;
+  sessions: ListeningSessionEntry[];
+}
