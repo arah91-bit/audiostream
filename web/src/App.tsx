@@ -14,6 +14,8 @@ import {
   BrowseCategory,
   BrowseFeed,
   CatalogBook,
+  CatalogCollectionType,
+  CatalogSortOption,
   Edition,
   GrabJob,
   HomeFeed,
@@ -109,23 +111,26 @@ function libraryItemToCatalogBook(item: LibraryItem): CatalogBook {
     subtitle: item.subtitle,
     authors,
     series,
-    summary: null,
+    summary: item.description ?? null,
     coverUrl: item.coverUrl,
+    publisher: item.publisher ?? null,
+    genres: item.genres ?? [],
     inLibrary: true,
     libraryItemId: item.id,
     progress: item.progress,
     defaultEdition: {
-      asins: [],
-      primaryAsin: item.id,
+      asins: item.asin ? [item.asin] : [],
+      primaryAsin: item.asin ?? item.id,
       title: item.title,
       narrators,
       isGraphicAudio,
       isUnabridged: true,
       isUsaRegion: true,
-      releaseDate: null,
+      releaseDate: item.releaseDate ?? null,
       minutes,
       partCount: 1,
       coverUrl: item.coverUrl,
+      publisher: item.publisher ?? null,
       libraryItemId: item.id,
     },
     editions: [],
@@ -147,6 +152,7 @@ export function App() {
 
   const [browseFeed, setBrowseFeed] = useState<BrowseFeed | null>(null);
   const [loadingBrowse, setLoadingBrowse] = useState(false);
+  const [browseSort, setBrowseSort] = useState<CatalogSortOption>('featured');
   const [activeCategory, setActiveCategory] = useState<BrowseCategory | null>(
     null
   );
@@ -168,6 +174,7 @@ export function App() {
   const [searchNextOffset, setSearchNextOffset] = useState(0);
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
   const searchRequestIdRef = useRef(0);
+  const prevSearchQueryRef = useRef('');
 
   const [selectedBook, setSelectedBook] = useState<CatalogBook | null>(null);
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
@@ -182,14 +189,13 @@ export function App() {
   const [storageUsage, setStorageUsage] = useState<{
     totalBytes: number;
     downloadCount: number;
-    quotaBytes: number | null;
-  }>({ totalBytes: 0, downloadCount: 0, quotaBytes: null });
+  }>({ totalBytes: 0, downloadCount: 0 });
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [catalogView, setCatalogView] = useState<{
-    type: 'author' | 'series';
+    type: CatalogCollectionType;
     name: string;
   } | null>(null);
   const [catalogItems, setCatalogItems] = useState<CatalogBook[]>([]);
@@ -197,6 +203,8 @@ export function App() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [activeGrab, setActiveGrab] = useState<GrabJob | null>(null);
   const [session, setSession] = useState<PlaybackSession | null>(null);
+  const [sessionAutoPlay, setSessionAutoPlay] = useState(true);
+  const [lastPlayedItemId, setLastPlayedItemId] = useState<string | null>(null);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [playbackState, setPlaybackState] = useState<ActivePlaybackState>({
     playing: false,
@@ -340,6 +348,7 @@ export function App() {
       setQueueOverridden(snap.queue.overridden);
       setQueueUpdatedAt(snap.queue.updatedAt);
     }
+    setLastPlayedItemId(snap.lastPlayedItemId ?? null);
     setDownloads(snap.downloads);
     void refreshStorageUsage(snap.downloads);
 
@@ -411,8 +420,17 @@ export function App() {
         overridden: queueOverridden,
         updatedAt: queueUpdatedAt,
       },
+      lastPlayedItemId,
     });
-  }, [user, preferences, savedItems, queue, queueOverridden, queueUpdatedAt]);
+  }, [
+    user,
+    preferences,
+    savedItems,
+    queue,
+    queueOverridden,
+    queueUpdatedAt,
+    lastPlayedItemId,
+  ]);
 
   useEffect(() => {
     if (!user || activeTab !== 'browse' || browseFeed !== null) return;
@@ -435,12 +453,13 @@ export function App() {
       return;
     }
     let cancelled = false;
+    setCategoryResults(null);
     setLoadingCategory(true);
     setCategoryHasMore(false);
     setCategoryNextOffset(0);
     setLoadingMoreCategory(false);
     api
-      .browseCategory(activeCategory.id)
+      .browseCategory(activeCategory.id, 0, browseSort)
       .then((res) => {
         if (!cancelled && categoryRequestIdRef.current === reqId) {
           setCategoryResults(res.items);
@@ -460,7 +479,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeCategory]);
+  }, [activeCategory, browseSort]);
 
   const handleLoadMoreCategory = useCallback(() => {
     if (
@@ -475,7 +494,7 @@ export function App() {
     const offset = categoryNextOffset;
     setLoadingMoreCategory(true);
     api
-      .browseCategory(activeCategory.id, offset)
+      .browseCategory(activeCategory.id, offset, browseSort)
       .then((res) => {
         if (categoryRequestIdRef.current !== reqId) return;
         setCategoryResults((prev) => appendUniqueBooks(prev, res.items));
@@ -490,6 +509,7 @@ export function App() {
       });
   }, [
     activeCategory,
+    browseSort,
     loadingCategory,
     loadingMoreCategory,
     categoryHasMore,
@@ -500,6 +520,9 @@ export function App() {
     const reqId = ++searchRequestIdRef.current;
     let cancelled = false;
     const trimmed = query.trim();
+    const isSortOnlyChange =
+      trimmed.length > 0 && prevSearchQueryRef.current === trimmed;
+    prevSearchQueryRef.current = trimmed;
     const sendTelemetry = (payload: Record<string, unknown>) => {
       if (typeof fetch !== 'function') return;
       fetch('/api/debug/telemetry', {
@@ -519,42 +542,56 @@ export function App() {
     }
     sendTelemetry({ event: 'query_change', q: trimmed });
     setSearching(true);
+    if (isSortOnlyChange) {
+      setSearchResults(null);
+    }
     setSearchHasMore(false);
     setSearchNextOffset(0);
     setLoadingMoreSearch(false);
-    const timer = setTimeout(() => {
-      sendTelemetry({ event: 'search_start', q: trimmed });
-      api
-        .search(trimmed)
-        .then((res) => {
-          if (cancelled || searchRequestIdRef.current !== reqId) {
-            sendTelemetry({ event: 'search_stale_ignored', q: trimmed, count: res.items.length });
-            return;
-          }
-          sendTelemetry({ event: 'search_ok', q: trimmed, count: res.items.length });
-          setSearchResults(res.items);
-          setSearchHasMore(Boolean(res.hasMore));
-          setSearchNextOffset(res.nextOffset ?? res.items.length);
-          setSearching(false);
-        })
-        .catch((err) => {
-          if (cancelled || searchRequestIdRef.current !== reqId) return;
-          sendTelemetry({
-            event: 'search_err',
-            q: trimmed,
-            err: err instanceof Error ? err.message : String(err),
+    const timer = setTimeout(
+      () => {
+        sendTelemetry({ event: 'search_start', q: trimmed });
+        api
+          .search(trimmed, 0, browseSort)
+          .then((res) => {
+            if (cancelled || searchRequestIdRef.current !== reqId) {
+              sendTelemetry({
+                event: 'search_stale_ignored',
+                q: trimmed,
+                count: res.items.length,
+              });
+              return;
+            }
+            sendTelemetry({
+              event: 'search_ok',
+              q: trimmed,
+              count: res.items.length,
+            });
+            setSearchResults(res.items);
+            setSearchHasMore(Boolean(res.hasMore));
+            setSearchNextOffset(res.nextOffset ?? res.items.length);
+            setSearching(false);
+          })
+          .catch((err) => {
+            if (cancelled || searchRequestIdRef.current !== reqId) return;
+            sendTelemetry({
+              event: 'search_err',
+              q: trimmed,
+              err: err instanceof Error ? err.message : String(err),
+            });
+            setSearchResults([]);
+            setSearchHasMore(false);
+            setSearchNextOffset(0);
+            setSearching(false);
           });
-          setSearchResults([]);
-          setSearchHasMore(false);
-          setSearchNextOffset(0);
-          setSearching(false);
-        });
-    }, 300);
+      },
+      isSortOnlyChange ? 0 : 300
+    );
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, browseSort]);
 
   const handleLoadMoreSearch = useCallback(() => {
     const trimmed = query.trim();
@@ -565,7 +602,7 @@ export function App() {
     const offset = searchNextOffset;
     setLoadingMoreSearch(true);
     api
-      .search(trimmed, offset)
+      .search(trimmed, offset, browseSort)
       .then((res) => {
         if (searchRequestIdRef.current !== reqId) return;
         setSearchResults((prev) => appendUniqueBooks(prev, res.items));
@@ -578,7 +615,14 @@ export function App() {
           setLoadingMoreSearch(false);
         }
       });
-  }, [query, searching, loadingMoreSearch, searchHasMore, searchNextOffset]);
+  }, [
+    query,
+    browseSort,
+    searching,
+    loadingMoreSearch,
+    searchHasMore,
+    searchNextOffset,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -764,10 +808,13 @@ export function App() {
       skipAutoSeries?: boolean;
       seriesName?: string | null;
       expandPlayer?: boolean;
+      autoPlay?: boolean;
     }
-  ) {
+  ): Promise<boolean> {
     const launchSession = (nextSession: PlaybackSession) => {
+      setSessionAutoPlay(options?.autoPlay !== false);
       setSession(nextSession);
+      setLastPlayedItemId(nextSession.libraryItemId);
       setPlaybackState({
         playing: false,
         globalTime: nextSession.currentTime,
@@ -790,11 +837,11 @@ export function App() {
       const offlineSession = getOfflinePlaybackSession(user.id, itemId);
       if (offlineSession) {
         launchSession(offlineSession);
-        return;
+        return true;
       }
       setNotice('Offline: download this audiobook while online to play.');
       setTimeout(() => setNotice(null), 2500);
-      return;
+      return false;
     }
 
     try {
@@ -803,15 +850,17 @@ export function App() {
       if (!options?.skipAutoSeries) {
         void maybeAutoEnqueueSeries(book, options?.seriesName, itemId);
       }
+      return true;
     } catch (err) {
       if (user && isOfflineOrNetworkError(err)) {
         const offlineSession = getOfflinePlaybackSession(user.id, itemId);
         if (offlineSession) {
           launchSession(offlineSession);
-          return;
+          return true;
         }
       }
       console.error('Failed to start playback:', err);
+      return false;
     }
   }
 
@@ -1513,14 +1562,41 @@ export function App() {
     preGrabbedBookIdsRef.current.clear();
     setActiveGrab(null);
     setSession(null);
+    setSessionAutoPlay(true);
+    setLastPlayedItemId(null);
     setPlayerExpanded(false);
     setActiveTab('home');
   }
 
-  function handleOpenNowPlaying() {
+  async function handleOpenNowPlaying() {
     if (session) {
       setPlayerExpanded(true);
-    } else {
+      return;
+    }
+
+    const fallbackId = home?.continueListening[0]?.id ?? null;
+    const targetId = lastPlayedItemId ?? fallbackId;
+
+    if (!targetId) {
+      setNotice('Start an audiobook to open Now Playing.');
+      setTimeout(() => setNotice(null), 2500);
+      return;
+    }
+
+    const opened = await playLibraryItem(targetId, null, {
+      skipAutoSeries: true,
+      expandPlayer: true,
+      autoPlay: false,
+    });
+    if (!opened && fallbackId && fallbackId !== targetId) {
+      const openedFallback = await playLibraryItem(fallbackId, null, {
+        skipAutoSeries: true,
+        expandPlayer: true,
+        autoPlay: false,
+      });
+      if (openedFallback) return;
+    }
+    if (!opened) {
       setNotice('Start an audiobook to open Now Playing.');
       setTimeout(() => setNotice(null), 2500);
     }
@@ -1537,7 +1613,10 @@ export function App() {
 
   const catalogRequestRef = useRef(0);
 
-  async function openCatalogCollection(type: 'author' | 'series', name: string) {
+  async function openCatalogCollection(
+    type: CatalogCollectionType,
+    name: string
+  ) {
     const trimmed = name.trim();
     if (!trimmed) return;
     const reqId = ++catalogRequestRef.current;
@@ -1547,10 +1626,24 @@ export function App() {
     setCatalogLoading(true);
     setCatalogError(null);
     try {
-      const items =
-        type === 'author'
-          ? (await api.author(trimmed)).items
-          : (await api.series(trimmed)).items;
+      let items: CatalogBook[];
+      switch (type) {
+        case 'author':
+          items = (await api.author(trimmed)).items;
+          break;
+        case 'series':
+          items = (await api.series(trimmed)).items;
+          break;
+        case 'narrator':
+          items = (await api.narrator(trimmed)).items;
+          break;
+        case 'publisher':
+          items = (await api.publisher(trimmed)).items;
+          break;
+        case 'genre':
+          items = (await api.genre(trimmed)).items;
+          break;
+      }
       if (catalogRequestRef.current === reqId) {
         setCatalogItems(items);
       }
@@ -1573,6 +1666,18 @@ export function App() {
 
   function handleSelectSeries(seriesTitle: string) {
     void openCatalogCollection('series', seriesTitle);
+  }
+
+  function handleSelectNarrator(narrator: string) {
+    void openCatalogCollection('narrator', narrator);
+  }
+
+  function handleSelectGenre(genre: string) {
+    void openCatalogCollection('genre', genre);
+  }
+
+  function handleSelectPublisher(publisher: string) {
+    void openCatalogCollection('publisher', publisher);
   }
 
   function handleSelectTab(tab: NavTab) {
@@ -1694,6 +1799,8 @@ export function App() {
           <BrowseView
             query={query}
             onQueryChange={setQuery}
+            sort={browseSort}
+            onSortChange={setBrowseSort}
             searchResults={searchResults}
             searching={searching}
             searchHasMore={searchHasMore}
@@ -1717,10 +1824,15 @@ export function App() {
         {activeTab === 'saved' && (
           <SavedView
             items={savedItems}
+            queue={queue}
             downloads={downloads}
             onSelectBook={setSelectedBook}
             onPlayLibraryItem={(id) => void playLibraryItem(id)}
             onToggleSave={(b) => void handleToggleSave(b)}
+            onPlayQueueItem={(item) => handlePlayQueueItem(item)}
+            onReorderQueue={(next) => void handleReorderQueue(next)}
+            onRemoveFromQueue={(id) => void handleRemoveFromQueue(id)}
+            onClearQueue={() => void handleClearQueue()}
             onRemoveDownload={(id) => void handleRemoveDownload(id)}
           />
         )}
@@ -1762,8 +1874,25 @@ export function App() {
           onGrabEdition={(title, ed) =>
             void handleGrabEdition(title, ed, selectedBook)
           }
+          onImportAndSave={(title, ed) => {
+            if (
+              !savedItems.some(
+                (item) => item.id === selectedBook.id && item.isBookmarked
+              )
+            ) {
+              void handleToggleSave(selectedBook);
+            }
+            void handleGrabEdition(title, ed, selectedBook, {
+              playOnReady: false,
+            });
+            setNotice('Importing to Saved...');
+            setTimeout(() => setNotice(null), 2500);
+          }}
           onSelectAuthor={handleSelectAuthor}
           onSelectSeries={handleSelectSeries}
+          onSelectNarrator={handleSelectNarrator}
+          onSelectGenre={handleSelectGenre}
+          onSelectPublisher={handleSelectPublisher}
           onAddToQueue={(b, ed) => void handleAddToQueue(b, ed)}
           isInQueue={queue.some((q) => q.book.id === selectedBook.id)}
           isSaved={savedItems.some(
@@ -1792,6 +1921,7 @@ export function App() {
       {session && (
         <AudioPlayer
           session={session}
+          autoPlay={sessionAutoPlay}
           preferences={preferences}
           expanded={playerExpanded}
           onExpandedChange={setPlayerExpanded}

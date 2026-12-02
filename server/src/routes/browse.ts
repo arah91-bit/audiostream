@@ -1,9 +1,11 @@
 import type { FastifyInstance } from 'fastify';
-import type {
-  BrowseCategory,
-  BrowseCategoryResponse,
-  BrowseFeed,
-  CatalogBook,
+import {
+  parseCatalogSortOption,
+  sortCatalogBooks,
+  type BrowseCategory,
+  type BrowseCategoryResponse,
+  type BrowseFeed,
+  type CatalogBook,
 } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
@@ -65,7 +67,7 @@ export function registerBrowseRoutes(
 
   app.get<{
     Params: { categoryId: string };
-    Querystring: { offset?: string; limit?: string };
+    Querystring: { offset?: string; limit?: string; sort?: string };
   }>(
     '/api/browse/categories/:categoryId',
     { preHandler: requireAuth },
@@ -79,6 +81,7 @@ export function registerBrowseRoutes(
 
       const token = request.session!.absToken;
       const pagination = parsePaginationParams(request.query);
+      const sort = parseCatalogSortOption(request.query?.sort);
       const allItems = await categoryCache.getOrLoad(
         `${token}:${category.id}`,
         async () => {
@@ -99,7 +102,8 @@ export function registerBrowseRoutes(
         }
       );
 
-      const page = paginateItems(allItems, pagination);
+      const sortedItems = sortCatalogBooks(allItems, sort);
+      const page = paginateItems(sortedItems, pagination);
       const response: BrowseCategoryResponse = {
         category,
         ...page,

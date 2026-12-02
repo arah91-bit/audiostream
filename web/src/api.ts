@@ -5,13 +5,17 @@ import type {
   BrowseCategoryResponse,
   BrowseFeed,
   CatalogBook,
+  CatalogSortOption,
   Edition,
+  GenreCatalogResponse,
   GrabJob,
   HomeFeed,
+  NarratorCatalogResponse,
   PlaybackSession,
   PlayQueueItem,
   PlayQueueSource,
   PlayQueueState,
+  PublisherCatalogResponse,
   SavedBook,
   SearchCatalogResponse,
   SeriesCatalogResponse,
@@ -48,18 +52,25 @@ export const api = {
     jsonFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   home: () => jsonFetch<HomeFeed>('/api/home'),
   browse: () => jsonFetch<BrowseFeed>('/api/browse'),
-  browseCategory: (categoryId: string, offset = 0) =>
-    jsonFetch<BrowseCategoryResponse>(
-      offset > 0
-        ? `/api/browse/categories/${encodeURIComponent(categoryId)}?offset=${offset}`
-        : `/api/browse/categories/${encodeURIComponent(categoryId)}`
-    ),
-  search: (q: string, offset = 0) =>
-    jsonFetch<SearchCatalogResponse>(
-      offset > 0
-        ? `/api/search?q=${encodeURIComponent(q)}&offset=${offset}`
-        : `/api/search?q=${encodeURIComponent(q)}`
-    ),
+  browseCategory: (
+    categoryId: string,
+    offset = 0,
+    sort: CatalogSortOption = 'featured'
+  ) => {
+    const params = new URLSearchParams();
+    if (offset > 0) params.set('offset', String(offset));
+    if (sort !== 'featured') params.set('sort', sort);
+    const qs = params.toString();
+    return jsonFetch<BrowseCategoryResponse>(
+      `/api/browse/categories/${encodeURIComponent(categoryId)}${qs ? `?${qs}` : ''}`
+    );
+  },
+  search: (q: string, offset = 0, sort: CatalogSortOption = 'featured') => {
+    const params = new URLSearchParams({ q });
+    if (offset > 0) params.set('offset', String(offset));
+    if (sort !== 'featured') params.set('sort', sort);
+    return jsonFetch<SearchCatalogResponse>(`/api/search?${params.toString()}`);
+  },
   author: (name: string) =>
     jsonFetch<AuthorCatalogResponse>(
       `/api/authors/${encodeURIComponent(name)}`
@@ -67,6 +78,18 @@ export const api = {
   series: (title: string) =>
     jsonFetch<SeriesCatalogResponse>(
       `/api/series/${encodeURIComponent(title)}`
+    ),
+  narrator: (name: string) =>
+    jsonFetch<NarratorCatalogResponse>(
+      `/api/narrators/${encodeURIComponent(name)}`
+    ),
+  publisher: (name: string) =>
+    jsonFetch<PublisherCatalogResponse>(
+      `/api/publishers/${encodeURIComponent(name)}`
+    ),
+  genre: (name: string) =>
+    jsonFetch<GenreCatalogResponse>(
+      `/api/genres/${encodeURIComponent(name)}`
     ),
   startGrab: (title: string, asins: string[], book?: CatalogBook) =>
     jsonFetch<{ job: GrabJob }>('/api/jobs/grab', {

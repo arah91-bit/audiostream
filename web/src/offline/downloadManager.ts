@@ -31,6 +31,9 @@ export async function downloadLibraryItem(
   onProgress?: (percent: number) => void
 ): Promise<OfflineDownloadRecord> {
   onProgress?.(5);
+  if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+    void navigator.storage.persist().catch(() => {});
+  }
   const { session } = await api.getDownloadSession(libraryItemId);
   const tracks = session.tracks ?? [];
   const trackUrls: string[] = [];
@@ -162,22 +165,10 @@ export function getOfflinePlaybackSession(
 
 export async function getOfflineStorageEstimate(
   downloads: OfflineDownloadRecord[]
-): Promise<{ totalBytes: number; downloadCount: number; quotaBytes: number | null }> {
+): Promise<{ totalBytes: number; downloadCount: number }> {
   const totalBytes = downloads.reduce((sum, d) => sum + (d.totalBytes || 0), 0);
-  let quotaBytes: number | null = null;
-  if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
-    try {
-      const est = await navigator.storage.estimate();
-      if (typeof est.quota === 'number') {
-        quotaBytes = est.quota;
-      }
-    } catch {
-      // Ignore storage estimate failures
-    }
-  }
   return {
     totalBytes,
     downloadCount: downloads.length,
-    quotaBytes,
   };
 }
