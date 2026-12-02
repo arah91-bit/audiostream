@@ -7,7 +7,10 @@ import {
   type AuthSessionsResponse,
   type AuthUser,
   type LibraryItem,
+  type ListeningSessionsPage,
+  type ListeningStats,
   type PlaybackSession,
+  type YearListeningStats,
 } from '@audiostream/shared';
 import { absAuthContext } from '../lib/auth-guard.js';
 import { normalizeKey, stripReleaseNoise } from '../services/grouping.js';
@@ -419,6 +422,73 @@ export class AbsClient {
       res.headers.getSetCookie().find((cookie) => cookie.startsWith('refresh_token='))
         ?.match(/^refresh_token=([^;]+)/)?.[1];
     if (rotated) await this.logout(rotated, false);
+  }
+
+  private async fetchStatsJson<T>(token: string, path: string, init?: RequestInit): Promise<T> {
+    const res = await this.authorizedFetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers: this.headers(token, init?.body ? { 'Content-Type': 'application/json' } : undefined),
+      signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new AbsHttpError(res.status);
+    }
+    return (await res.json()) as T;
+  }
+
+  async getListeningStats(token: string): Promise<ListeningStats> {
+    const [stats, { mediaProgress }] = await Promise.all([
+      this.fetchStatsJson<{
+        totalTime: number;
+        days: Record<string, number>;
+        items: Record<string, { mediaMetadata?: AbsRawMetadata }>;
+      }>(token, '/api/me/listening-stats'),
+      this.fetchStatsJson<{
+        mediaProgress: {
+          libraryItemId: string | null;
+          episodeId?: string | null;
+          isFinished: boolean;
+          finishedAt: number | null;
+        }[];
+      }>(token, '/api/me/progress'),
+    ]);
+    const finishedBooks = mediaProgress.flatMap((progress) => {
+      const { libraryItemId, episodeId, isFinished, finishedAt } = progress;
+      if (!libraryItemId || episodeId || !isFinished) return [];
+      return [{
+        libraryItemId,
+        title: stats.items[libraryItemId]?.mediaMetadata?.title ?? null,
+        finishedAt,
+      }];
+    }).sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
+
+    const missingTitles = finishedBooks.filter((book) => !book.title);
+    if (missingTitles.length > 0) {
+      const { libraryItems } = await this.fetchStatsJson<{ libraryItems: AbsRawItem[] }>(
+        token, '/api/items/batch/get', {
+          method: 'POST',
+          body: JSON.stringify({ libraryItemIds: missingTitles.map((book) => book.libraryItemId) }),
+        }
+      ).catch(() => ({ libraryItems: [] }));
+      const titles = new Map(libraryItems.map((item) => [item.id, item.media?.metadata?.title]));
+      for (const book of missingTitles) {
+        book.title = titles.get(book.libraryItemId) ?? null;
+      }
+    }
+
+    return { totalTime: stats.totalTime, days: stats.days, finishedBooks };
+  }
+
+  getYearListeningStats(token: string, year: number): Promise<YearListeningStats> {
+    return this.fetchStatsJson(token, `/api/me/stats/year/${year}`);
+  }
+
+  getListeningSessions(token: string, page: number, itemId?: string): Promise<ListeningSessionsPage> {
+    const path = itemId
+      ? `/api/me/item/listening-sessions/${encodeURIComponent(itemId)}`
+      : '/api/me/listening-sessions';
+    return this.fetchStatsJson(token, `${path}?page=${page}`);
   }
 
   async getMeProgress(token: string): Promise<Map<string, AbsUserProgress>> {

@@ -51,6 +51,46 @@ function makeCatalogBook(overrides: Partial<CatalogBook> = {}): CatalogBook {
 }
 
 describe('BookDetailModal (CatalogBook bottom sheet)', () => {
+  it('opens session history for the LibraryItem and pages through older sessions', async () => {
+    const upstream = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      if (url === '/api/stats/items/item-7/sessions?page=0') {
+        return Response.json({
+          total: 11, numPages: 2, page: 0, itemsPerPage: 10,
+          sessions: [{ id: 's1', date: '2025-03-04', timeListening: 1200, startTime: 0, currentTime: 1200 }],
+        });
+      }
+      expect(url).toBe('/api/stats/items/item-7/sessions?page=1');
+      return Response.json({
+        total: 11, numPages: 2, page: 1, itemsPerPage: 10,
+        sessions: [{ id: 's2', date: '2025-01-14', timeListening: 600, startTime: 0, currentTime: 600 }],
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const user = userEvent.setup();
+      render(
+        <BookDetailModal
+          book={makeCatalogBook({ inLibrary: true, libraryItemId: 'item-7' })}
+          activeGrab={null}
+          onClose={vi.fn()}
+          onPlayLibraryItem={vi.fn()}
+          onGrabEdition={vi.fn()}
+        />
+      );
+
+      expect(upstream).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Listening session history' }));
+      expect(await screen.findByText('Mar 4, 2025')).toBeInTheDocument();
+      expect(screen.getByText('20m listened')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Older sessions' }));
+      expect(await screen.findByText('Jan 14, 2025')).toBeInTheDocument();
+      expect(screen.queryByText('Mar 4, 2025')).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('preserves prose formatting while removing disallowed synopsis markup', () => {
     const book = makeCatalogBook({
       summary: [

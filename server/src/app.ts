@@ -23,6 +23,7 @@ import { registerPreferencesRoutes } from './routes/preferences.js';
 import { registerProgressRoutes } from './routes/progress.js';
 import { registerQueueRoutes } from './routes/queue.js';
 import { registerSavedRoutes } from './routes/saved.js';
+import { registerStatsRoutes } from './routes/stats.js';
 import { registerSyncRoutes } from './routes/sync.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
 
@@ -90,6 +91,7 @@ export async function buildApp(
     orchestrator
   );
   registerBookmarkRoutes(app, abs, config);
+  registerStatsRoutes(app, abs, config);
 
   const webDist = path.resolve(__dirname, '../../web/dist');
   if (fs.existsSync(webDist)) {
