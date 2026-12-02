@@ -1,4 +1,4 @@
-import { createServer, type RequestListener } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Server, type Socket } from 'socket.io';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp, type BuildAppOptions } from '../app.js';
 import { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
-import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
+import { SESSION_COOKIE_NAME, sealSession, unsealSession } from '../lib/cookie.js';
 
 const config: AppConfig = {
   port: 0,
@@ -39,12 +39,9 @@ describe('Audiobookshelf event stream', () => {
     await upstream?.close();
   });
 
-  async function start({ handleRequest, ...options }: Omit<BuildAppOptions, 'config'> & { handleRequest?: RequestListener } = {}) {
+  async function start({ handleRequest, ...options }: Omit<BuildAppOptions, 'config'> & { handleRequest?: (request: IncomingMessage, response: ServerResponse) => boolean } = {}) {
     const http = createServer((request, response) => {
-      if (handleRequest && request.url !== '/api/me') {
-        handleRequest(request, response);
-        return;
-      }
+      if (handleRequest?.(request, response)) return;
       response.statusCode = request.url === '/api/me' && request.headers.authorization?.startsWith('Bearer token-') ? 200 : 401;
       response.end('{}');
     });
@@ -126,6 +123,34 @@ describe('Audiobookshelf event stream', () => {
     expect(bob).toEqual([{ type: 'resync' }]);
   });
 
+  it('uses the refreshed access token and returns the rotated encrypted cookie before streaming', async () => {
+    const { baseUrl, sockets } = await start({
+      handleRequest(request, response) {
+        if (request.url !== '/auth/refresh' || request.headers['x-refresh-token'] !== 'old-refresh') return false;
+        response.end(JSON.stringify({ user: { accessToken: 'token-alice', refreshToken: 'new-refresh' } }));
+        return true;
+      },
+    });
+    const session = sealSession({
+      absToken: 'expired',
+      absRefreshToken: 'old-refresh',
+      user: { id: 'alice', username: 'alice', type: 'user' },
+    }, config.sessionSecret);
+    const controller = new AbortController();
+    requests.push(controller);
+    const response = await fetch(`${baseUrl}/api/events`, {
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${session}` },
+      signal: controller.signal,
+    });
+    expect(response.status).toBe(200);
+    const cookie = response.headers.get('set-cookie')!.split(';')[0].slice(SESSION_COOKIE_NAME.length + 1);
+    expect(unsealSession(cookie, config.sessionSecret)).toMatchObject({
+      absToken: 'token-alice',
+      absRefreshToken: 'new-refresh',
+    });
+    await vi.waitFor(() => expect(sockets.get('alice')?.connected).toBe(true));
+  });
+
   it('closes only the signed-out account’s event stream', async () => {
     const { baseUrl, sockets } = await start();
     const alice = await connect(baseUrl, 'alice');
@@ -175,9 +200,11 @@ describe('Audiobookshelf event stream', () => {
       spokarr,
       grabPollIntervalMs: 60_000,
       handleRequest(request, response) {
+        if (!request.url?.startsWith('/api/libraries/')) return false;
         const canSeeImport = imported && request.headers.authorization === 'Bearer token-alice';
         response.setHeader('content-type', 'application/json');
         response.end(JSON.stringify({ book: canSeeImport ? [{ libraryItem: { id: 'private-import', media: { metadata: { title, asin } } } }] : [] }));
+        return true;
       },
     });
     const alice = await connect(baseUrl, 'alice');

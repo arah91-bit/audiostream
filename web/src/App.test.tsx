@@ -401,6 +401,38 @@ describe('Live Audiobookshelf updates', () => {
     expect(audio.currentTime).toBe(970);
   });
 
+  it('reopens a closed stream and refreshes changes missed while the BFF was unavailable', async () => {
+    class Stream {
+      static CLOSED = 2;
+      readyState = 2;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      close = vi.fn();
+
+      constructor() {
+        streams.push(this);
+      }
+    }
+    const streams: Stream[] = [];
+    vi.stubGlobal('EventSource', Stream);
+    const { fetchMock } = stubApiFetch();
+    const otherRequests = fetchMock.getMockImplementation()!;
+    const feed = makeHomeFeed();
+    let home = feed;
+    fetchMock.mockImplementation((input, init) => input === '/api/home'
+      ? Promise.resolve(Response.json(home))
+      : otherRequests(input, init));
+
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Continue Listening' })).toBeInTheDocument();
+    act(() => streams[0].onerror?.());
+    expect(streams[0].close).toHaveBeenCalledOnce();
+    home = { ...feed, continueListening: [] };
+    await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+    act(() => streams[1].onmessage?.(new MessageEvent('message', { data: '{"type":"resync"}' })));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Continue Listening' })).not.toBeInTheDocument());
+  });
+
   it('refreshes Continue Listening and updates availability after a LibraryItem is scanned', async () => {
     const stream = { close: vi.fn(), onmessage: null as ((event: MessageEvent) => void) | null };
     const eventSource = vi.fn(function () { return stream; });
