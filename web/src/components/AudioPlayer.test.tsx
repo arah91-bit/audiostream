@@ -444,13 +444,13 @@ describe('AudioPlayer sleep timer', () => {
       setValueAtTime: vi.fn(),
       linearRampToValueAtTime: vi.fn(),
     };
-    const createMediaElementSource = vi.fn(() => ({ connect: vi.fn() }));
+    const createMediaElementSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
     class AudioContextStub {
       readonly state = 'running';
       readonly currentTime = 0;
       readonly destination = {};
       createMediaElementSource = createMediaElementSource;
-      createGain = () => ({ gain, connect: vi.fn() });
+      createGain = () => ({ gain, connect: vi.fn(), disconnect: vi.fn() });
       close = vi.fn(async () => {});
     }
     vi.stubGlobal('AudioContext', AudioContextStub);
@@ -481,6 +481,52 @@ describe('AudioPlayer sleep timer', () => {
 });
 
 describe('AudioPlayer Now Playing sheet', () => {
+  it('saves audio settings globally or overrides them for the current LibraryItem', async () => {
+    const user = userEvent.setup();
+    const onUpdatePreferences = vi.fn();
+    const session = makeSession();
+    const globalSettings = { volumeBoost: true, loudnessLeveling: true, voiceEq: 'voice-clarity' } as const;
+    const bookSettings = { volumeBoost: false, loudnessLeveling: true, voiceEq: 'reduce-bass' } as const;
+    const { rerender } = render(
+      <AudioPlayer session={session} preferences={makePreferences()} onClose={vi.fn()} expanded
+        onUpdatePreferences={onUpdatePreferences} />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Audio settings' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Volume Boost' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Loudness Leveling' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Voice EQ' }), 'voice-clarity');
+    await user.click(screen.getByRole('button', { name: 'Apply audio settings' }));
+    expect(onUpdatePreferences).toHaveBeenLastCalledWith({
+      audioProcessing: { defaults: globalSettings, overrides: {} },
+    });
+
+    rerender(<AudioPlayer session={session}
+      preferences={makePreferences({ audioProcessing: { defaults: globalSettings, overrides: {} } })}
+      onClose={vi.fn()} expanded onUpdatePreferences={onUpdatePreferences} />);
+
+    await user.click(screen.getByRole('button', { name: 'Audio settings' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Apply to' }), 'book');
+    expect(screen.getByRole('checkbox', { name: 'Volume Boost' })).toBeChecked();
+    await user.click(screen.getByRole('checkbox', { name: 'Volume Boost' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Voice EQ' }), 'reduce-bass');
+    await user.click(screen.getByRole('button', { name: 'Apply audio settings' }));
+    expect(onUpdatePreferences).toHaveBeenLastCalledWith({
+      audioProcessing: { defaults: globalSettings, overrides: { 'item-1': bookSettings } },
+    });
+
+    rerender(<AudioPlayer session={session}
+      preferences={makePreferences({ audioProcessing: { defaults: globalSettings, overrides: { 'item-1': bookSettings } } })}
+      onClose={vi.fn()} expanded onUpdatePreferences={onUpdatePreferences} />);
+
+    await user.click(screen.getByRole('button', { name: 'Audio settings' }));
+    expect(screen.getByRole('combobox', { name: 'Voice EQ' })).toHaveValue('reduce-bass');
+    await user.click(screen.getByRole('button', { name: 'Use defaults for this book' }));
+    expect(onUpdatePreferences).toHaveBeenLastCalledWith({
+      audioProcessing: { defaults: globalSettings, overrides: {} },
+    });
+  });
+
   it('applies cover-art ambient accents and supports chapter + book scrubbing, configured skips, and chapter stepping', async () => {
     vi.stubGlobal(
       'fetch',

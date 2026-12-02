@@ -204,6 +204,31 @@ export const DEFAULT_SLEEP_TIMER_PREFERENCES: SleepTimerPreferences = {
   bedtime: null,
 };
 
+export const VOICE_EQ_PRESETS = ['off', 'voice-clarity', 'reduce-bass', 'treble-boost'] as const;
+
+export type VoiceEqPreset = (typeof VOICE_EQ_PRESETS)[number];
+
+export function isVoiceEqPreset(value: unknown): value is VoiceEqPreset {
+  return VOICE_EQ_PRESETS.some((preset) => preset === value);
+}
+
+export interface AudioProcessingSettings {
+  volumeBoost: boolean;
+  loudnessLeveling: boolean;
+  voiceEq: VoiceEqPreset;
+}
+
+export interface AudioProcessingPreferences {
+  defaults: AudioProcessingSettings;
+  overrides: Record<string, AudioProcessingSettings>;
+}
+
+export const DEFAULT_AUDIO_PROCESSING: AudioProcessingSettings = {
+  volumeBoost: false,
+  loudnessLeveling: false,
+  voiceEq: 'off',
+};
+
 export interface UserPreferences {
   theme: ThemeMode;
   defaultSpeed: number;
@@ -211,13 +236,14 @@ export interface UserPreferences {
   skipBackSeconds: number;
   autoFinishNearEnd?: boolean;
   sleepTimer?: SleepTimerPreferences;
+  audioProcessing?: AudioProcessingPreferences;
   updatedAt: number;
 }
 
 export type UserPreferencesPatch = Partial<
   Pick<
     UserPreferences,
-    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds' | 'autoFinishNearEnd' | 'sleepTimer'
+    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds' | 'autoFinishNearEnd' | 'sleepTimer' | 'audioProcessing'
   >
 >;
 

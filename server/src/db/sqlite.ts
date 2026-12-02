@@ -26,6 +26,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
       skip_back_seconds INTEGER NOT NULL DEFAULT 15,
       auto_finish_near_end INTEGER NOT NULL DEFAULT 1,
       sleep_timer_json TEXT,
+      audio_processing_json TEXT,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
 
@@ -73,6 +74,10 @@ export function openDatabase(dbPath: string): DatabaseSync {
 
   if (!preferenceColumns.some((column) => column.name === 'sleep_timer_json')) {
     db.exec('ALTER TABLE user_preferences ADD COLUMN sleep_timer_json TEXT');
+  }
+
+  if (!preferenceColumns.some((column) => column.name === 'audio_processing_json')) {
+    db.exec('ALTER TABLE user_preferences ADD COLUMN audio_processing_json TEXT');
   }
 
   return db;
