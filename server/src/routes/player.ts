@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { AbsClient } from '../clients/abs.js';
+import { AbsHttpError, type AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
@@ -61,6 +61,7 @@ interface PlaybackProgressBody {
   timeListened?: number;
   duration?: number;
   finishedLibraryItemId?: string;
+  preserveProgress?: boolean;
 }
 
 export function registerPlayerRoutes(
@@ -131,17 +132,24 @@ export function registerPlayerRoutes(
   }>(
     '/api/player/session/:sessionId/sync',
     { preHandler: requireAuth },
-    async (request) => {
+    async (request, reply) => {
       const { currentTime = 0, timeListened = 0, duration = 0, finishedLibraryItemId } =
         request.body ?? {};
       const { absToken, user } = request.session!;
       const { sessionId } = request.params;
-      await updateSession(user.id, sessionId, async () => {
-        await abs.syncSession(absToken, sessionId, currentTime, timeListened, duration);
-        if (typeof finishedLibraryItemId === 'string' && finishedLibraryItemId) {
-          await abs.updateProgress(absToken, finishedLibraryItemId, { isFinished: true });
+      try {
+        await updateSession(user.id, sessionId, async () => {
+          await abs.syncSession(absToken, sessionId, currentTime, timeListened, duration);
+          if (typeof finishedLibraryItemId === 'string' && finishedLibraryItemId) {
+            await abs.updateProgress(absToken, finishedLibraryItemId, { isFinished: true });
+          }
+        });
+      } catch (err) {
+        if (err instanceof AbsHttpError && err.status === 404) {
+          return reply.code(404).send({ error: 'ABS session not found' });
         }
-      });
+        throw err;
+      }
       return { ok: true };
     }
   );
@@ -152,23 +160,31 @@ export function registerPlayerRoutes(
   }>(
     '/api/player/session/:sessionId/close',
     { preHandler: requireAuth },
-    async (request) => {
-      const { currentTime = 0, timeListened = 0, duration = 0, finishedLibraryItemId } =
+    async (request, reply) => {
+      const { currentTime = 0, timeListened = 0, duration = 0, finishedLibraryItemId, preserveProgress } =
         request.body ?? {};
       const { absToken, user } = request.session!;
       const { sessionId } = request.params;
-      await updateSession(user.id, sessionId, async () => {
-        try {
-          await abs.closeSession(absToken, sessionId, { currentTime, timeListened, duration });
-        } catch (err) {
-          if (!finishedLibraryItemId || !(err instanceof Error) || err.message !== 'ABS session close failed (404)') {
-            throw err;
+      try {
+        await updateSession(user.id, sessionId, async () => {
+          try {
+            await abs.closeSession(
+              absToken, sessionId, preserveProgress === true ? {} : { currentTime, timeListened, duration }
+            );
+          } catch (err) {
+            if (!(err instanceof AbsHttpError) || err.status !== 404 ||
+              (!finishedLibraryItemId && preserveProgress !== true)) throw err;
           }
+          if (preserveProgress !== true && typeof finishedLibraryItemId === 'string' && finishedLibraryItemId) {
+            await abs.updateProgress(absToken, finishedLibraryItemId, { isFinished: true });
+          }
+        });
+      } catch (err) {
+        if (err instanceof AbsHttpError && err.status === 404) {
+          return reply.code(404).send({ error: 'ABS session not found' });
         }
-        if (typeof finishedLibraryItemId === 'string' && finishedLibraryItemId) {
-          await abs.updateProgress(absToken, finishedLibraryItemId, { isFinished: true });
-        }
-      });
+        throw err;
+      }
       return { ok: true };
     }
   );

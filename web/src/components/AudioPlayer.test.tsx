@@ -51,6 +51,36 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
 }
 
 describe('AudioPlayer session sync', () => {
+  it.each(['paused', 'cached'])('adopts newer Audiobookshelf progress before playing a %s book', async (mode) => {
+    const cached = mode === 'cached';
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      url === '/api/items/item-1/progress'
+        ? Response.json({ progress: { currentTime: 1425, lastUpdate: 200, isFinished: false } })
+        : Response.json({ ok: true })
+    );
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    try {
+      const { container, unmount } = render(<AudioPlayer
+        session={makeSession({ sessionId: cached ? 'offline-item-1' : 'sess-1', positionUpdatedAt: 100 })}
+        onClose={vi.fn()}
+        expanded
+      />);
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      if (!cached) {
+        play.mockClear();
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      }
+      await waitFor(() => expect(audio.currentTime).toBe(1425));
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith('/api/items/item-1/progress', expect.any(Object));
+      unmount();
+    } finally {
+      play.mockRestore();
+      fetchMock.mockRestore();
+    }
+  });
+
   it('syncs continuous playback on schedule even while the position keeps updating', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
@@ -411,7 +441,7 @@ describe('AudioPlayer Now Playing sheet', () => {
     expect(mediaSessionMock.playbackState).toBe('paused');
 
     // Trigger Media Session action handlers
-    act(() => {
+    await act(async () => {
       handlers.get('play')?.();
     });
     expect(playSpy).toHaveBeenCalled();

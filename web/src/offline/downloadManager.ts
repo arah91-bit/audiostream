@@ -203,26 +203,26 @@ export function getOfflinePlaybackSession(
   const record = snap.downloads.find((d) => d.libraryItemId === libraryItemId);
   if (!record) return null;
 
-  // Prefer latest queued offline progress, then home continueListening snapshot
-  const mutations = readOfflineMutations(userId);
-  const queuedProgress = mutations.slice().reverse().find(
-    (m) =>
-      m.type === 'playback_progress' && m.libraryItemId === libraryItemId
-  );
-  const homeMatch = snap.home?.continueListening.find(
-    (item) => item.id === libraryItemId
-  );
-  const queuedPosition =
-    queuedProgress?.type === 'playback_progress'
-      ? (queuedProgress.isFinished ? 0 : queuedProgress.currentTime)
-      : undefined;
-  const resumeTime = queuedPosition ??
-    (homeMatch?.progress?.isFinished ? 0 : homeMatch?.progress?.currentTime) ??
-    record.session.currentTime;
+  const queued = readOfflineMutations(userId)
+    .filter((mutation) => 'libraryItemId' in mutation && mutation.libraryItemId === libraryItemId)
+    .sort((left, right) => left.timestamp - right.timestamp)
+    .at(-1);
+  const homeProgress = snap.home?.continueListening.find((item) => item.id === libraryItemId)?.progress;
+  let resumeTime = record.session.currentTime;
+  let positionUpdatedAt = record.session.positionUpdatedAt ?? 0;
+  if (homeProgress && homeProgress.lastUpdate > positionUpdatedAt) {
+    resumeTime = homeProgress.isFinished ? 0 : homeProgress.currentTime;
+    positionUpdatedAt = homeProgress.lastUpdate;
+  }
+  if (queued && 'libraryItemId' in queued) {
+    resumeTime = queued.type === 'playback_progress' && !queued.isFinished ? queued.currentTime : 0;
+    positionUpdatedAt = queued.timestamp;
+  }
 
   return {
     ...record.session,
     sessionId: `offline-${libraryItemId}`,
+    positionUpdatedAt,
     currentTime: isAtPlaybackEnd(resumeTime, record.session.duration) ? 0 : resumeTime,
   };
 }
