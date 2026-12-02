@@ -51,6 +51,36 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
 }
 
 describe('AudioPlayer session sync', () => {
+  it.each(['paused', 'cached'])('adopts newer Audiobookshelf progress before playing a %s book', async (mode) => {
+    const cached = mode === 'cached';
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      url === '/api/items/item-1/progress'
+        ? Response.json({ progress: { currentTime: 1425, lastUpdate: 200, isFinished: false } })
+        : Response.json({ ok: true })
+    );
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    try {
+      const { container, unmount } = render(<AudioPlayer
+        session={makeSession({ sessionId: cached ? 'offline-item-1' : 'sess-1', positionUpdatedAt: 100 })}
+        onClose={vi.fn()}
+        expanded
+      />);
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      if (!cached) {
+        play.mockClear();
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      }
+      await waitFor(() => expect(audio.currentTime).toBe(1425));
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith('/api/items/item-1/progress', expect.any(Object));
+      unmount();
+    } finally {
+      play.mockRestore();
+      fetchMock.mockRestore();
+    }
+  });
+
   it('syncs continuous playback on schedule even while the position keeps updating', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
@@ -240,6 +270,7 @@ describe('AudioPlayer sleep timer', () => {
       <AudioPlayer session={makeSession({ currentTime: 10 })} expanded onClose={vi.fn()} />
     );
     const audio = player.container.querySelector('audio')!;
+    vi.spyOn(audio, 'readyState', 'get').mockReturnValue(audio.HAVE_METADATA);
     const pause = vi.spyOn(audio, 'pause');
     fireEvent.loadedMetadata(audio);
     audio.currentTime = 1190;
@@ -285,6 +316,37 @@ describe('AudioPlayer sleep timer', () => {
         currentTime: 2369.75, timeListened: 0, duration: 3600,
       }) })
     );
+  });
+
+  it('keeps a sleep rewind across track boundaries while the new track loads', () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const track = makeSession().tracks[0];
+    const player = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 2390, tracks: [
+          { ...track, duration: 2380 },
+          { ...track, index: 1, ino: 'ino-2', startOffset: 2380, duration: 1220,
+            streamUrl: '/api/player/stream/item-1/ino-2' },
+        ] })}
+        preferences={makePreferences({ sleepTimer: {
+          presetsMinutes: [15], rewindSeconds: 30, shakeToReset: false, bedtime: null,
+        } })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+    const audio = player.container.querySelector('audio')!;
+    fireEvent.loadedMetadata(audio);
+    fireEvent.click(screen.getByRole('button', { name: 'Sleep' }));
+    fireEvent.click(screen.getByRole('button', { name: 'End of Chapter' }));
+    audio.currentTime = 19.75;
+    fireEvent.timeUpdate(audio);
+
+    // Browsers can send another timeupdate while loading the previous track.
+    fireEvent.timeUpdate(audio);
+    expect(screen.getByLabelText('Book progress')).toHaveValue('2369.75');
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(2369.75);
   });
 
   it.each([
@@ -597,7 +659,7 @@ describe('AudioPlayer Now Playing sheet', () => {
     expect(mediaSessionMock.playbackState).toBe('paused');
 
     // Trigger Media Session action handlers
-    act(() => {
+    await act(async () => {
       handlers.get('play')?.();
     });
     expect(playSpy).toHaveBeenCalled();
@@ -818,6 +880,7 @@ describe('AudioPlayer Now Playing sheet', () => {
     );
 
     const audio = container.querySelector('audio') as HTMLAudioElement;
+    fireEvent.loadedMetadata(audio);
     // Simulate 15m remaining (2700 / 3600)
     audio.currentTime = 2700;
     fireEvent.timeUpdate(audio);

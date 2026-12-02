@@ -2,6 +2,7 @@ import {
   Check,
   HardDrive,
   LogOut,
+  Monitor,
   Moon,
   RefreshCw,
   Sun,
@@ -39,6 +40,12 @@ interface SettingsViewProps {
   onLogout: () => void;
   onSignedOut: () => void;
 }
+
+const THEME_OPTIONS = [
+  { mode: 'dark', label: 'Dark', Icon: Moon },
+  { mode: 'light', label: 'Light', Icon: Sun },
+  { mode: 'system', label: 'System', Icon: Monitor },
+] as const satisfies readonly { mode: ThemeMode; label: string; Icon: typeof Moon }[];
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 const SKIP_BACK_OPTIONS = [10, 15, 30, 45];
@@ -100,12 +107,12 @@ export function SettingsView({
             Appearance
           </h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            Switch between Dark and Light themes without reloading.
+            System follows your device’s theme.
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="Theme">
-          {(['dark', 'light'] as ThemeMode[]).map((mode) => {
+        <div className="grid grid-cols-3 gap-2" role="group" aria-label="Theme">
+          {THEME_OPTIONS.map(({ mode, label, Icon }) => {
             const active = preferences.theme === mode;
             return (
               <button
@@ -113,19 +120,14 @@ export function SettingsView({
                 type="button"
                 aria-pressed={active}
                 onClick={() => onUpdatePreferences({ theme: mode })}
-                className={`rounded-xl px-4 py-3 text-sm font-semibold flex items-center justify-center gap-2 border cursor-pointer transition ${
+                className={`rounded-xl px-1.5 py-3 text-sm font-semibold flex items-center justify-center gap-1.5 border cursor-pointer transition ${
                   active
-                    ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent'
+                    ? 'bg-[var(--accent-soft)] text-[var(--text-primary)] border-[var(--accent)]'
                     : 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
                 }`}
               >
-                {mode === 'dark' ? (
-                  <Moon className="w-4 h-4" />
-                ) : (
-                  <Sun className="w-4 h-4" />
-                )}
-                <span>{mode === 'dark' ? 'Dark' : 'Light'}</span>
-                {active && <Check className="w-4 h-4" />}
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{label}</span>
               </button>
             );
           })}

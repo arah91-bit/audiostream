@@ -68,6 +68,31 @@ export interface SeriesCatalogResponse {
   items: CatalogBook[];
 }
 
+export interface PlaybackPosition {
+  currentTime: number;
+  lastUpdate: number;
+}
+
+export function shouldPullServer(local: PlaybackPosition, remote: PlaybackPosition | null): boolean {
+  return remote !== null && remote.lastUpdate > local.lastUpdate &&
+    local.currentTime - remote.currentTime <= 30;
+}
+
+export function shouldAdoptServerAtCachedStart(
+  local: PlaybackPosition,
+  remote: (PlaybackPosition & { isFinished?: boolean }) | null
+): boolean {
+  return remote !== null && !remote.isFinished && remote.lastUpdate > local.lastUpdate &&
+    remote.currentTime - local.currentTime > 5;
+}
+
+export interface ItemProgressUpdate {
+  libraryItemId: string;
+  currentTime: number;
+  duration: number;
+  isFinished: boolean;
+}
+
 export interface LibraryItem {
   id: string;
   title: string;
@@ -144,11 +169,16 @@ export interface PlaybackSession {
   coverUrl: string;
   duration: number;
   currentTime: number;
+  positionUpdatedAt?: number;
   chapters: Chapter[];
   tracks: AudioTrack[];
 }
 
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = 'dark' | 'light' | 'system';
+
+export function isThemeMode(value: unknown): value is ThemeMode {
+  return value === 'dark' || value === 'light' || value === 'system';
+}
 
 export function isAtPlaybackEnd(currentTime: number, duration: number): boolean {
   return currentTime > 0 && duration > 0 && duration - currentTime <= 2;
