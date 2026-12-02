@@ -55,7 +55,7 @@ import {
   writeOfflineSnapshot,
 } from './offline/offlineStore';
 import { flushOfflineSync } from './offline/syncManager';
-import { applyTheme, getStoredTheme } from './theme';
+import { getStoredTheme, useTheme } from './theme';
 
 function makeDefaultPreferences(): UserPreferences {
   return {
@@ -142,6 +142,7 @@ export function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(
     makeDefaultPreferences
   );
+  const resolvedTheme = useTheme(preferences.theme);
   const [syncingPrefs, setSyncingPrefs] = useState(false);
 
   const [home, setHome] = useState<HomeFeed | null>(null);
@@ -253,16 +254,11 @@ export function App() {
     };
   }, [handleCancelDownload]);
 
-  useEffect(() => {
-    applyTheme(preferences.theme);
-  }, [preferences.theme]);
-
   const loadPreferencesFromServer = useCallback(async () => {
     setSyncingPrefs(true);
     try {
       const res = await api.getPreferences();
       setPreferences(res.preferences);
-      applyTheme(res.preferences.theme);
     } catch {
       // Keep local preferences if offline/unavailable
     } finally {
@@ -293,7 +289,6 @@ export function App() {
         saved: savedItems,
       });
       setPreferences(reconciled.preferences);
-      applyTheme(reconciled.preferences.theme);
       setQueue(reconciled.queue.items);
       setQueueOverridden(reconciled.queue.overridden);
       setQueueUpdatedAt(reconciled.queue.updatedAt);
@@ -352,7 +347,6 @@ export function App() {
     const snap = readOfflineSnapshot(user.id);
     if (snap.preferences) {
       setPreferences(snap.preferences);
-      applyTheme(snap.preferences.theme);
     }
     if (snap.home) setHome(snap.home);
     if (snap.saved.length > 0) setSavedItems(snap.saved);
@@ -382,7 +376,6 @@ export function App() {
       })
         .then((reconciled) => {
           setPreferences(reconciled.preferences);
-          applyTheme(reconciled.preferences.theme);
           setQueue(reconciled.queue.items);
           setQueueOverridden(reconciled.queue.overridden);
           setQueueUpdatedAt(reconciled.queue.updatedAt);
@@ -681,9 +674,6 @@ export function App() {
       updatedAt: now,
     };
     setPreferences(optimistic);
-    if (patch.theme) {
-      applyTheme(patch.theme);
-    }
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       if (user) {
@@ -701,7 +691,6 @@ export function App() {
     try {
       const res = await api.updatePreferences(patch);
       setPreferences(res.preferences);
-      applyTheme(res.preferences.theme);
     } catch (err) {
       if (user && isOfflineOrNetworkError(err)) {
         const next = enqueueOfflineMutation(user.id, {
@@ -1882,6 +1871,7 @@ export function App() {
           key={session.sessionId.startsWith('offline-') ? offlineSessionLaunch : session.sessionId}
           session={session}
           preferences={preferences}
+          theme={resolvedTheme}
           expanded={playerExpanded}
           onExpandedChange={setPlayerExpanded}
           onPlaybackStateChange={setPlaybackState}

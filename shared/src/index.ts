@@ -148,7 +148,11 @@ export interface PlaybackSession {
   tracks: AudioTrack[];
 }
 
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = 'dark' | 'light' | 'system';
+
+export function isThemeMode(value: unknown): value is ThemeMode {
+  return value === 'dark' || value === 'light' || value === 'system';
+}
 
 export function isAtPlaybackEnd(currentTime: number, duration: number): boolean {
   return currentTime > 0 && duration > 0 && duration - currentTime <= 2;
