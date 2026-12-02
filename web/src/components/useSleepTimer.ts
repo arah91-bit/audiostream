@@ -26,11 +26,12 @@ interface Options {
   playing: boolean;
   bedtime: BedtimeSchedule | null;
   shakeToReset: boolean;
+  allowAudioGraph: boolean;
   onExpire: () => void;
 }
 
 export function useSleepTimer({
-  audioRef, session, position, chapterIndex, speed, playing, bedtime, shakeToReset, onExpire,
+  audioRef, session, position, chapterIndex, speed, playing, bedtime, shakeToReset, allowAudioGraph, onExpire,
 }: Options) {
   const [timer, setTimer] = useState<Timer | null>(null);
   const [remainingMs, setRemainingMs] = useState(0);
@@ -43,7 +44,7 @@ export function useSleepTimer({
   }
 
   function armTimed(duration: number, now = Date.now()) {
-    if (audioRef.current) void getPlaybackAudioGraph(audioRef.current).activate();
+    if (audioRef.current && allowAudioGraph) void getPlaybackAudioGraph(audioRef.current).activate();
     setRemainingMs(duration);
     updateTimer({ mode: 'timed', deadline: now + duration, duration });
   }
@@ -92,7 +93,7 @@ export function useSleepTimer({
 
   function preparePlayback() {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio || !allowAudioGraph) return;
     const graph = getPlaybackAudioGraph(audio);
     if (graph.context || timerRef.current?.mode === 'timed' ||
       (bedtime && !timerRef.current && bedtimeIncludes(bedtime, new Date()))) {
@@ -127,7 +128,7 @@ export function useSleepTimer({
         if (!audio.isConnected) releasePlaybackAudioGraph(audio);
       });
     };
-  }, [audioRef]);
+  }, [audioRef, allowAudioGraph]);
 
   useEffect(() => {
     updateTimer(null);
@@ -158,7 +159,7 @@ export function useSleepTimer({
       window.clearInterval(id);
       graph.restoreVolume();
     };
-  }, [audioRef, timer, playing]);
+  }, [audioRef, timer, playing, allowAudioGraph]);
 
   return {
     timer,

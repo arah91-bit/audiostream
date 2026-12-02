@@ -26,7 +26,7 @@ import {
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
-import { api, ApiError, AUTH_EXPIRED_EVENT, formatDuration } from './api';
+import { api, ApiError, AUTH_EXPIRED_EVENT, formatDuration, PLAYBACK_UNAVAILABLE } from './api';
 import { AudioPlayer } from './components/AudioPlayer';
 import { BookDetailModal } from './components/BookDetailModal';
 import { CatalogCollectionView } from './components/CatalogCollectionView';
@@ -886,6 +886,8 @@ export function App() {
         }
       }
       console.error('Failed to start playback:', err);
+      setNotice(PLAYBACK_UNAVAILABLE);
+      setTimeout(() => setNotice((current) => current === PLAYBACK_UNAVAILABLE ? null : current), 5000);
     }
   }
 

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import type Hls from 'hls.js';
 import {
   ArrowDown,
   ArrowUp,
@@ -23,6 +24,7 @@ import {
 import {
   DEFAULT_SLEEP_TIMER_PREFERENCES,
   isAtPlaybackEnd,
+  HLS_MIME_TYPE,
   parseSeriesLabel,
   shouldAdoptServerAtCachedStart,
   type AudioBookmark,
@@ -43,7 +45,7 @@ import {
   getFallbackAmbientAccent,
   type AmbientAccent,
 } from '../ambientColor';
-import { api, formatTimestamp } from '../api';
+import { api, formatTimestamp, PLAYBACK_UNAVAILABLE } from '../api';
 import { bookAudioOverride, DEFAULT_AUDIO_PROCESSING_PREFERENCES } from '../audioProcessing';
 import { getPlaybackAudioGraph } from '../playbackAudioGraph';
 import type { ResolvedTheme } from '../theme';
@@ -105,7 +107,7 @@ function shouldAutoFinish(session: PlaybackSession, time: number) {
 }
 
 export function AudioPlayer({
-  session,
+  session: requestedSession,
   liveUpdate,
   onClose,
   preferences,
@@ -134,7 +136,11 @@ export function AudioPlayer({
   onOfflineProgress,
   onRemotePosition,
 }: Props) {
+  const [replacement, setReplacement] = useState<{ originalId: string; session: PlaybackSession }>();
+  const session = replacement?.originalId === requestedSession.sessionId ? replacement.session : requestedSession;
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const fallbackRequestRef = useRef<symbol | null>(null);
+  const [playbackError, setPlaybackError] = useState(false);
   const [internalExpanded, setInternalExpanded] = useState(false);
   const expanded = controlledExpanded ?? internalExpanded;
   const setExpanded = (next: boolean) => {
@@ -149,13 +155,9 @@ export function AudioPlayer({
   const audioSettings = bookAudioOverride(audioPreferences, session.libraryItemId) ?? audioPreferences.defaults;
   const [showAudioSettings, setShowAudioSettings] = useState(false);
 
-  useEffect(() => {
-    if (audioRef.current) void getPlaybackAudioGraph(audioRef.current).applyAudioProcessing(audioSettings);
-  }, [audioSettings]);
-
   function applyAudioSettings(next: AudioProcessingPreferences) {
     // Resume the context from this input gesture, before the preference write.
-    if (audioRef.current) {
+    if (audioRef.current && allowAudioGraph) {
       const settings = bookAudioOverride(next, session.libraryItemId) ?? next.defaults;
       void getPlaybackAudioGraph(audioRef.current).applyAudioProcessing(settings);
     }
@@ -255,7 +257,7 @@ export function AudioPlayer({
   const handleCreateBookmark = async (e: React.FormEvent) => {
     e.preventDefault();
     if (bookmarkSaving) return;
-    const time = Math.max(0, Math.floor(globalTime));
+    const time = Math.max(0, globalTime);
     const title =
       bookmarkTitle.trim() || `Bookmark at ${formatTimestamp(time)}`;
     setBookmarkSaving(true);
@@ -303,6 +305,26 @@ export function AudioPlayer({
   }, [globalTime, session.tracks]);
 
   const activeTrack: AudioTrack | undefined = session.tracks[activeTrackIndex];
+  const usingHls = activeTrack?.mimeType === HLS_MIME_TYPE;
+  const useHlsJs = useMemo(
+    () => usingHls && !document.createElement('audio').canPlayType(HLS_MIME_TYPE),
+    [usingHls]
+  );
+  const hlsSource = usingHls ? activeTrack.streamUrl : undefined;
+  // Native HLS supplies no audio samples to Web Audio on WebKit.
+  const nativeWebKitHls = usingHls && !useHlsJs && (
+    navigator.vendor === 'Apple Computer, Inc.' || /iPhone|iPad|iPod/.test(navigator.userAgent)
+  );
+  const allowAudioGraph = !nativeWebKitHls;
+  useEffect(() => {
+    if (audioRef.current && allowAudioGraph) {
+      void getPlaybackAudioGraph(audioRef.current).applyAudioProcessing(audioSettings);
+    }
+  }, [audioSettings, allowAudioGraph]);
+
+  const sourceRef = useRef(activeTrack?.streamUrl);
+  sourceRef.current = activeTrack?.streamUrl;
+  const hlsStartedRef = useRef(false);
 
   const activeChapterIndex = useMemo(() => {
     if (session.chapters.length === 0) return -1;
@@ -356,13 +378,14 @@ export function AudioPlayer({
 
   const sleep = useSleepTimer({
     audioRef,
-    session,
+    session: requestedSession,
     position: globalTime,
     chapterIndex: activeChapterIndex,
     playing,
     speed,
     bedtime: sleepPreferences.bedtime,
     shakeToReset: sleepPreferences.shakeToReset,
+    allowAudioGraph,
     onExpire: pauseForSleep,
   });
 
@@ -383,7 +406,7 @@ export function AudioPlayer({
 
   function refreshPosition() {
     const audio = audioRef.current;
-    if (audio && activeTrack && pendingSeekRef.current === null && !audio.seeking) {
+    if (audio && activeTrack && !fallbackRequestRef.current && pendingSeekRef.current === null && !audio.seeking) {
       progress.recordPosition(activeTrack.startOffset + audio.currentTime, audio.playbackRate);
     }
   }
@@ -413,7 +436,7 @@ export function AudioPlayer({
 
   function adoptRemotePosition(remote: PlaybackPosition & { isFinished?: boolean }) {
     const audio = audioRef.current;
-    if (!audio?.paused || audio.seeking || progress.isFinished() ||
+    if (!audio?.paused || audio.seeking || fallbackRequestRef.current || progress.isFinished() ||
       !shouldAdoptServerAtCachedStart(progress.getPosition(), remote) ||
       isAtPlaybackEnd(remote.currentTime, session.duration)) return false;
 
@@ -434,15 +457,79 @@ export function AudioPlayer({
   }
 
   async function playAudio() {
+    const audio = audioRef.current;
+    const source = sourceRef.current;
+    if (!audio || playbackError || fallbackRequestRef.current || (useHlsJs && !hlsStartedRef.current)) return;
     try {
-      await audioRef.current?.play();
-      setNeedsTapToPlay(false);
+      await audio.play();
+      if (audioRef.current === audio && sourceRef.current === source && !fallbackRequestRef.current) setNeedsTapToPlay(false);
+    } catch (error) {
+      if (audioRef.current !== audio || sourceRef.current !== source || fallbackRequestRef.current) return;
+      if (audio.error || (error instanceof DOMException && error.name === 'NotSupportedError')) {
+        void handleMediaError(audio.error?.code);
+      } else if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        setNeedsTapToPlay(true);
+      }
+    }
+  }
+
+  function showPlaybackError() {
+    progress.stop();
+    if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
+    setPlaying(false);
+    setNeedsTapToPlay(false);
+    setPlaybackError(true);
+  }
+
+  async function handleMediaError(code?: number) {
+    if (code === 1 || fallbackRequestRef.current || playbackError) return;
+    if (usingHls || session.sessionId.startsWith('offline-') || !navigator.onLine) {
+      showPlaybackError();
+      return;
+    }
+
+    const request = Symbol();
+    const position = progress.getPosition();
+    fallbackRequestRef.current = request;
+    resumeRequestRef.current?.abort();
+    resumeRequestRef.current = null;
+    progress.stop();
+    setPlaying(false);
+    setNeedsTapToPlay(false);
+    const deadline = window.setTimeout(() => {
+      if (fallbackRequestRef.current !== request) return;
+      fallbackRequestRef.current = null;
+      showPlaybackError();
+    }, 25_000);
+    try {
+      // The upstream closes the old session when a new session starts on this device.
+      await progress.close();
+      if (fallbackRequestRef.current !== request) return;
+      const { session: transcoded } = await api.startPlay(session.libraryItemId, true);
+      if (fallbackRequestRef.current !== request || transcoded.tracks[0]?.mimeType !== HLS_MIME_TYPE) {
+        void api.closeSession(transcoded.sessionId, { preserveProgress: true }).catch(() => {});
+        if (fallbackRequestRef.current === request) showPlaybackError();
+        return;
+      }
+      // Keep a newer upstream resume position if another device updated it meanwhile.
+      const needsLocalPosition = (transcoded.positionUpdatedAt ?? 0) < position.lastUpdate;
+      setReplacement({
+        originalId: requestedSession.sessionId,
+        session: needsLocalPosition ? {
+          ...transcoded,
+          currentTime: Math.min(position.currentTime, transcoded.duration),
+          positionUpdatedAt: position.lastUpdate,
+        } : transcoded,
+      });
     } catch {
-      setNeedsTapToPlay(true);
+      if (fallbackRequestRef.current === request) showPlaybackError();
+    } finally {
+      window.clearTimeout(deadline);
     }
   }
 
   async function resumePlayback() {
+    if (playbackError || fallbackRequestRef.current) return;
     if (onRestart && (progress.isFinished() || isAtPlaybackEnd(globalTime, session.duration))) {
       if (restartingRef.current) return;
       restartingRef.current = true;
@@ -458,7 +545,7 @@ export function AudioPlayer({
     const audio = audioRef.current;
     if (!audio || !audio.paused || resumeRequestRef.current || playAfterSeekRef.current) return;
     sleep.preparePlayback();
-    void getPlaybackAudioGraph(audio).applyAudioProcessing(audioSettings);
+    if (allowAudioGraph) void getPlaybackAudioGraph(audio).applyAudioProcessing(audioSettings);
     const local = progress.getPosition();
     const checked = checkedPositionRef.current;
     if (navigator.onLine && !(checked?.revision === local.revision && Date.now() - checked.at < 5000)) {
@@ -497,21 +584,31 @@ export function AudioPlayer({
   // Initialize playback when session changes
   useEffect(() => {
     setGlobalTime(session.currentTime);
+    setPlaybackError(false);
     const audio = audioRef.current;
-    if (!audio || !activeTrack) return;
+    const initialTrack = session.tracks.find((track) =>
+      session.currentTime >= track.startOffset && session.currentTime < track.startOffset + track.duration
+    ) ?? session.tracks.at(-1);
+    if (!audio || !initialTrack) {
+      showPlaybackError();
+      return;
+    }
 
     const initialLocal = Math.max(
       0,
-      session.currentTime - activeTrack.startOffset
+      session.currentTime - initialTrack.startOffset
     );
     pendingSeekRef.current = initialLocal;
     continuingTrackRef.current = false;
     audio.playbackRate = speed;
 
-    if (session.sessionId.startsWith('offline-')) void resumePlayback();
-    else void playAudio();
+    if (!usingHls) {
+      if (session.sessionId.startsWith('offline-')) void resumePlayback();
+      else void playAudio();
+    }
 
     return () => {
+      fallbackRequestRef.current = null;
       resumeRequestRef.current?.abort();
       resumeRequestRef.current = null;
       playAfterSeekRef.current = false;
@@ -520,8 +617,58 @@ export function AudioPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.sessionId]);
 
+  const startHlsPlayback = useEffectEvent(() => void playAudio());
+  const failHlsPlayback = useEffectEvent(showPlaybackError);
   useEffect(() => {
-    if (!liveUpdate || !audioRef.current?.paused) return;
+    const audio = audioRef.current;
+    if (!audio || !hlsSource) return;
+    let disposed = false;
+    let hls: Hls | undefined;
+    function fail() {
+      if (disposed) return;
+      ready();
+      hls?.destroy();
+      hls = undefined;
+      hlsStartedRef.current = false;
+      failHlsPlayback();
+    }
+    const timeout = window.setTimeout(fail, 25_000);
+    const ready = () => window.clearTimeout(timeout);
+    audio.addEventListener('loadedmetadata', ready, { once: true });
+    if (useHlsJs) {
+      void import('hls.js/light').then(({ default: Hls }) => {
+        if (disposed) return;
+        if (!Hls.isSupported()) {
+          fail();
+          return;
+        }
+        hls = new Hls({ startPosition: pendingSeekRef.current ?? -1 });
+        hls.on(Hls.Events.ERROR, (_, error) => {
+          if (error.fatal) fail();
+        });
+        hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+          hlsStartedRef.current = true;
+          hls?.loadSource(hlsSource);
+          startHlsPlayback();
+        });
+        hls.attachMedia(audio);
+      }).catch(fail);
+    } else {
+      // Native HLS can start loading at the restored position before metadata arrives.
+      audio.currentTime = pendingSeekRef.current ?? 0;
+      startHlsPlayback();
+    }
+    return () => {
+      disposed = true;
+      hlsStartedRef.current = false;
+      ready();
+      audio.removeEventListener('loadedmetadata', ready);
+      hls?.destroy();
+    };
+  }, [hlsSource, useHlsJs]);
+
+  useEffect(() => {
+    if (!liveUpdate || !audioRef.current?.paused || fallbackRequestRef.current) return;
     refreshPosition();
     if (liveUpdate.type === 'progress') {
       adoptRemotePosition(liveUpdate);
@@ -655,9 +802,7 @@ export function AudioPlayer({
     }
   }
 
-  const chapterDuration = activeChapter
-    ? Math.max(1, activeChapter.end - activeChapter.start)
-    : 0;
+  const chapterDuration = activeChapter ? Math.max(0, activeChapter.end - activeChapter.start) : 0;
   const chapterElapsed = activeChapter
     ? Math.max(0, Math.min(chapterDuration, globalTime - activeChapter.start))
     : 0;
@@ -683,9 +828,13 @@ export function AudioPlayer({
   return (
     <>
       <audio
+        key={nativeWebKitHls ? 'native-hls' : 'audio'}
         ref={audioRef}
-        src={activeTrack?.streamUrl}
+        src={useHlsJs ? undefined : activeTrack?.streamUrl}
         preload="metadata"
+        onError={({ currentTarget: audio }) => {
+          if (audio.error) void handleMediaError(audio.error.code);
+        }}
         onLoadedMetadata={() => {
           remoteTrackChangeRef.current = false;
           if (pendingSeekRef.current !== null && audioRef.current) {
@@ -702,7 +851,7 @@ export function AudioPlayer({
         }}
         onTimeUpdate={() => {
           const audio = audioRef.current;
-          if (!audio || !activeTrack || remoteTrackChangeRef.current) return;
+          if (!audio || !activeTrack || fallbackRequestRef.current || remoteTrackChangeRef.current) return;
           if (sleepRewoundRef.current && pendingSeekRef.current !== null) return;
           refreshPosition();
           const nextGlobal = activeTrack.startOffset + audio.currentTime;
@@ -721,6 +870,7 @@ export function AudioPlayer({
           }
         }}
         onPlay={() => {
+          if (fallbackRequestRef.current) return;
           sleepRewoundRef.current = false;
           if (!continuingTrackRef.current) sleep.beginPlayback();
           continuingTrackRef.current = false;
@@ -751,6 +901,7 @@ export function AudioPlayer({
           if (!audio.ended && !sleepRewoundRef.current) void progress.pause();
         }}
         onEnded={() => {
+          if (fallbackRequestRef.current) return;
           refreshPosition();
           progress.stop();
           const next = session.tracks[activeTrackIndex + 1];
@@ -776,6 +927,15 @@ export function AudioPlayer({
           }
         }}
       />
+
+      {playbackError && (
+        <div
+          role="alert"
+          className="fixed inset-x-4 bottom-24 z-[55] mx-auto max-w-md rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-4 py-3 text-sm text-[var(--text-primary)] shadow-lg"
+        >
+          {PLAYBACK_UNAVAILABLE}
+        </div>
+      )}
 
       {/* Full Screen Player */}
       {expanded && (
@@ -1343,6 +1503,7 @@ export function AudioPlayer({
                       <input
                         type="range"
                         aria-label="Chapter progress"
+                        step="any"
                         min={0}
                         max={chapterDuration}
                         value={chapterElapsed}
@@ -1361,8 +1522,9 @@ export function AudioPlayer({
                     <input
                       type="range"
                       aria-label="Book progress"
+                      step="any"
                       min={0}
-                      max={Math.max(1, session.duration)}
+                      max={session.duration}
                       value={globalTime}
                       onChange={(e) => seekToGlobal(Number(e.target.value))}
                       style={{ accentColor: ambient.primary }}
@@ -1568,14 +1730,18 @@ export function AudioPlayer({
                   </div>
                 )}
 
-                {showAudioSettings && (
+                {showAudioSettings && (nativeWebKitHls ? (
+                  <p role="status" className="px-4 pb-3 text-sm text-[var(--text-secondary)]">
+                    Audio effects are unavailable for this stream in Safari.
+                  </p>
+                ) : (
                   <AudioProcessingSettingsPanel
                     key={session.libraryItemId}
                     preferences={audioPreferences}
                     libraryItemId={session.libraryItemId}
                     onApply={applyAudioSettings}
                   />
-                )}
+                ))}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                   <button
