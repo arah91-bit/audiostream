@@ -189,19 +189,66 @@ export function isAtPlaybackEnd(currentTime: number, duration: number): boolean 
   return currentTime > 0 && duration > 0 && duration - currentTime <= 2;
 }
 
+export interface BedtimeSchedule {
+  start: string;
+  end: string;
+  durationMinutes: number;
+}
+
+export interface SleepTimerPreferences {
+  presetsMinutes: readonly number[];
+  rewindSeconds: number;
+  shakeToReset: boolean;
+  bedtime: BedtimeSchedule | null;
+}
+
+export const DEFAULT_SLEEP_TIMER_PREFERENCES: SleepTimerPreferences = {
+  presetsMinutes: [15, 30, 45, 60],
+  rewindSeconds: 0,
+  shakeToReset: false,
+  bedtime: null,
+};
+
+export const VOICE_EQ_PRESETS = ['off', 'voice-clarity', 'reduce-bass', 'treble-boost'] as const;
+
+export type VoiceEqPreset = (typeof VOICE_EQ_PRESETS)[number];
+
+export function isVoiceEqPreset(value: unknown): value is VoiceEqPreset {
+  return VOICE_EQ_PRESETS.some((preset) => preset === value);
+}
+
+export interface AudioProcessingSettings {
+  volumeBoost: boolean;
+  loudnessLeveling: boolean;
+  voiceEq: VoiceEqPreset;
+}
+
+export interface AudioProcessingPreferences {
+  defaults: AudioProcessingSettings;
+  overrides: Record<string, AudioProcessingSettings>;
+}
+
+export const DEFAULT_AUDIO_PROCESSING: AudioProcessingSettings = {
+  volumeBoost: false,
+  loudnessLeveling: false,
+  voiceEq: 'off',
+};
+
 export interface UserPreferences {
   theme: ThemeMode;
   defaultSpeed: number;
   skipForwardSeconds: number;
   skipBackSeconds: number;
   autoFinishNearEnd?: boolean;
+  sleepTimer?: SleepTimerPreferences;
+  audioProcessing?: AudioProcessingPreferences;
   updatedAt: number;
 }
 
 export type UserPreferencesPatch = Partial<
   Pick<
     UserPreferences,
-    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds' | 'autoFinishNearEnd'
+    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds' | 'autoFinishNearEnd' | 'sleepTimer' | 'audioProcessing'
   >
 >;
 
@@ -311,4 +358,39 @@ export function parseSeriesLabel(raw: string): {
     return { title: match[1].trim(), seq: match[2] };
   }
   return { title: trimmed, seq: null };
+}
+
+export interface FinishedBook {
+  libraryItemId: string;
+  title: string | null;
+  finishedAt: number | null;
+}
+
+export interface ListeningStats {
+  totalTime: number;
+  days: Record<string, number>;
+  finishedBooks: FinishedBook[];
+}
+
+export interface YearListeningStats {
+  totalListeningTime: number;
+  numBooksFinished: number;
+  numBooksListened: number;
+  topAuthors: { name: string; time: number }[];
+}
+
+export interface ListeningSessionEntry {
+  id: string;
+  date: string;
+  timeListening: number;
+  startTime: number;
+  currentTime: number;
+}
+
+export interface ListeningSessionsPage {
+  total: number;
+  numPages: number;
+  page: number;
+  itemsPerPage: number;
+  sessions: ListeningSessionEntry[];
 }

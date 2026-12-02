@@ -16,6 +16,7 @@ import {
 import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
 import { api, formatDuration } from '../api';
 import { BookSynopsis } from './BookSynopsis';
+import { ListeningSessionHistory } from './ListeningSessionHistory';
 
 function formatReleaseDate(value: string): string {
   const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
@@ -46,6 +47,7 @@ interface Props {
   onRemoveDownload?: (itemId: string) => void;
   onCancelDownload?: () => void;
   isDownloaded?: boolean;
+  isOnline?: boolean;
   downloading?: boolean;
   downloadProgress?: number;
   onProgressUpdated?: (
@@ -70,6 +72,7 @@ export function BookDetailModal({
   onRemoveDownload,
   onCancelDownload,
   isDownloaded = false,
+  isOnline = true,
   downloading = false,
   downloadProgress = 0,
   onProgressUpdated,
@@ -392,6 +395,10 @@ export function BookDetailModal({
                   Reset Progress
                 </button>
               </div>
+            )}
+
+            {resolvedItemId && (
+              <ListeningSessionHistory key={resolvedItemId} itemId={resolvedItemId} isOnline={isOnline} />
             )}
 
             {progressNotice && (

@@ -1983,6 +1983,7 @@ export function App() {
               (selectedBook.libraryItemId ??
                 selectedBook.defaultEdition.libraryItemId)
           }
+          isOnline={isOnline}
           downloadProgress={downloadProgress}
           onCancelDownload={handleCancelDownload}
           onProgressUpdated={() => void refreshHome()}
@@ -1995,6 +1996,7 @@ export function App() {
           session={session}
           liveUpdate={livePlayback?.session === session ? livePlayback.event : undefined}
           preferences={preferences}
+          onUpdatePreferences={handleUpdatePreferences}
           theme={resolvedTheme}
           expanded={playerExpanded}
           onExpandedChange={setPlayerExpanded}

@@ -1,4 +1,7 @@
+import { useState } from 'react';
 import {
+  ChartNoAxesColumnIncreasing,
+  ChevronRight,
   Check,
   HardDrive,
   LogOut,
@@ -10,6 +13,7 @@ import {
   User,
   WifiOff,
 } from 'lucide-react';
+import { DEFAULT_SLEEP_TIMER_PREFERENCES } from '@audiostream/shared';
 import type {
   AuthUser,
   OfflineDownloadRecord,
@@ -19,6 +23,8 @@ import type {
 } from '@audiostream/shared';
 import { formatBytes } from '../offline/downloadManager';
 import { AuthSessions } from './AuthSessions';
+import { SleepTimerSettings } from './SleepTimerSettings';
+import { StatsView } from './StatsView';
 
 interface SettingsViewProps {
   user: AuthUser;
@@ -63,6 +69,11 @@ export function SettingsView({
   onLogout,
   onSignedOut,
 }: SettingsViewProps) {
+  const [showStats, setShowStats] = useState(false);
+  if (showStats) {
+    return <StatsView isOnline={isOnline} onBack={() => setShowStats(false)} />;
+  }
+
   return (
     <div className="space-y-6 pb-8">
       <div className="flex items-center justify-between">
@@ -95,6 +106,16 @@ export function SettingsView({
           Sign out
         </button>
       </section>
+
+      <button
+        type="button"
+        onClick={() => setShowStats(true)}
+        className="flex w-full items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-left text-sm font-semibold cursor-pointer"
+      >
+        <ChartNoAxesColumnIncreasing className="h-5 w-5 text-[var(--accent)]" aria-hidden="true" />
+        Listening Stats
+        <ChevronRight className="ml-auto h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+      </button>
 
       <AuthSessions isOnline={isOnline} onSignedOut={onSignedOut} />
 
@@ -249,6 +270,12 @@ export function SettingsView({
           />
         </label>
       </section>
+
+      <SleepTimerSettings
+        key={JSON.stringify(preferences.sleepTimer)}
+        settings={preferences.sleepTimer ?? DEFAULT_SLEEP_TIMER_PREFERENCES}
+        onSave={(sleepTimer) => onUpdatePreferences({ sleepTimer })}
+      />
 
       {/* Offline Storage */}
       <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">

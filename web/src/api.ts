@@ -11,6 +11,8 @@ import type {
   HomeFeed,
   ItemProgressUpdate,
   LibraryItem,
+  ListeningSessionsPage,
+  ListeningStats,
   PlaybackSession,
   PlayQueueItem,
   PlayQueueSource,
@@ -22,6 +24,7 @@ import type {
   SyncReconcileResponse,
   UserPreferences,
   UserPreferencesPatch,
+  YearListeningStats,
 } from '@audiostream/shared';
 
 export const AUTH_EXPIRED_EVENT = 'audiostream:auth-expired';
@@ -68,6 +71,15 @@ export const api = {
     jsonFetch<{ signedOut: boolean }>(
       `/api/auth/sessions/${encodeURIComponent(id)}`,
       { method: 'DELETE' }
+    ),
+  listeningStats: (signal: AbortSignal) =>
+    jsonFetch<ListeningStats>('/api/stats/listening', { signal, cache: 'no-store' }),
+  yearListeningStats: (year: number, signal: AbortSignal) =>
+    jsonFetch<YearListeningStats>(`/api/stats/year/${year}`, { signal, cache: 'no-store' }),
+  itemListeningSessions: (itemId: string, page: number, signal: AbortSignal) =>
+    jsonFetch<ListeningSessionsPage>(
+      `/api/stats/items/${encodeURIComponent(itemId)}/sessions?page=${page}`,
+      { signal, cache: 'no-store' }
     ),
   home: () => jsonFetch<HomeFeed>('/api/home'),
   browse: () => jsonFetch<BrowseFeed>('/api/browse'),
