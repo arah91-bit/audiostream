@@ -70,7 +70,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
     });
   });
 
-  it('persists partial updates per user and isolates users from each other', async () => {
+  it.each(['light', 'system'])('persists a %s theme across partial updates for the same user', async (theme) => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
     const app = await buildApp({ config, db });
@@ -83,11 +83,11 @@ describe('preferences routes (SQLite + app.inject)', () => {
       method: 'PUT',
       url: '/api/preferences',
       headers: { cookie: aliceCookie },
-      payload: { theme: 'light', defaultSpeed: 1.5 },
+      payload: { theme, defaultSpeed: 1.5 },
     });
     expect(putTheme.statusCode).toBe(200);
     const body1 = putTheme.json();
-    expect(body1.preferences.theme).toBe('light');
+    expect(body1.preferences.theme).toBe(theme);
     expect(body1.preferences.defaultSpeed).toBe(1.5);
     expect(body1.preferences.skipForwardSeconds).toBe(30);
     expect(body1.preferences.skipBackSeconds).toBe(15);
@@ -101,7 +101,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
     });
     expect(putSkips.statusCode).toBe(200);
     expect(putSkips.json().preferences).toMatchObject({
-      theme: 'light',
+      theme,
       defaultSpeed: 1.5,
       skipForwardSeconds: 45,
       skipBackSeconds: 10,
@@ -115,7 +115,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
     });
     expect(aliceGet.statusCode).toBe(200);
     expect(aliceGet.json().preferences).toMatchObject({
-      theme: 'light',
+      theme,
       defaultSpeed: 1.5,
       skipForwardSeconds: 45,
       skipBackSeconds: 10,

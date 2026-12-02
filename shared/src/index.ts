@@ -147,7 +147,11 @@ export interface PlaybackSession {
   tracks: AudioTrack[];
 }
 
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = 'dark' | 'light' | 'system';
+
+export function isThemeMode(value: unknown): value is ThemeMode {
+  return value === 'dark' || value === 'light' || value === 'system';
+}
 
 export interface UserPreferences {
   theme: ThemeMode;

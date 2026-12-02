@@ -394,6 +394,40 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(screen.getByText(/appearance/i)).toBeInTheDocument();
   });
 
+  it('follows live system appearance changes until a manual theme is selected', async () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal('matchMedia', () => media);
+    const { getPrefs } = stubApiFetch({ theme: 'dark' });
+    const user = userEvent.setup();
+
+    try {
+      render(<App />);
+      await user.click(await screen.findByRole('button', { name: /^settings$/i }));
+      const systemButton = screen.getByRole('button', { name: /^system$/i });
+      await user.click(systemButton);
+      await waitFor(() => expect(getPrefs().theme).toBe('system'));
+      expect(systemButton).toHaveAttribute('aria-pressed', 'true');
+      expect(document.documentElement.dataset.theme).toBe('dark');
+
+      act(() => {
+        media.matches = true;
+        media.dispatchEvent(new Event('change'));
+      });
+      expect(document.documentElement.dataset.theme).toBe('light');
+      expect(getPrefs().theme).toBe('system');
+
+      await user.click(screen.getByRole('button', { name: /^light$/i }));
+      act(() => {
+        media.matches = false;
+        media.dispatchEvent(new Event('change'));
+      });
+      expect(document.documentElement.dataset.theme).toBe('light');
+      expect(getPrefs().theme).toBe('light');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('loads user theme on session start and switches themes and playback defaults without reload', async () => {
     const { fetchMock, getPrefs } = stubApiFetch({ theme: 'light', defaultSpeed: 1.25 });
     const user = userEvent.setup();

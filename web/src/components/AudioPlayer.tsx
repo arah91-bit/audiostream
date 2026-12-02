@@ -36,6 +36,7 @@ import {
   type AmbientAccent,
 } from '../ambientColor';
 import { api, formatTimestamp } from '../api';
+import type { ResolvedTheme } from '../theme';
 import type { ActivePlaybackState } from './BottomNav';
 import {
   usePlaybackSessionSync,
@@ -46,6 +47,7 @@ interface Props {
   session: PlaybackSession;
   onClose: () => void;
   preferences?: UserPreferences;
+  theme?: ResolvedTheme;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
   onPlaybackStateChange?: (state: ActivePlaybackState) => void;
@@ -73,6 +75,7 @@ export function AudioPlayer({
   session,
   onClose,
   preferences,
+  theme = 'dark',
   expanded: controlledExpanded,
   onExpandedChange,
   onPlaybackStateChange,
@@ -128,18 +131,18 @@ export function AudioPlayer({
   const [sleepUntilMs, setSleepUntilMs] = useState<number | null>(null);
   const [sleepEndOfChapter, setSleepEndOfChapter] = useState(false);
   const [ambient, setAmbient] = useState<AmbientAccent>(() =>
-    getFallbackAmbientAccent(session.coverUrl)
+    getFallbackAmbientAccent(session.coverUrl, theme)
   );
 
   const pendingSeekRef = useRef<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    const initial = getFallbackAmbientAccent(session.coverUrl);
+    const initial = getFallbackAmbientAccent(session.coverUrl, theme);
     setAmbient(initial);
     applyAmbientAccent(initial);
 
-    void extractAmbientAccent(session.coverUrl).then((extracted) => {
+    void extractAmbientAccent(session.coverUrl, theme).then((extracted) => {
       if (cancelled) return;
       setAmbient(extracted);
       applyAmbientAccent(extracted);
@@ -149,7 +152,7 @@ export function AudioPlayer({
       cancelled = true;
       applyAmbientAccent(null);
     };
-  }, [session.coverUrl]);
+  }, [session.coverUrl, theme]);
 
   useEffect(() => {
     setShowBookmarks(false);
@@ -734,7 +737,7 @@ export function AudioPlayer({
                       }}
                       placeholder="Search catalog to add..."
                       aria-label="Search catalog to add to queue"
-                      className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                      className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
                     />
                     <button
                       type="submit"
@@ -752,7 +755,7 @@ export function AudioPlayer({
                   {queueSearchResults && (
                     <div className="space-y-1.5 rounded-xl bg-[var(--bg-surface)]/50 border border-[var(--border-subtle)] p-2">
                       {queueSearchResults.length === 0 ? (
-                        <p className="text-xs text-[var(--text-muted)] py-2 text-center">
+                        <p className="text-xs text-[var(--text-secondary)] py-2 text-center">
                           No matching books found.
                         </p>
                       ) : (
@@ -796,7 +799,7 @@ export function AudioPlayer({
               )}
 
               {queue.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)] py-8 text-center">
+                <p className="text-xs text-[var(--text-secondary)] py-8 text-center">
                   Play queue is empty. Add books with + Queue or start a series.
                 </p>
               ) : (
@@ -852,7 +855,7 @@ export function AudioPlayer({
                                   }`
                                 : ''}
                             </p>
-                            <p className="text-[11px] text-[var(--text-muted)]">
+                            <p className="text-[11px] text-[var(--text-secondary)]">
                               {owned ? 'In Library' : 'On Demand'}
                             </p>
                           </div>
@@ -881,7 +884,7 @@ export function AudioPlayer({
                             type="button"
                             onClick={() => onRemoveFromQueue?.(item.book.id)}
                             aria-label={`Remove ${item.book.title} from queue`}
-                            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
+                            className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-red-400 cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -898,7 +901,7 @@ export function AudioPlayer({
                 <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
                   Bookmarks ({bookmarks.length})
                 </h3>
-                <span className="text-xs text-[var(--text-muted)]">
+                <span className="text-xs text-[var(--text-secondary)]">
                   Now at {formatTimestamp(globalTime)}
                 </span>
               </div>
@@ -910,7 +913,7 @@ export function AudioPlayer({
                   onChange={(e) => setBookmarkTitle(e.target.value)}
                   placeholder={`Note at ${formatTimestamp(globalTime)}`}
                   aria-label="Bookmark title"
-                  className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
                 />
                 <button
                   type="submit"
@@ -931,11 +934,11 @@ export function AudioPlayer({
               )}
 
               {bookmarksLoading ? (
-                <p className="text-xs text-[var(--text-muted)] py-4 text-center">
+                <p className="text-xs text-[var(--text-secondary)] py-4 text-center">
                   Loading bookmarks...
                 </p>
               ) : bookmarks.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)] py-4 text-center">
+                <p className="text-xs text-[var(--text-secondary)] py-4 text-center">
                   No bookmarks yet
                 </p>
               ) : (
@@ -967,7 +970,7 @@ export function AudioPlayer({
                         type="button"
                         onClick={() => handleDeleteBookmark(bm.time)}
                         aria-label={`Delete bookmark ${bm.title}`}
-                        className="p-2 text-[var(--text-muted)] hover:text-red-400 cursor-pointer shrink-0"
+                        className="p-2 text-[var(--text-secondary)] hover:text-red-400 cursor-pointer shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
