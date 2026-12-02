@@ -129,6 +129,7 @@ export interface AudioTrack {
   duration: number;
   mimeType: string;
   streamUrl: string;
+  sizeBytes?: number;
 }
 
 export interface PlaybackSession {

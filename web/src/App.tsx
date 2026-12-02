@@ -181,6 +181,7 @@ export function App() {
     null
   );
   const [downloadProgress, setDownloadProgress] = useState(0);
+  const downloadControllerRef = useRef<AbortController | null>(null);
   const [storageUsage, setStorageUsage] = useState<{
     totalBytes: number;
     downloadCount: number;
@@ -239,6 +240,18 @@ export function App() {
   const queueOverriddenRef = useRef<boolean>(queueOverridden);
   queueOverriddenRef.current = queueOverridden;
   const preGrabbedBookIdsRef = useRef<Set<string>>(new Set());
+
+  const handleCancelDownload = useCallback(() => {
+    downloadControllerRef.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('pagehide', handleCancelDownload);
+    return () => {
+      window.removeEventListener('pagehide', handleCancelDownload);
+      handleCancelDownload();
+    };
+  }, [handleCancelDownload]);
 
   useEffect(() => {
     applyTheme(preferences.theme);
@@ -1108,7 +1121,7 @@ export function App() {
   }
 
   async function handleDownloadItem(itemId: string, book?: CatalogBook | null) {
-    if (!user) return;
+    if (!user || downloadControllerRef.current) return;
     const matchingSession =
       session?.libraryItemId === itemId ? session : null;
     const sessionAuthors = matchingSession
@@ -1165,6 +1178,8 @@ export function App() {
       editions: [],
     };
 
+    const controller = new AbortController();
+    downloadControllerRef.current = controller;
     setDownloadingItemId(itemId);
     setDownloadProgress(0);
     try {
@@ -1172,7 +1187,8 @@ export function App() {
         user.id,
         targetBook,
         itemId,
-        (pct) => setDownloadProgress(pct)
+        setDownloadProgress,
+        controller.signal
       );
       setDownloads((prev) => {
         const next = [
@@ -1185,9 +1201,14 @@ export function App() {
       setNotice(`Downloaded "${record.book.title}" for offline playback.`);
       setTimeout(() => setNotice(null), 2500);
     } catch {
-      setNotice('Failed to download audiobook for offline playback.');
+      setNotice(
+        controller.signal.aborted
+          ? 'Offline download cancelled.'
+          : 'Failed to download audiobook for offline playback.'
+      );
       setTimeout(() => setNotice(null), 2500);
     } finally {
+      downloadControllerRef.current = null;
       setDownloadingItemId(null);
       setDownloadProgress(0);
     }
@@ -1535,6 +1556,7 @@ export function App() {
   }
 
   const handleSignedOut = useCallback(() => {
+    handleCancelDownload();
     grabCleanupRef.current?.();
     for (const cleanup of preGrabCleanupsRef.current.values()) {
       cleanup();
@@ -1551,7 +1573,7 @@ export function App() {
     setSession(null);
     setPlayerExpanded(false);
     setActiveTab('home');
-  }, []);
+  }, [handleCancelDownload]);
 
   useEffect(() => {
     window.addEventListener(AUTH_EXPIRED_EVENT, handleSignedOut);
@@ -1850,6 +1872,7 @@ export function App() {
                 selectedBook.defaultEdition.libraryItemId)
           }
           downloadProgress={downloadProgress}
+          onCancelDownload={handleCancelDownload}
           onProgressUpdated={() => void refreshHome()}
         />
       )}
@@ -1888,6 +1911,7 @@ export function App() {
           )}
           downloading={downloadingItemId === session.libraryItemId}
           downloadProgress={downloadProgress}
+          onCancelDownload={handleCancelDownload}
           onDownload={(id) => void handleDownloadItem(id)}
           onOfflineProgress={handleOfflineProgress}
           onClose={() => {

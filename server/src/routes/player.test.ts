@@ -263,6 +263,7 @@ describe('player download proxy routes (app.inject)', () => {
           duration: 3600,
           mimeType: 'audio/mp4',
           streamUrl: '/api/player/stream/item-1/ino-1',
+          sizeBytes: 500000000,
         },
       ],
     };
@@ -274,7 +275,14 @@ describe('player download proxy routes (app.inject)', () => {
         duration: 3600,
         metadata: { title: 'Book One', authorName: 'Author' },
         chapters: [],
-        tracks: [{ index: 0, ino: 'ino-1', startOffset: 0, duration: 3600, mimeType: 'audio/mp4' }],
+        tracks: [{
+          index: 0,
+          ino: 'ino-1',
+          startOffset: 0,
+          duration: 3600,
+          mimeType: 'audio/mp4',
+          metadata: { size: 500000000 },
+        }],
       },
     }));
     vi.stubGlobal('fetch', fetchAbs);
