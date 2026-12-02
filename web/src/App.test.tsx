@@ -359,6 +359,87 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
   return { fetchMock, getPrefs: () => prefs };
 }
 
+describe('Finished audiobook playback', () => {
+  it.each([
+    { title: 'Closing Credits', time: 3350 },
+    { title: 'Chapter 20', time: 3560 },
+  ])('marks a LibraryItem finished when playback stops at $time in $title', async ({ title, time }) => {
+    const { fetchMock } = stubApiFetch();
+    const handleOtherRequests = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/player/item-1/play') {
+        return Response.json({
+          session: {
+            ...makePlaybackSession(),
+            chapters: [
+              { id: 0, start: 0, end: 3300, title: 'Chapter 1' },
+              { id: 1, start: 3300, end: 3600, title },
+            ],
+          },
+        });
+      }
+      return handleOtherRequests(input, init);
+    });
+
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: /Mistborn: The Final Empire/i }));
+    const audio = await waitFor(() => {
+      const element = container.querySelector('audio');
+      expect(element).toBeInTheDocument();
+      return element!;
+    });
+
+    fireEvent.play(audio);
+    audio.currentTime = time;
+    fireEvent.timeUpdate(audio);
+    fireEvent.pause(audio);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/items/item-1/progress/finish',
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(screen.queryByRole('heading', { name: 'Continue Listening' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('keeps paused near-end playback in Continue Listening when the listener turns off auto-finish', async () => {
+    const { fetchMock, getPrefs } = stubApiFetch();
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    await screen.findByRole('heading', { name: 'Continue Listening' });
+    await user.click(screen.getByRole('button', { name: /^settings$/i }));
+
+    const autoFinish = screen.getByRole('checkbox', { name: /auto-finish near the end/i });
+    expect(autoFinish).toBeChecked();
+    await user.click(autoFinish);
+    expect(autoFinish).not.toBeChecked();
+    expect(getPrefs().autoFinishNearEnd).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: /^home$/i }));
+    await user.click(await screen.findByRole('button', { name: /Mistborn: The Final Empire/i }));
+    const audio = await waitFor(() => {
+      const element = container.querySelector('audio');
+      expect(element).toBeInTheDocument();
+      return element!;
+    });
+    fireEvent.play(audio);
+    audio.currentTime = 3560;
+    fireEvent.timeUpdate(audio);
+    fireEvent.pause(audio);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/player/session/sess-1/sync',
+        expect.objectContaining({ method: 'POST' })
+      );
+    });
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/items/item-1/progress/finish', expect.anything());
+    expect(screen.getByRole('heading', { name: 'Continue Listening' })).toBeInTheDocument();
+  });
+});
+
 describe('App phone-first shell, navigation, and themes', () => {
   it('renders a 5-slot bottom navigation bar and switches between Home, Browse, Saved, and Settings', async () => {
     stubApiFetch();

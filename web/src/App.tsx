@@ -63,6 +63,7 @@ function makeDefaultPreferences(): UserPreferences {
     defaultSpeed: 1,
     skipForwardSeconds: 30,
     skipBackSeconds: 15,
+    autoFinishNearEnd: true,
     updatedAt: 0,
   };
 }
@@ -872,6 +873,7 @@ export function App() {
     currentTime: number;
     timeListened: number;
     duration: number;
+    isFinished?: boolean;
   }) {
     if (!user) return;
     const now = Date.now();
@@ -883,9 +885,31 @@ export function App() {
       currentTime: info.currentTime,
       timeListened: info.timeListened,
       duration: info.duration,
+      isFinished: info.isFinished,
       timestamp: now,
     });
     setPendingSyncCount(next.length);
+  }
+
+  function handlePlaybackFinished(itemId: string) {
+    const removeFinishedItem = (feed: HomeFeed | null) => feed && {
+      ...feed,
+      continueListening: feed.continueListening.filter((item) => item.id !== itemId),
+    };
+    setHome(removeFinishedItem);
+    if (!user) return;
+
+    const snapshot = readOfflineSnapshot(user.id);
+    const nextDownloads = snapshot.downloads.map((download) =>
+      download.libraryItemId === itemId
+        ? { ...download, session: { ...download.session, currentTime: 0 } }
+        : download
+    );
+    writeOfflineSnapshot(user.id, {
+      home: removeFinishedItem(snapshot.home),
+      downloads: nextDownloads,
+    });
+    setDownloads(nextDownloads);
   }
 
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
@@ -1313,6 +1337,7 @@ export function App() {
 
       {session && (
         <AudioPlayer
+          key={session.sessionId}
           session={session}
           preferences={preferences}
           expanded={playerExpanded}
@@ -1326,6 +1351,8 @@ export function App() {
           onPlayQueueItem={handlePlayQueueItem}
           onNearEnd={handleNearEnd}
           onBookEnded={handleBookEnded}
+          onFinished={handlePlaybackFinished}
+          onRestart={() => void playLibraryItem(session.libraryItemId, null, { skipAutoSeries: true })}
           isDownloaded={downloads.some(
             (d) => d.libraryItemId === session.libraryItemId
           )}

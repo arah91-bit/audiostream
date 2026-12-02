@@ -34,7 +34,9 @@ export async function flushOfflineSync({
   for (const mutation of mutations) {
     if (mutation.type === 'playback_progress') {
       try {
-        if (mutation.sessionId && !mutation.sessionId.startsWith('offline-')) {
+        if (mutation.isFinished) {
+          await api.markFinished(mutation.libraryItemId);
+        } else if (mutation.sessionId && !mutation.sessionId.startsWith('offline-')) {
           await api.syncSession(
             mutation.sessionId,
             mutation.currentTime,
@@ -49,6 +51,10 @@ export async function flushOfflineSync({
           );
         }
       } catch {
+        if (mutation.isFinished) {
+          remaining.push(mutation);
+          continue;
+        }
         // Fallback to direct item progress sync if session expired
         try {
           await api.syncItemProgress(

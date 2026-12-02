@@ -71,7 +71,8 @@ export function registerPlayerRoutes(
       try {
         const session = await abs.startPlayback(
           request.session!.absToken,
-          request.params.itemId
+          request.params.itemId,
+          { restartFinished: true }
         );
         savedStore?.clearUnstartedGrabByLibraryItemId(
           request.session!.user.id,

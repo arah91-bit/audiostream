@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { CatalogBook, GrabJob, PlaybackSession } from '@audiostream/shared';
 import { buildApp } from '../app.js';
-import type { AbsClient } from '../clients/abs.js';
+import { AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import { SavedStore } from '../db/saved-store.js';
 import { openDatabase } from '../db/sqlite.js';
@@ -69,6 +69,51 @@ describe('player download proxy routes (app.inject)', () => {
   afterEach(async () => {
     while (apps.length > 0) {
       await apps.pop()?.close();
+    }
+  });
+
+  it.each([
+    { currentTime: 1300, isFinished: true },
+    { currentTime: 3598, isFinished: false },
+  ])('starts a finished or nearly ended LibraryItem from 0:00 (%j)', async (progress) => {
+    const config = makeTestConfig();
+    const fetchAbs = vi.fn(async (input: string, init?: RequestInit) => {
+      const pathname = new URL(input).pathname;
+      if (pathname === '/api/me/progress/item-1' && !init?.method) {
+        return Response.json({ libraryItemId: 'item-1', duration: 3600, ...progress });
+      }
+      if (pathname === '/api/items/item-1/play' && init?.method === 'POST') {
+        return Response.json({
+          id: 'sess-1',
+          libraryItemId: 'item-1',
+          duration: 3600,
+          currentTime: progress.currentTime,
+        });
+      }
+      if (pathname === '/api/me/progress/item-1' && init?.method === 'PATCH') {
+        return new Response(null, { status: 200 });
+      }
+      throw new Error(`Unexpected Audiobookshelf request: ${pathname}`);
+    });
+    vi.stubGlobal('fetch', fetchAbs);
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: new AbsClient(config.absUrl, config.absLibraryId),
+    });
+    apps.push(app);
+
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/player/item-1/play',
+        headers: { cookie: authCookie(config) },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ session: { currentTime: 0 } });
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

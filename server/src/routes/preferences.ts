@@ -55,6 +55,13 @@ function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: stri
     patch.skipBackSeconds = raw.skipBackSeconds;
   }
 
+  if (raw.autoFinishNearEnd !== undefined) {
+    if (typeof raw.autoFinishNearEnd !== 'boolean') {
+      return { error: 'autoFinishNearEnd must be a boolean' };
+    }
+    patch.autoFinishNearEnd = raw.autoFinishNearEnd;
+  }
+
   return { patch };
 }
 

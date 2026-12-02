@@ -65,6 +65,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
         defaultSpeed: 1,
         skipForwardSeconds: 30,
         skipBackSeconds: 15,
+        autoFinishNearEnd: true,
         updatedAt: 0,
       },
     });
@@ -83,7 +84,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
       method: 'PUT',
       url: '/api/preferences',
       headers: { cookie: aliceCookie },
-      payload: { theme: 'light', defaultSpeed: 1.5 },
+      payload: { theme: 'light', defaultSpeed: 1.5, autoFinishNearEnd: false },
     });
     expect(putTheme.statusCode).toBe(200);
     const body1 = putTheme.json();
@@ -105,6 +106,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
       defaultSpeed: 1.5,
       skipForwardSeconds: 45,
       skipBackSeconds: 10,
+      autoFinishNearEnd: false,
     });
 
     // Alice's GET reflects persisted values
@@ -119,6 +121,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
       defaultSpeed: 1.5,
       skipForwardSeconds: 45,
       skipBackSeconds: 10,
+      autoFinishNearEnd: false,
     });
 
     // Bob still has default preferences
@@ -133,6 +136,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
       defaultSpeed: 1,
       skipForwardSeconds: 30,
       skipBackSeconds: 15,
+      autoFinishNearEnd: true,
       updatedAt: 0,
     });
   });

@@ -52,6 +52,8 @@ interface Props {
   onPlayQueueItem?: (item: PlayQueueItem) => void;
   onNearEnd?: (info: { globalTime: number; duration: number }) => void;
   onBookEnded?: () => void;
+  onFinished?: (libraryItemId: string) => void;
+  onRestart?: () => void;
   isDownloaded?: boolean;
   downloading?: boolean;
   downloadProgress?: number;
@@ -62,11 +64,28 @@ interface Props {
     currentTime: number;
     timeListened: number;
     duration: number;
+    isFinished?: boolean;
   }) => void;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const SLEEP_PRESETS_MINUTES = [15, 30, 45, 60];
+const CLOSING_CHAPTER = /^(?:chapter \d+\s*[:.-]\s*)?(?:(?:closing|end(?:ing)?|final)\s+)?(?:credits?|outro)\b/i;
+
+function shouldAutoFinish(session: PlaybackSession, time: number) {
+  const lastChapter = session.chapters.at(-1);
+  const inClosingChapter =
+    lastChapter &&
+    time >= lastChapter.start &&
+    time < lastChapter.end &&
+    CLOSING_CHAPTER.test(lastChapter.title.trim());
+  return (
+    time > 0 &&
+    (inClosingChapter ||
+      (session.duration > 0 &&
+        session.duration - time <= Math.min(60, session.duration * 0.02)))
+  );
+}
 
 export function AudioPlayer({
   session,
@@ -83,6 +102,8 @@ export function AudioPlayer({
   onPlayQueueItem,
   onNearEnd,
   onBookEnded,
+  onFinished,
+  onRestart,
   isDownloaded = false,
   downloading = false,
   downloadProgress = 0,
@@ -130,6 +151,8 @@ export function AudioPlayer({
 
   const lastSyncTimeRef = useRef(Date.now());
   const pendingSeekRef = useRef<number | null>(null);
+  const progressSyncRef = useRef(Promise.resolve());
+  const finishedSyncRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -252,36 +275,42 @@ export function AudioPlayer({
   const activeChapter =
     activeChapterIndex >= 0 ? session.chapters[activeChapterIndex] : null;
 
-  function syncProgress(time: number) {
+  function syncProgress(time: number, isFinished = false) {
+    if (finishedSyncRef.current) return;
+
     const now = Date.now();
     const listened = Math.max(0, (now - lastSyncTimeRef.current) / 1000);
     lastSyncTimeRef.current = now;
     const isOffline =
       (typeof navigator !== 'undefined' && navigator.onLine === false) ||
       session.sessionId.startsWith('offline-');
+    const queueProgress = () => onOfflineProgress?.({
+      libraryItemId: session.libraryItemId,
+      sessionId: session.sessionId,
+      currentTime: time,
+      timeListened: listened,
+      duration: session.duration,
+      ...(isFinished && { isFinished }),
+    });
 
     if (isOffline) {
-      onOfflineProgress?.({
-        libraryItemId: session.libraryItemId,
-        sessionId: session.sessionId,
-        currentTime: time,
-        timeListened: listened,
-        duration: session.duration,
-      });
-      return;
+      queueProgress();
+      if (isFinished) finishedSyncRef.current = Promise.resolve();
+    } else {
+      progressSyncRef.current = progressSyncRef.current
+        .then(async () => {
+          if (isFinished) {
+            await api.syncSession(session.sessionId, time, listened, session.duration)
+              .catch(() => {});
+            await api.markFinished(session.libraryItemId);
+          } else {
+            await api.syncSession(session.sessionId, time, listened, session.duration);
+          }
+        })
+        .catch(queueProgress);
+      if (isFinished) finishedSyncRef.current = progressSyncRef.current;
     }
-
-    void api
-      .syncSession(session.sessionId, time, listened, session.duration)
-      .catch(() => {
-        onOfflineProgress?.({
-          libraryItemId: session.libraryItemId,
-          sessionId: session.sessionId,
-          currentTime: time,
-          timeListened: listened,
-          duration: session.duration,
-        });
-      });
+    if (isFinished) onFinished?.(session.libraryItemId);
   }
 
   function seekToGlobal(targetTime: number) {
@@ -303,19 +332,27 @@ export function AudioPlayer({
     syncProgress(clamped);
   }
 
-  async function togglePlay() {
+  async function resumePlayback() {
+    if (finishedSyncRef.current && onRestart) {
+      await finishedSyncRef.current;
+      onRestart();
+      return;
+    }
+    try {
+      await audioRef.current?.play();
+      setNeedsTapToPlay(false);
+    } catch {
+      setNeedsTapToPlay(true);
+    }
+  }
+
+  function togglePlay() {
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
-      try {
-        await audio.play();
-        setNeedsTapToPlay(false);
-      } catch {
-        setNeedsTapToPlay(true);
-      }
+      void resumePlayback();
     } else {
       audio.pause();
-      syncProgress(globalTime);
     }
   }
 
@@ -323,6 +360,7 @@ export function AudioPlayer({
   useEffect(() => {
     setGlobalTime(session.currentTime);
     lastSyncTimeRef.current = Date.now();
+    finishedSyncRef.current = null;
     const audio = audioRef.current;
     if (!audio || !activeTrack) return;
 
@@ -418,11 +456,10 @@ export function AudioPlayer({
     };
 
     safeSetHandler('play', () => {
-      void audioRef.current?.play().then(() => setNeedsTapToPlay(false)).catch(() => setNeedsTapToPlay(true));
+      void resumePlayback();
     });
     safeSetHandler('pause', () => {
       audioRef.current?.pause();
-      syncProgress(globalTime);
     });
     safeSetHandler('seekbackward', (details) => {
       seekToGlobal(globalTime - (details?.seekOffset ?? skipBackSeconds));
@@ -527,8 +564,11 @@ export function AudioPlayer({
           setNeedsTapToPlay(false);
           lastSyncTimeRef.current = Date.now();
         }}
-        onPause={() => {
+        onPause={(event) => {
           setPlaying(false);
+          if (event.currentTarget.ended || !activeTrack) return;
+          const time = activeTrack.startOffset + event.currentTarget.currentTime;
+          syncProgress(time, preferences?.autoFinishNearEnd !== false && shouldAutoFinish(session, time));
         }}
         onEnded={() => {
           const next = session.tracks[activeTrackIndex + 1];
@@ -538,7 +578,7 @@ export function AudioPlayer({
             setTimeout(() => void audioRef.current?.play(), 50);
           } else {
             setPlaying(false);
-            syncProgress(session.duration);
+            syncProgress(session.duration, true);
             onBookEnded?.();
           }
         }}

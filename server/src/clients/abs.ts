@@ -1,3 +1,4 @@
+import { isAtPlaybackEnd } from '@audiostream/shared';
 import type {
   AudioBookmark,
   AuthUser,
@@ -118,6 +119,15 @@ export class AbsClient {
     return map;
   }
 
+  async getItemProgress(token: string, itemId: string): Promise<AbsUserProgress | null> {
+    const res = await fetch(
+      `${this.baseUrl}/api/me/progress/${encodeURIComponent(itemId)}`,
+      { headers: this.headers(token) }
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as AbsUserProgress;
+  }
+
   async getHomeShelves(token: string): Promise<{
     continueListening: LibraryItem[];
     recentlyAdded: LibraryItem[];
@@ -143,9 +153,9 @@ export class AbsClient {
       shelves.find((s) => s.id === 'recently-added')?.entities ?? [];
 
     return {
-      continueListening: continueRaw.map((item) =>
-        mapAbsItem(item, progressMap)
-      ),
+      continueListening: continueRaw
+        .filter((item) => !progressMap.get(item.id)?.isFinished)
+        .map((item) => mapAbsItem(item, progressMap)),
       recentlyAdded: recentRaw.map((item) => mapAbsItem(item, progressMap)),
     };
   }
@@ -188,7 +198,8 @@ export class AbsClient {
 
   async startPlayback(
     token: string,
-    itemId: string
+    itemId: string,
+    { restartFinished = false } = {}
   ): Promise<PlaybackSession> {
     const res = await fetch(`${this.baseUrl}/api/items/${itemId}/play`, {
       method: 'POST',
@@ -232,6 +243,21 @@ export class AbsClient {
       }[];
     };
 
+    const duration = data.duration ?? 0;
+    let currentTime = data.currentTime ?? 0;
+    if (restartFinished && currentTime > 0) {
+      const atEnd = isAtPlaybackEnd(currentTime, duration);
+      const progress = atEnd ? null : await this.getItemProgress(token, itemId);
+      if (atEnd || progress?.isFinished) {
+        await this.updateProgress(token, itemId, {
+          isFinished: false,
+          currentTime: 0,
+          progress: 0,
+        });
+        currentTime = 0;
+      }
+    }
+
     return {
       sessionId: data.id,
       libraryItemId: data.libraryItemId,
@@ -239,8 +265,8 @@ export class AbsClient {
       authorName: data.mediaMetadata?.authorName ?? 'Unknown Author',
       narratorName: data.mediaMetadata?.narratorName ?? null,
       coverUrl: `/api/covers/${data.libraryItemId}`,
-      duration: data.duration ?? 0,
-      currentTime: data.currentTime ?? 0,
+      duration,
+      currentTime,
       chapters: data.chapters ?? [],
       tracks: (data.audioTracks ?? []).map((t) => ({
         index: t.index,
