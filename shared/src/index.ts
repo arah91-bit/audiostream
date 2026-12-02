@@ -1,3 +1,16 @@
+export interface AuthSession {
+  id: string;
+  device: string;
+  ipAddress: string | null;
+  updatedAt: number | null;
+  current: boolean;
+}
+
+export interface AuthSessionsResponse {
+  supported: boolean;
+  sessions: AuthSession[];
+}
+
 export interface AuthUser {
   id: string;
   username: string;

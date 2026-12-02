@@ -12,6 +12,7 @@ import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
 import { openDatabase } from './db/sqlite.js';
+import { registerAuthSessionHooks } from './lib/auth-guard.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBookmarkRoutes } from './routes/bookmarks.js';
 import { registerBrowseRoutes } from './routes/browse.js';
@@ -51,6 +52,7 @@ export async function buildApp(
   });
 
   await app.register(cookie);
+  registerAuthSessionHooks(app, config);
 
   const abs = options.abs ?? new AbsClient(config.absUrl, config.absLibraryId);
   const spokarr =
