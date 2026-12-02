@@ -98,11 +98,22 @@ export const api = {
     sessionId: string,
     currentTime: number,
     timeListened: number,
-    duration: number
+    duration: number,
+    keepalive = false
   ) =>
-    jsonFetch<{ ok: boolean }>(`/api/player/session/${sessionId}/sync`, {
+    jsonFetch<{ ok: boolean }>(`/api/player/session/${encodeURIComponent(sessionId)}/sync`, {
       method: 'POST',
       body: JSON.stringify({ currentTime, timeListened, duration }),
+      keepalive,
+    }),
+  closeSession: (
+    sessionId: string,
+    progress: { currentTime: number; timeListened: number; duration: number }
+  ) =>
+    jsonFetch<{ ok: boolean }>(`/api/player/session/${encodeURIComponent(sessionId)}/close`, {
+      method: 'POST',
+      body: JSON.stringify(progress),
+      keepalive: true,
     }),
   syncItemProgress: (
     itemId: string,

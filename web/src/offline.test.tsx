@@ -289,7 +289,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
           return Response.json({ session: liveSession });
         }
         if (url === '/api/player/item-1/download-session') {
-          return Response.json({ session: liveSession });
+          return Response.json({ session: { ...liveSession, sessionId: 'offline-item-1' } });
         }
         if (url === '/api/player/download/item-1/ino-1') {
           return new Response(new Uint8Array(1024), {
@@ -306,7 +306,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
         if (url.startsWith('/api/series/')) {
           return Response.json({ series: 'Mistborn', items: [] });
         }
-        if (url === '/api/player/session/sess-live-1/sync') {
+        if (url === '/api/items/item-1/progress') {
           progressSynced = true;
           return Response.json({ ok: true });
         }
@@ -415,7 +415,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     // Reconnect: restore fetch and fire 'online' event
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/player/session/sess-live-1/sync') {
+      if (url === '/api/items/item-1/progress') {
         progressSynced = true;
         return Response.json({ ok: true });
       }
