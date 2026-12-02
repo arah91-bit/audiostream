@@ -25,7 +25,7 @@ import {
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
-import { api, formatDuration } from './api';
+import { api, ApiError, AUTH_EXPIRED_EVENT, formatDuration } from './api';
 import { AudioPlayer } from './components/AudioPlayer';
 import { BookDetailModal } from './components/BookDetailModal';
 import { CatalogCollectionView } from './components/CatalogCollectionView';
@@ -70,6 +70,7 @@ function makeDefaultPreferences(): UserPreferences {
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [authUnavailable, setAuthUnavailable] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [preferences, setPreferences] = useState<UserPreferences>(
@@ -213,25 +214,30 @@ export function App() {
     };
   }, [performReconnectSync]);
 
-  useEffect(() => {
-    api
-      .me()
-      .then((res) => {
-        setUser(res.user);
-        setLastKnownUser(res.user);
-      })
-      .catch((err) => {
-        if (isOfflineOrNetworkError(err)) {
-          const cachedUser = getLastKnownUser();
-          if (cachedUser) {
-            setUser(cachedUser);
-            return;
-          }
-        }
+  const checkAuth = useCallback(async () => {
+    setAuthChecked(false);
+    setAuthUnavailable(false);
+    try {
+      const { user } = await api.me();
+      setUser(user);
+      setLastKnownUser(user);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setLastKnownUser(null);
         setUser(null);
-      })
-      .finally(() => setAuthChecked(true));
+      } else {
+        const cachedUser = getLastKnownUser();
+        setUser(cachedUser);
+        setAuthUnavailable(!cachedUser);
+      }
+    } finally {
+      setAuthChecked(true);
+    }
   }, []);
+
+  useEffect(() => {
+    void checkAuth();
+  }, [checkAuth]);
 
   useEffect(() => {
     if (!user) return;
@@ -1031,8 +1037,8 @@ export function App() {
     }
   }
 
-  async function handleLogout() {
-    await api.logout().catch(() => {});
+  const handleSignedOut = useCallback(() => {
+    setLastKnownUser(null);
     setUser(null);
     setHome(null);
     setSavedItems([]);
@@ -1043,6 +1049,20 @@ export function App() {
     setSession(null);
     setPlayerExpanded(false);
     setActiveTab('home');
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleSignedOut);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleSignedOut);
+  }, [handleSignedOut]);
+
+  async function handleLogout() {
+    try {
+      await api.logout();
+      handleSignedOut();
+    } catch {
+      setNotice('Could not sign out. Try again when Audiobookshelf is available.');
+    }
   }
 
   function handleOpenNowPlaying() {
@@ -1117,6 +1137,20 @@ export function App() {
   }
 
   if (!user) {
+    if (authUnavailable) {
+      return (
+        <div className="min-h-dvh grid place-content-center gap-4 bg-[var(--bg-app)] p-6 text-center text-[var(--text-primary)]">
+          <p role="alert">Could not reach Audiobookshelf to check your sign-in.</p>
+          <button
+            type="button"
+            onClick={() => void checkAuth()}
+            className="mx-auto rounded-xl bg-[var(--accent)] px-4 py-2 text-[var(--accent-contrast)]"
+          >
+            Try again
+          </button>
+        </div>
+      );
+    }
     return <LoginView onSuccess={setUser} />;
   }
 
@@ -1260,6 +1294,7 @@ export function App() {
             onSyncNow={() => void performReconnectSync()}
             onRemoveDownload={(id) => void handleRemoveDownload(id)}
             onLogout={() => void handleLogout()}
+            onSignedOut={handleSignedOut}
           />
         )}
           </>
