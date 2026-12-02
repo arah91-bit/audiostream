@@ -72,6 +72,30 @@ describe('offline playback progress sync', () => {
     expect(readOfflineMutations(userId)).toEqual([]);
   });
 
+  it('closes a queued PlaybackSession without applying its stale position when remote wins', async () => {
+    enqueueOfflineMutation(userId, {
+      id: 'prog-item-1',
+      type: 'playback_progress',
+      libraryItemId: 'item-1',
+      sessionId: 'live-session',
+      currentTime: 150,
+      timeListened: 25,
+      duration: 3600,
+      closeSession: true,
+      timestamp: 100,
+    });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/sync') return syncResponse();
+      if (url === '/api/player/session/live-session/close') return Response.json({ ok: true });
+      return Response.json({ progress: { currentTime: 250, lastUpdate: 200 } });
+    });
+
+    await flushOfflineSync({ userId, preferences, queue, saved: [] });
+    const close = fetch.mock.calls.find(([url]) => url === '/api/player/session/live-session/close');
+    expect(JSON.parse(String(close?.[1]?.body))).toEqual({ preserveProgress: true });
+    expect(readOfflineMutations(userId)).toEqual([]);
+  });
+
   it('keeps a queued update when the upstream position check fails', async () => {
     enqueue('unreachable', 150);
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
@@ -96,5 +120,26 @@ describe('offline playback progress sync', () => {
 
     await flushOfflineSync({ userId, preferences, queue, saved: [] });
     expect(readOfflineMutations(userId)).toMatchObject([{ libraryItemId: 'new-book', currentTime: 175 }]);
+  });
+
+  it('syncs progress queued during an earlier write even when the server timestamps that write later', async () => {
+    enqueue('new-book', 150);
+    let remote: { currentTime: number; lastUpdate: number; isFinished: boolean } | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/sync') return syncResponse();
+      if (init?.method === 'POST') {
+        const { currentTime } = JSON.parse(String(init.body));
+        if (currentTime === 150) enqueue('new-book', 175, 250);
+        remote = { currentTime, lastUpdate: 300, isFinished: false };
+        return Response.json({ ok: true });
+      }
+      return Response.json({ progress: remote });
+    });
+
+    const params = { userId, preferences, queue, saved: [] };
+    await flushOfflineSync(params);
+    await flushOfflineSync(params);
+    expect(remote).toMatchObject({ currentTime: 175 });
+    expect(readOfflineMutations(userId)).toEqual([]);
   });
 });

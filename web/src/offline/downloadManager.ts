@@ -203,9 +203,10 @@ export function getOfflinePlaybackSession(
   const record = snap.downloads.find((d) => d.libraryItemId === libraryItemId);
   if (!record) return null;
 
-  const queued = readOfflineMutations(userId).slice().reverse().find(
-    (mutation) => 'libraryItemId' in mutation && mutation.libraryItemId === libraryItemId
-  );
+  const queued = readOfflineMutations(userId)
+    .filter((mutation) => 'libraryItemId' in mutation && mutation.libraryItemId === libraryItemId)
+    .sort((left, right) => left.timestamp - right.timestamp)
+    .at(-1);
   const homeProgress = snap.home?.continueListening.find((item) => item.id === libraryItemId)?.progress;
   let resumeTime = record.session.currentTime;
   let positionUpdatedAt = record.session.positionUpdatedAt ?? 0;

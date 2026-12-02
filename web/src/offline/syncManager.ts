@@ -49,6 +49,12 @@ function sameMutation(left: OfflineMutation, right: OfflineMutation): boolean {
   return left.id === right.id && JSON.stringify(left) === JSON.stringify(right);
 }
 
+function latestItemMutation(mutations: OfflineMutation[], itemId: string): ItemMutation | undefined {
+  return mutations.reduce<ItemMutation | undefined>((latest, mutation) =>
+    'libraryItemId' in mutation && mutation.libraryItemId === itemId &&
+      (!latest || mutation.timestamp >= latest.timestamp) ? mutation : latest, undefined);
+}
+
 async function reconcileOfflineSync({
   userId, preferences, queue, saved, signal,
 }: FlushSyncParams): Promise<SyncReconcileResponse> {
@@ -67,17 +73,23 @@ async function reconcileOfflineSync({
 
   const acknowledged = new Set<OfflineMutation>();
   const sentListeningTime = new Set<PlaybackMutation>();
+  const successfulWrites = new Map<PlaybackMutation, PlaybackMutation['previousWrite']>();
   const direct: PlaybackMutation[] = [];
 
   function acknowledgeProgress(mutation: PlaybackMutation) {
     rememberDownloadedPosition(userId, mutation.libraryItemId, {
       currentTime: mutation.isFinished ? 0 : mutation.currentTime,
-      lastUpdate: mutation.timestamp,
+      lastUpdate: Math.max(mutation.timestamp, Date.now()),
+    });
+    successfulWrites.set(mutation, {
+      currentTime: mutation.currentTime,
+      isFinished: mutation.isFinished === true,
     });
     acknowledged.add(mutation);
   }
 
   for (const itemMutations of byItem.values()) {
+    itemMutations.sort((left, right) => left.timestamp - right.timestamp);
     const latest = itemMutations[itemMutations.length - 1];
     try {
       signal?.throwIfAborted();
@@ -89,6 +101,7 @@ async function reconcileOfflineSync({
         acknowledged.add(previous);
       }
 
+      if (!isLatest(latest)) continue;
       if (latest.type === 'mark_finished' || latest.type === 'reset_progress') {
         await (latest.type === 'mark_finished'
           ? api.markFinished(latest.libraryItemId)
@@ -104,8 +117,15 @@ async function reconcileOfflineSync({
 
       const { progress: remote } = await api.getItemProgress(latest.libraryItemId, signal);
       signal?.throwIfAborted();
-      if (!readOfflineMutations(userId).some((mutation) => sameMutation(mutation, latest))) continue;
-      if (shouldPullServer({ currentTime: latest.currentTime, lastUpdate: latest.timestamp }, remote)) {
+      if (!isLatest(latest)) continue;
+      const ownPreviousWrite = remote && latest.previousWrite &&
+        remote.isFinished === latest.previousWrite.isFinished &&
+        Math.abs(remote.currentTime - latest.previousWrite.currentTime) < 0.01 &&
+        (remote.lastUpdate === latest.previousWrite.lastUpdate ||
+          (latest.previousWrite.lastUpdate === undefined && latest.currentTime > remote.currentTime));
+      if (!ownPreviousWrite && shouldPullServer(
+        { currentTime: latest.currentTime, lastUpdate: latest.timestamp }, remote
+      )) {
         if (latest.closeSession && hasAbsSession(latest)) {
           await api.closeSession(latest.sessionId, { preserveProgress: true });
         }
@@ -147,11 +167,14 @@ async function reconcileOfflineSync({
     }
   }
 
-  const current = readOfflineMutations(userId);
-  const candidates = direct.filter((entry) => current.some((mutation) => sameMutation(entry, mutation)));
-  for (let start = 0; start < candidates.length; start += 50) {
+  function isLatest(mutation: ItemMutation) {
+    const current = latestItemMutation(readOfflineMutations(userId), mutation.libraryItemId);
+    return current !== undefined && sameMutation(current, mutation);
+  }
+
+  for (let start = 0; start < direct.length; start += 50) {
     signal?.throwIfAborted();
-    const group = candidates.slice(start, start + 50);
+    const group = direct.slice(start, start + 50).filter(isLatest);
     if (group.length > 1) {
       const updates = group.map(({ libraryItemId, currentTime, duration, isFinished }): ItemProgressUpdate => ({
         libraryItemId, currentTime, duration, isFinished: isFinished === true,
@@ -168,6 +191,7 @@ async function reconcileOfflineSync({
     }
     for (const mutation of group) {
       signal?.throwIfAborted();
+      if (!isLatest(mutation)) continue;
       try {
         await api.syncItemProgress(
           mutation.libraryItemId, mutation.currentTime, mutation.duration, mutation.isFinished
@@ -179,6 +203,23 @@ async function reconcileOfflineSync({
     }
   }
 
+  // A queued position created during our write can predate ABS's timestamp for that write.
+  // Only exempt the server position we can identify from this successful write.
+  await Promise.allSettled([...successfulWrites.keys()].filter((mutation) => !isLatest(mutation))
+    .map(async (mutation) => {
+      signal?.throwIfAborted();
+      const { progress } = await api.getItemProgress(mutation.libraryItemId, signal);
+      if (progress && progress.lastUpdate >= mutation.timestamp &&
+        progress.isFinished === (mutation.isFinished === true) &&
+        Math.abs(progress.currentTime - mutation.currentTime) < 0.01) {
+        successfulWrites.set(mutation, {
+          currentTime: progress.currentTime, lastUpdate: progress.lastUpdate, isFinished: progress.isFinished,
+        });
+      } else {
+        successfulWrites.set(mutation, undefined);
+      }
+    }));
+
   function removeAcknowledged() {
     const accepted = [...acknowledged];
     const remaining = readOfflineMutations(userId).flatMap<OfflineMutation>((entry) => {
@@ -187,10 +228,16 @@ async function reconcileOfflineSync({
       const sent = [...sentListeningTime].find((mutation) =>
         mutation.libraryItemId === entry.libraryItemId && mutation.sessionId === entry.sessionId
       );
-      return [sent ? { ...entry, timeListened: Math.max(0, entry.timeListened - sent.timeListened) } : entry];
+      const write = [...successfulWrites].find(([mutation]) => mutation.libraryItemId === entry.libraryItemId);
+      return [{
+        ...entry,
+        timeListened: sent ? Math.max(0, entry.timeListened - sent.timeListened) : entry.timeListened,
+        previousWrite: write?.[1] ?? entry.previousWrite,
+      }];
     });
     writeOfflineMutations(userId, remaining);
     sentListeningTime.clear();
+    successfulWrites.clear();
   }
 
   removeAcknowledged();

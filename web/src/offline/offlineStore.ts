@@ -47,6 +47,7 @@ export type OfflineMutation =
       duration: number;
       isFinished?: boolean;
       closeSession?: boolean;
+      previousWrite?: Pick<PlaybackPosition, 'currentTime'> & { lastUpdate?: number; isFinished: boolean };
       timestamp: number;
     }
   | {
@@ -253,6 +254,7 @@ export function enqueueOfflineMutation(
       ...(entry.timestamp > mutation.timestamp ? entry : mutation),
       timeListened: entry.timeListened + mutation.timeListened,
       closeSession: entry.closeSession || mutation.closeSession,
+      previousWrite: mutation.previousWrite ?? entry.previousWrite,
     };
     return false;
   });
