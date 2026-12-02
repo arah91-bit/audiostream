@@ -24,16 +24,19 @@ export interface OfflinePlaybackProgress {
   timeListened: number;
   duration: number;
   closeSession?: boolean;
+  isFinished?: boolean;
 }
 
 export function usePlaybackSessionSync(
   { sessionId, libraryItemId, currentTime, duration }: PlaybackSession,
   playing: boolean,
   refreshPosition: () => void,
-  onOfflineProgress?: (progress: OfflinePlaybackProgress) => void
+  onOfflineProgress: ((progress: OfflinePlaybackProgress) => void) | undefined,
+  shouldFinish: (time: number) => boolean,
+  onFinished?: (libraryItemId: string) => void
 ) {
-  const callbacks = useRef({ refreshPosition, onOfflineProgress });
-  callbacks.current = { refreshPosition, onOfflineProgress };
+  const callbacks = useRef({ refreshPosition, onOfflineProgress, shouldFinish, onFinished });
+  callbacks.current = { refreshPosition, onOfflineProgress, shouldFinish, onFinished };
 
   const progress = useMemo(() => {
     const isLocalSession = sessionId.startsWith('offline-');
@@ -42,6 +45,10 @@ export function usePlaybackSessionSync(
     let position = currentTime;
     let lastSentPosition = currentTime;
     let timeListened = 0;
+    let hasPlayed = false;
+    let finishedAt: number | null = null;
+    let finishConfirmed = false;
+    let lastRequest = Promise.resolve();
     let sample: { position: number; at: number; rate: number } | null = null;
 
     function recordPosition(nextPosition: number, rate: number) {
@@ -58,40 +65,57 @@ export function usePlaybackSessionSync(
       position = nextPosition;
     }
 
-    function sendProgress(time: number, close: boolean, keepalive: boolean) {
-      if (closed) return;
+    function sendProgress(time: number, close: boolean, keepalive: boolean, finish = false) {
+      if (closed || (!close && finishedAt !== null)) return lastRequest;
       closed = close;
-      position = time;
-      const update = { currentTime: time, timeListened, duration };
+      const newlyFinished = finish && finishedAt === null;
+      if (newlyFinished) {
+        finishedAt = time;
+        callbacks.current.onFinished?.(libraryItemId);
+      }
+      position = finishedAt ?? time;
+      const update = { currentTime: position, timeListened, duration };
       timeListened = 0;
 
-      if (close && isLocalSession && update.timeListened === 0 && time === lastSentPosition) return;
-      lastSentPosition = time;
+      if (close && isLocalSession && !newlyFinished && update.timeListened === 0 && position === lastSentPosition) {
+        return lastRequest;
+      }
+      lastSentPosition = position;
 
-      const enqueue = () => callbacks.current.onOfflineProgress?.({
-        ...update,
-        libraryItemId,
-        sessionId,
-        ...(close && !isLocalSession ? { closeSession: true } : {}),
-      });
+      const isFinished = finishedAt !== null;
+      const finishedLibraryItemId = isFinished && !finishConfirmed ? libraryItemId : undefined;
+      const enqueue = () => {
+        if (!isFinished && finishedAt !== null) return;
+        callbacks.current.onOfflineProgress?.({
+          ...update,
+          libraryItemId,
+          sessionId,
+          ...(close && !isLocalSession ? { closeSession: true } : {}),
+          ...(isFinished ? { isFinished: true } : {}),
+        });
+      };
       if (!navigator.onLine || isLocalSession) {
         enqueue();
-        return;
+        return lastRequest;
       }
 
       const request = close
-        ? api.closeSession(sessionId, update)
-        : api.syncSession(sessionId, time, update.timeListened, duration, keepalive);
-      void request.catch(enqueue);
+        ? api.closeSession(sessionId, { ...update, finishedLibraryItemId })
+        : api.syncSession(sessionId, position, update.timeListened, duration, keepalive, finishedLibraryItemId);
+      lastRequest = request.then(() => {
+        if (finishedLibraryItemId) finishConfirmed = true;
+      }, enqueue);
+      return lastRequest;
     }
 
     function close() {
-      sendProgress(position, true, true);
+      return sendProgress(position, true, true, hasPlayed && callbacks.current.shouldFinish(position));
     }
 
     return {
       recordPosition,
       start(position: number, rate: number) {
+        hasPlayed = true;
         if (sample) recordPosition(position, rate);
         sample = { position, at: Date.now(), rate };
       },
@@ -100,6 +124,15 @@ export function usePlaybackSessionSync(
       },
       sync(time = position, keepalive = false) {
         sendProgress(time, false, keepalive);
+      },
+      pause() {
+        return sendProgress(position, false, false, callbacks.current.shouldFinish(position));
+      },
+      finish() {
+        return sendProgress(duration, false, false, true);
+      },
+      isFinished() {
+        return finishedAt !== null;
       },
       close,
       attach() {

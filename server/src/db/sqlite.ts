@@ -24,6 +24,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
       default_speed REAL NOT NULL DEFAULT 1,
       skip_forward_seconds INTEGER NOT NULL DEFAULT 30,
       skip_back_seconds INTEGER NOT NULL DEFAULT 15,
+      auto_finish_near_end INTEGER NOT NULL DEFAULT 1,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
 
@@ -63,6 +64,11 @@ export function openDatabase(dbPath: string): DatabaseSync {
       updated_at INTEGER NOT NULL DEFAULT 0
     );
   `);
+
+  const preferenceColumns = db.prepare('PRAGMA table_info(user_preferences)').all();
+  if (!preferenceColumns.some((column) => column.name === 'auto_finish_near_end')) {
+    db.exec('ALTER TABLE user_preferences ADD COLUMN auto_finish_near_end INTEGER NOT NULL DEFAULT 1');
+  }
 
   return db;
 }

@@ -25,7 +25,7 @@ import {
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
-import { api, formatDuration } from './api';
+import { api, ApiError, AUTH_EXPIRED_EVENT, formatDuration } from './api';
 import { AudioPlayer } from './components/AudioPlayer';
 import { BookDetailModal } from './components/BookDetailModal';
 import { CatalogCollectionView } from './components/CatalogCollectionView';
@@ -63,6 +63,7 @@ function makeDefaultPreferences(): UserPreferences {
     defaultSpeed: 1,
     skipForwardSeconds: 30,
     skipBackSeconds: 15,
+    autoFinishNearEnd: true,
     updatedAt: 0,
   };
 }
@@ -135,6 +136,7 @@ function libraryItemToCatalogBook(item: LibraryItem): CatalogBook {
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [authUnavailable, setAuthUnavailable] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [preferences, setPreferences] = useState<UserPreferences>(
@@ -198,6 +200,7 @@ export function App() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [activeGrab, setActiveGrab] = useState<GrabJob | null>(null);
   const [session, setSession] = useState<PlaybackSession | null>(null);
+  const [offlineSessionLaunch, setOfflineSessionLaunch] = useState(0);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [playbackState, setPlaybackState] = useState<ActivePlaybackState>({
     playing: false,
@@ -238,17 +241,17 @@ export function App() {
   queueOverriddenRef.current = queueOverridden;
   const preGrabbedBookIdsRef = useRef<Set<string>>(new Set());
 
-  useEffect(() => {
-    function cancelDownload() {
-      downloadControllerRef.current?.abort();
-    }
-
-    window.addEventListener('pagehide', cancelDownload);
-    return () => {
-      window.removeEventListener('pagehide', cancelDownload);
-      cancelDownload();
-    };
+  const handleCancelDownload = useCallback(() => {
+    downloadControllerRef.current?.abort();
   }, []);
+
+  useEffect(() => {
+    window.addEventListener('pagehide', handleCancelDownload);
+    return () => {
+      window.removeEventListener('pagehide', handleCancelDownload);
+      handleCancelDownload();
+    };
+  }, [handleCancelDownload]);
 
   useEffect(() => {
     applyTheme(preferences.theme);
@@ -319,25 +322,30 @@ export function App() {
     };
   }, [performReconnectSync]);
 
-  useEffect(() => {
-    api
-      .me()
-      .then((res) => {
-        setUser(res.user);
-        setLastKnownUser(res.user);
-      })
-      .catch((err) => {
-        if (isOfflineOrNetworkError(err)) {
-          const cachedUser = getLastKnownUser();
-          if (cachedUser) {
-            setUser(cachedUser);
-            return;
-          }
-        }
+  const checkAuth = useCallback(async () => {
+    setAuthChecked(false);
+    setAuthUnavailable(false);
+    try {
+      const { user } = await api.me();
+      setUser(user);
+      setLastKnownUser(user);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setLastKnownUser(null);
         setUser(null);
-      })
-      .finally(() => setAuthChecked(true));
+      } else {
+        const cachedUser = getLastKnownUser();
+        setUser(cachedUser);
+        setAuthUnavailable(!cachedUser);
+      }
+    } finally {
+      setAuthChecked(true);
+    }
   }, []);
+
+  useEffect(() => {
+    void checkAuth();
+  }, [checkAuth]);
 
   useEffect(() => {
     if (!user) return;
@@ -781,6 +789,9 @@ export function App() {
   ) {
     const launchSession = (nextSession: PlaybackSession) => {
       setSession(nextSession);
+      if (nextSession.sessionId.startsWith('offline-')) {
+        setOfflineSessionLaunch((previous) => previous + 1);
+      }
       setPlaybackState({
         playing: false,
         globalTime: nextSession.currentTime,
@@ -1109,10 +1120,6 @@ export function App() {
     }
   }
 
-  function handleCancelDownload() {
-    downloadControllerRef.current?.abort();
-  }
-
   async function handleDownloadItem(itemId: string, book?: CatalogBook | null) {
     if (!user || downloadControllerRef.current) return;
     const matchingSession =
@@ -1222,6 +1229,7 @@ export function App() {
     currentTime: number;
     timeListened: number;
     duration: number;
+    isFinished?: boolean;
     closeSession?: boolean;
   }) {
     if (!user) return;
@@ -1235,9 +1243,31 @@ export function App() {
       timeListened: info.timeListened,
       closeSession: info.closeSession,
       duration: info.duration,
+      isFinished: info.isFinished,
       timestamp: now,
     });
     setPendingSyncCount(next.length);
+  }
+
+  function handlePlaybackFinished(itemId: string) {
+    const removeFinishedItem = (feed: HomeFeed | null) => feed && {
+      ...feed,
+      continueListening: feed.continueListening.filter((item) => item.id !== itemId),
+    };
+    setHome(removeFinishedItem);
+    if (!user) return;
+
+    const snapshot = readOfflineSnapshot(user.id);
+    const nextDownloads = snapshot.downloads.map((download) =>
+      download.libraryItemId === itemId
+        ? { ...download, session: { ...download.session, currentTime: 0 } }
+        : download
+    );
+    writeOfflineSnapshot(user.id, {
+      home: removeFinishedItem(snapshot.home),
+      downloads: nextDownloads,
+    });
+    setDownloads(nextDownloads);
   }
 
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
@@ -1525,14 +1555,14 @@ export function App() {
     }
   }
 
-  async function handleLogout() {
+  const handleSignedOut = useCallback(() => {
     handleCancelDownload();
     grabCleanupRef.current?.();
     for (const cleanup of preGrabCleanupsRef.current.values()) {
       cleanup();
     }
     preGrabCleanupsRef.current.clear();
-    await api.logout().catch(() => {});
+    setLastKnownUser(null);
     setUser(null);
     setHome(null);
     setSavedItems([]);
@@ -1543,6 +1573,20 @@ export function App() {
     setSession(null);
     setPlayerExpanded(false);
     setActiveTab('home');
+  }, [handleCancelDownload]);
+
+  useEffect(() => {
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleSignedOut);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleSignedOut);
+  }, [handleSignedOut]);
+
+  async function handleLogout() {
+    try {
+      await api.logout();
+      handleSignedOut();
+    } catch {
+      setNotice('Could not sign out. Try again when Audiobookshelf is available.');
+    }
   }
 
   function handleOpenNowPlaying() {
@@ -1617,6 +1661,20 @@ export function App() {
   }
 
   if (!user) {
+    if (authUnavailable) {
+      return (
+        <div className="min-h-dvh grid place-content-center gap-4 bg-[var(--bg-app)] p-6 text-center text-[var(--text-primary)]">
+          <p role="alert">Could not reach Audiobookshelf to check your sign-in.</p>
+          <button
+            type="button"
+            onClick={() => void checkAuth()}
+            className="mx-auto rounded-xl bg-[var(--accent)] px-4 py-2 text-[var(--accent-contrast)]"
+          >
+            Try again
+          </button>
+        </div>
+      );
+    }
     return <LoginView onSuccess={setUser} />;
   }
 
@@ -1766,6 +1824,7 @@ export function App() {
             onSyncNow={() => void performReconnectSync()}
             onRemoveDownload={(id) => void handleRemoveDownload(id)}
             onLogout={() => void handleLogout()}
+            onSignedOut={handleSignedOut}
           />
         )}
           </>
@@ -1820,7 +1879,7 @@ export function App() {
 
       {session && (
         <AudioPlayer
-          key={session.sessionId}
+          key={session.sessionId.startsWith('offline-') ? offlineSessionLaunch : session.sessionId}
           session={session}
           preferences={preferences}
           expanded={playerExpanded}
@@ -1834,6 +1893,11 @@ export function App() {
           onPlayQueueItem={handlePlayQueueItem}
           onNearEnd={handleNearEnd}
           onBookEnded={handleBookEnded}
+          onFinished={handlePlaybackFinished}
+          onRestart={() => playLibraryItem(session.libraryItemId, null, {
+            skipAutoSeries: true,
+            expandPlayer: playerExpanded,
+          })}
           onSelectAuthor={(author) => {
             setPlayerExpanded(false);
             handleSelectAuthor(author);

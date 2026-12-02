@@ -1,6 +1,7 @@
 import type {
   AudioBookmark,
   AuthorCatalogResponse,
+  AuthSessionsResponse,
   AuthUser,
   BrowseCategoryResponse,
   BrowseFeed,
@@ -21,6 +22,14 @@ import type {
   UserPreferencesPatch,
 } from '@audiostream/shared';
 
+export const AUTH_EXPIRED_EVENT = 'audiostream:auth-expired';
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -32,7 +41,10 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error ?? `Request failed (${res.status})`);
+    if (res.status === 401 && err.error === 'Audiobookshelf session expired') {
+      window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+    }
+    throw new ApiError(err.error ?? `Request failed (${res.status})`, res.status);
   }
   return (await res.json()) as T;
 }
@@ -44,8 +56,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
-  logout: () =>
-    jsonFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  logout: (allDevices = false) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/auth/logout${allDevices ? '?allDevices=1' : ''}`,
+      { method: 'POST' }
+    ),
+  authSessions: () => jsonFetch<AuthSessionsResponse>('/api/auth/sessions'),
+  revokeAuthSession: (id: string) =>
+    jsonFetch<{ signedOut: boolean }>(
+      `/api/auth/sessions/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
   home: () => jsonFetch<HomeFeed>('/api/home'),
   browse: () => jsonFetch<BrowseFeed>('/api/browse'),
   browseCategory: (categoryId: string, offset = 0) =>
@@ -100,16 +121,22 @@ export const api = {
     currentTime: number,
     timeListened: number,
     duration: number,
-    keepalive = false
+    keepalive = false,
+    finishedLibraryItemId?: string
   ) =>
     jsonFetch<{ ok: boolean }>(`/api/player/session/${encodeURIComponent(sessionId)}/sync`, {
       method: 'POST',
-      body: JSON.stringify({ currentTime, timeListened, duration }),
+      body: JSON.stringify({ currentTime, timeListened, duration, finishedLibraryItemId }),
       keepalive,
     }),
   closeSession: (
     sessionId: string,
-    progress: { currentTime: number; timeListened: number; duration: number }
+    progress: {
+      currentTime: number;
+      timeListened: number;
+      duration: number;
+      finishedLibraryItemId?: string;
+    }
   ) =>
     jsonFetch<{ ok: boolean }>(`/api/player/session/${encodeURIComponent(sessionId)}/close`, {
       method: 'POST',

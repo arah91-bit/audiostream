@@ -1,11 +1,15 @@
 import {
+  isAtPlaybackEnd,
   parseSeriesLabel,
   type AudioBookmark,
   type AudioTrack,
+  type AuthSession,
+  type AuthSessionsResponse,
   type AuthUser,
   type LibraryItem,
   type PlaybackSession,
 } from '@audiostream/shared';
+import { absAuthContext } from '../lib/auth-guard.js';
 import { normalizeKey, stripReleaseNoise } from '../services/grouping.js';
 
 export interface AbsUserProgress {
@@ -17,8 +21,17 @@ export interface AbsUserProgress {
   lastUpdate: number;
 }
 
+export class AbsHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`Audiobookshelf request failed (${status})`);
+  }
+}
+
+const AUTH_TIMEOUT_MS = 5000;
+
 export interface AbsLoginResult {
   token: string;
+  refreshToken?: string;
   user: AuthUser;
 }
 
@@ -211,20 +224,33 @@ export class AbsClient {
     };
   }
 
-  async login(username: string, password: string): Promise<AbsLoginResult> {
+  async login(
+    username: string,
+    password: string,
+    userAgent?: string
+  ): Promise<AbsLoginResult> {
     const res = await fetch(`${this.baseUrl}/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-return-tokens': 'true',
+        ...(userAgent ? { 'User-Agent': userAgent } : {}),
+      },
+      signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
       body: JSON.stringify({ username, password }),
     });
     if (!res.ok) {
-      throw new Error(`ABS login failed (${res.status})`);
+      throw new AbsHttpError(res.status);
     }
     const data = (await res.json()) as {
-      user: { id: string; username: string; type: string; token: string };
+      user: AuthUser & { token?: string; accessToken?: string; refreshToken?: string };
     };
+    const { accessToken, refreshToken } = data.user;
+    const token = accessToken && refreshToken ? accessToken : data.user.token;
+    if (!token) throw new Error('Audiobookshelf did not return login credentials');
     return {
-      token: data.user.token,
+      token,
+      refreshToken: accessToken && refreshToken ? refreshToken : undefined,
       user: {
         id: data.user.id,
         username: data.user.username,
@@ -233,8 +259,170 @@ export class AbsClient {
     };
   }
 
+  private async refreshSession(refreshToken: string) {
+    const res = await fetch(`${this.baseUrl}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'x-refresh-token': refreshToken, 'x-return-tokens': 'true' },
+      signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new AbsHttpError(res.status);
+    }
+    const { user } = (await res.json()) as {
+      user?: { accessToken?: string; refreshToken?: string };
+    };
+    if (!user?.accessToken || !user.refreshToken) {
+      throw new Error('Audiobookshelf did not return refreshed credentials');
+    }
+    return { absToken: user.accessToken, absRefreshToken: user.refreshToken };
+  }
+
+  private async authorizedFetch(
+    url: string,
+    init: RequestInit
+  ): Promise<Response> {
+    const context = absAuthContext.getStore();
+    const session = context?.session;
+    if (!context || !session?.absRefreshToken) return fetch(url, init);
+
+    const headers = new Headers(init.headers);
+    if (headers.get('authorization') !== `Bearer ${session.absToken}`) {
+      return fetch(url, init);
+    }
+    const current = context.latest(session);
+    const applyCredentials = (credentials: typeof session) => {
+      headers.set('authorization', `Bearer ${credentials.absToken}`);
+      if (headers.has('x-refresh-token') && credentials.absRefreshToken) {
+        headers.set('x-refresh-token', credentials.absRefreshToken);
+      }
+    };
+    applyCredentials(current);
+    const res = await fetch(url, { ...init, headers });
+    if (res.status !== 401) return res;
+    if (!current.absRefreshToken) {
+      return res;
+    }
+
+    await res.body?.cancel().catch(() => {});
+    let next;
+    try {
+      const refreshToken = current.absRefreshToken;
+      await context.rotate(refreshToken, () => this.refreshSession(refreshToken));
+      next = context.latest(current);
+    } catch (error) {
+      context.failure = error instanceof AbsHttpError && error.status === 401
+        ? 'expired'
+        : 'unavailable';
+      throw error;
+    }
+    applyCredentials(next);
+    const retry = await fetch(url, { ...init, headers });
+    if (retry.status === 401) context.failure = 'expired';
+    return retry;
+  }
+
+  async checkSession(token: string): Promise<void> {
+    const res = await this.authorizedFetch(`${this.baseUrl}/api/me`, {
+      headers: this.headers(token),
+      signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+    });
+    await res.body?.cancel().catch(() => {});
+    if (!res.ok) {
+      const context = absAuthContext.getStore();
+      if (res.status === 401 && context?.session) context.failure = 'expired';
+      throw new AbsHttpError(res.status);
+    }
+  }
+
+  async listAuthSessions(token: string, refreshToken: string): Promise<AuthSessionsResponse> {
+    const sessions: AuthSession[] = [];
+    let page = 0;
+    let numPages = 1;
+    while (page < numPages) {
+      const res = await this.authorizedFetch(
+        `${this.baseUrl}/api/me/sessions?page=${page}&itemsPerPage=50`,
+        {
+          headers: this.headers(token, { 'x-refresh-token': refreshToken }),
+          signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+        }
+      );
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        if (res.status === 404) return { supported: false, sessions: [] };
+        throw new AbsHttpError(res.status);
+      }
+      const data = (await res.json()) as {
+        numPages?: number;
+        sessions: Array<{
+          id: string;
+          deviceInfo?: { model?: string; osName?: string; browserName?: string } | null;
+          userAgent?: string | null;
+          ipAddress?: string | null;
+          updatedAt?: number | null;
+          current?: boolean;
+        }>;
+      };
+      for (const session of data.sessions) {
+        const device = [
+          session.deviceInfo?.model,
+          session.deviceInfo?.osName,
+          session.deviceInfo?.browserName,
+        ].filter(Boolean).join(' · ');
+        sessions.push({
+          id: session.id,
+          device: device || session.userAgent || 'Unknown device',
+          ipAddress: session.ipAddress ?? null,
+          updatedAt: session.updatedAt ?? null,
+          current: session.current === true,
+        });
+      }
+      numPages = data.numPages ?? 1;
+      page++;
+    }
+    return { supported: true, sessions };
+  }
+
+  async revokeAuthSession(token: string, id: string): Promise<void> {
+    const res = await this.authorizedFetch(
+      `${this.baseUrl}/api/me/sessions/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        headers: this.headers(token),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+      }
+    );
+    await res.body?.cancel().catch(() => {});
+    if (!res.ok && res.status !== 404) throw new AbsHttpError(res.status);
+  }
+
+  async logout(refreshToken: string, allDevices: boolean): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/logout${allDevices ? '?allDevices=1' : ''}`, {
+      method: 'POST',
+      headers: { 'x-refresh-token': refreshToken, 'x-return-tokens': 'true' },
+      signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new AbsHttpError(res.status);
+    }
+    if (!allDevices) {
+      await res.body?.cancel().catch(() => {});
+      return;
+    }
+    // Also close the current session if the upstream rotates it on all-device logout.
+    const body = (await res.json().catch(() => null)) as {
+      refreshToken?: string;
+      user?: { refreshToken?: string };
+    } | null;
+    const rotated = body?.user?.refreshToken ?? body?.refreshToken ??
+      res.headers.getSetCookie().find((cookie) => cookie.startsWith('refresh_token='))
+        ?.match(/^refresh_token=([^;]+)/)?.[1];
+    if (rotated) await this.logout(rotated, false);
+  }
+
   async getMeProgress(token: string): Promise<Map<string, AbsUserProgress>> {
-    const res = await fetch(`${this.baseUrl}/api/me`, {
+    const res = await this.authorizedFetch(`${this.baseUrl}/api/me`, {
       headers: this.headers(token),
     });
     if (!res.ok) return new Map();
@@ -248,12 +436,27 @@ export class AbsClient {
     return map;
   }
 
+  async getItemProgress(
+    token: string,
+    itemId: string
+  ): Promise<AbsUserProgress | null> {
+    const res = await this.authorizedFetch(
+      `${this.baseUrl}/api/me/progress/${encodeURIComponent(itemId)}`,
+      { headers: this.headers(token), signal: AbortSignal.timeout(AUTH_TIMEOUT_MS) }
+    );
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    return (await res.json()) as AbsUserProgress;
+  }
+
   async getHomeShelves(token: string): Promise<{
     continueListening: LibraryItem[];
     recentlyAdded: LibraryItem[];
   }> {
     const [shelvesRes, progressMap] = await Promise.all([
-      fetch(`${this.baseUrl}/api/libraries/${this.libraryId}/personalized`, {
+      this.authorizedFetch(`${this.baseUrl}/api/libraries/${this.libraryId}/personalized`, {
         headers: this.headers(token),
       }),
       this.getMeProgress(token),
@@ -273,15 +476,15 @@ export class AbsClient {
       shelves.find((s) => s.id === 'recently-added')?.entities ?? [];
 
     return {
-      continueListening: continueRaw.map((item) =>
-        mapAbsItem(item, progressMap)
-      ),
+      continueListening: continueRaw
+        .filter((item) => !progressMap.get(item.id)?.isFinished)
+        .map((item) => mapAbsItem(item, progressMap)),
       recentlyAdded: recentRaw.map((item) => mapAbsItem(item, progressMap)),
     };
   }
 
   async searchLibrary(token: string, query: string): Promise<AbsRawItem[]> {
-    const res = await fetch(
+    const res = await this.authorizedFetch(
       `${this.baseUrl}/api/libraries/${this.libraryId}/search?q=${encodeURIComponent(query)}&limit=25`,
       { headers: this.headers(token) }
     );
@@ -298,7 +501,7 @@ export class AbsClient {
    */
   async triggerScan(token: string): Promise<boolean> {
     try {
-      const res = await fetch(
+      const res = await this.authorizedFetch(
         `${this.baseUrl}/api/libraries/${this.libraryId}/scan`,
         {
           method: 'POST',
@@ -354,7 +557,7 @@ export class AbsClient {
   }
 
   async getLibraryItems(token: string, limit = 500): Promise<AbsRawItem[]> {
-    const res = await fetch(
+    const res = await this.authorizedFetch(
       `${this.baseUrl}/api/libraries/${this.libraryId}/items?limit=${limit}`,
       { headers: this.headers(token) }
     );
@@ -367,7 +570,7 @@ export class AbsClient {
 
   async getItem(token: string, itemId: string): Promise<LibraryItem | null> {
     const [res, progressMap] = await Promise.all([
-      fetch(`${this.baseUrl}/api/items/${itemId}?expanded=1`, {
+      this.authorizedFetch(`${this.baseUrl}/api/items/${itemId}?expanded=1`, {
         headers: this.headers(token),
       }),
       this.getMeProgress(token),
@@ -381,7 +584,7 @@ export class AbsClient {
     token: string,
     itemId: string
   ): Promise<PlaybackSession> {
-    const res = await fetch(`${this.baseUrl}/api/items/${itemId}/play`, {
+    const res = await this.authorizedFetch(`${this.baseUrl}/api/items/${itemId}/play`, {
       method: 'POST',
       headers: this.headers(token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
@@ -415,6 +618,22 @@ export class AbsClient {
       audioTracks?: AbsAudioTrack[];
     };
 
+    const duration = data.duration ?? 0;
+    let currentTime = data.currentTime ?? 0;
+    if (currentTime > 0) {
+      const atEnd = isAtPlaybackEnd(currentTime, duration);
+      const progress = atEnd
+        ? null
+        : await this.getItemProgress(token, itemId).catch(() => null);
+      if (atEnd || progress?.isFinished) {
+        await this.updateProgress(token, itemId, {
+          isFinished: false,
+          currentTime: 0,
+          progress: 0,
+        });
+        currentTime = 0;
+      }
+    }
     const norm = normalizeAbsMetadata(data.mediaMetadata, data.displayAuthor);
 
     return {
@@ -427,15 +646,15 @@ export class AbsClient {
       seriesName: norm.seriesName,
       series: norm.series,
       coverUrl: `/api/covers/${data.libraryItemId}`,
-      duration: data.duration ?? 0,
-      currentTime: data.currentTime ?? 0,
+      duration,
+      currentTime,
       chapters: data.chapters ?? [],
       tracks: mapAudioTracks(data.libraryItemId, data.audioTracks ?? []),
     };
   }
 
   async getDownloadManifest(token: string, itemId: string): Promise<PlaybackSession> {
-    const res = await fetch(
+    const res = await this.authorizedFetch(
       `${this.baseUrl}/api/items/${encodeURIComponent(itemId)}?expanded=1&include=progress`,
       { headers: this.headers(token) }
     );
@@ -499,7 +718,7 @@ export class AbsClient {
     action: 'sync' | 'close',
     progress: { currentTime: number; timeListened: number; duration: number }
   ): Promise<void> {
-    const response = await fetch(
+    const response = await this.authorizedFetch(
       `${this.baseUrl}/api/session/${encodeURIComponent(sessionId)}/${action}`,
       {
         method: 'POST',
@@ -513,7 +732,7 @@ export class AbsClient {
   }
 
   async fetchCover(token: string, itemId: string): Promise<Response> {
-    return fetch(`${this.baseUrl}/api/items/${itemId}/cover?width=600`, {
+    return this.authorizedFetch(`${this.baseUrl}/api/items/${itemId}/cover?width=600`, {
       headers: this.headers(token),
     });
   }
@@ -530,7 +749,7 @@ export class AbsClient {
     if (rangeHeader) {
       headers.Range = rangeHeader;
     }
-    return fetch(`${this.baseUrl}/api/items/${itemId}/file/${ino}`, {
+    return this.authorizedFetch(`${this.baseUrl}/api/items/${itemId}/file/${ino}`, {
       headers,
     });
   }
@@ -540,7 +759,7 @@ export class AbsClient {
     itemId: string,
     update: AbsProgressUpdate
   ): Promise<void> {
-    const res = await fetch(
+    const res = await this.authorizedFetch(
       `${this.baseUrl}/api/me/progress/${encodeURIComponent(itemId)}`,
       {
         method: 'PATCH',
@@ -554,7 +773,7 @@ export class AbsClient {
   }
 
   async listBookmarks(token: string, itemId: string): Promise<AudioBookmark[]> {
-    const res = await fetch(`${this.baseUrl}/api/me`, {
+    const res = await this.authorizedFetch(`${this.baseUrl}/api/me`, {
       headers: this.headers(token),
     });
     if (!res.ok) {
@@ -574,7 +793,7 @@ export class AbsClient {
     title: string,
     time: number
   ): Promise<AudioBookmark> {
-    const res = await fetch(
+    const res = await this.authorizedFetch(
       `${this.baseUrl}/api/me/item/${encodeURIComponent(itemId)}/bookmark`,
       {
         method: 'POST',
@@ -593,7 +812,7 @@ export class AbsClient {
     itemId: string,
     time: number
   ): Promise<void> {
-    const res = await fetch(
+    const res = await this.authorizedFetch(
       `${this.baseUrl}/api/me/item/${encodeURIComponent(itemId)}/bookmark/${encodeURIComponent(String(time))}`,
       {
         method: 'DELETE',

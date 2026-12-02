@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  isAtPlaybackEnd,
   parseSeriesLabel,
   type AudioBookmark,
   type AudioTrack,
@@ -57,6 +58,8 @@ interface Props {
   onPlayQueueItem?: (item: PlayQueueItem) => void;
   onNearEnd?: (info: { globalTime: number; duration: number }) => void;
   onBookEnded?: () => void;
+  onFinished?: (libraryItemId: string) => void;
+  onRestart?: () => Promise<void>;
   onSelectAuthor?: (author: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
   isDownloaded?: boolean;
@@ -69,6 +72,22 @@ interface Props {
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const SLEEP_PRESETS_MINUTES = [15, 30, 45, 60];
+const CLOSING_CHAPTER = /^(?:chapter \d+\s*[:.-]\s*)?(?:(?:closing|end(?:ing)?|final)\s+)?(?:credits?|outro)\b/i;
+
+function shouldAutoFinish(session: PlaybackSession, time: number) {
+  const lastChapter = session.chapters.at(-1);
+  const inClosingChapter =
+    lastChapter &&
+    time >= lastChapter.start &&
+    time < lastChapter.end &&
+    CLOSING_CHAPTER.test(lastChapter.title.trim());
+  return (
+    time > 0 &&
+    (inClosingChapter ||
+      (session.duration > 0 &&
+        session.duration - time <= Math.min(60, session.duration * 0.02)))
+  );
+}
 
 export function AudioPlayer({
   session,
@@ -85,6 +104,8 @@ export function AudioPlayer({
   onPlayQueueItem,
   onNearEnd,
   onBookEnded,
+  onFinished,
+  onRestart,
   onSelectAuthor,
   onSelectSeries,
   isDownloaded = false,
@@ -134,6 +155,7 @@ export function AudioPlayer({
   );
 
   const pendingSeekRef = useRef<number | null>(null);
+  const restartingRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -282,7 +304,14 @@ export function AudioPlayer({
     return [];
   }, [session.series, session.seriesName]);
 
-  const progress = usePlaybackSessionSync(session, playing, refreshPosition, onOfflineProgress);
+  const progress = usePlaybackSessionSync(
+    session,
+    playing,
+    refreshPosition,
+    onOfflineProgress,
+    (time) => preferences?.autoFinishNearEnd !== false && shouldAutoFinish(session, time),
+    onFinished
+  );
 
   function refreshPosition() {
     const audio = audioRef.current;
@@ -312,16 +341,31 @@ export function AudioPlayer({
     progress.sync(clamped);
   }
 
-  async function togglePlay() {
+  async function resumePlayback() {
+    if (onRestart && (progress.isFinished() || isAtPlaybackEnd(globalTime, session.duration))) {
+      if (restartingRef.current) return;
+      restartingRef.current = true;
+      try {
+        await progress.close();
+        await onRestart();
+      } finally {
+        restartingRef.current = false;
+      }
+      return;
+    }
+    try {
+      await audioRef.current?.play();
+      setNeedsTapToPlay(false);
+    } catch {
+      setNeedsTapToPlay(true);
+    }
+  }
+
+  function togglePlay() {
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
-      try {
-        await audio.play();
-        setNeedsTapToPlay(false);
-      } catch {
-        setNeedsTapToPlay(true);
-      }
+      void resumePlayback();
     } else {
       audio.pause();
     }
@@ -419,7 +463,7 @@ export function AudioPlayer({
     };
 
     safeSetHandler('play', () => {
-      void audioRef.current?.play().then(() => setNeedsTapToPlay(false)).catch(() => setNeedsTapToPlay(true));
+      void resumePlayback();
     });
     safeSetHandler('pause', () => {
       audioRef.current?.pause();
@@ -543,11 +587,11 @@ export function AudioPlayer({
           }
         }}
         onRateChange={refreshPosition}
-        onPause={() => {
+        onPause={({ currentTarget: audio }) => {
           refreshPosition();
           progress.stop();
           setPlaying(false);
-          progress.sync();
+          if (!audio.ended) void progress.pause();
         }}
         onEnded={() => {
           refreshPosition();
@@ -559,7 +603,7 @@ export function AudioPlayer({
             setTimeout(() => void audioRef.current?.play(), 50);
           } else {
             setPlaying(false);
-            progress.sync(session.duration);
+            void progress.finish();
             onBookEnded?.();
           }
         }}
