@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
 import { api, formatDuration } from '../api';
+import { BookSynopsis } from './BookSynopsis';
 
 interface Props {
   book: CatalogBook;
@@ -434,17 +435,7 @@ export function BookDetailModal({
             </div>
           )}
 
-          {book.summary && (
-            <div className="mt-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2">
-                Synopsis
-              </h3>
-              <div
-                className="text-sm text-[var(--text-secondary)] leading-relaxed space-y-2"
-                dangerouslySetInnerHTML={{ __html: book.summary }}
-              />
-            </div>
-          )}
+          {book.summary && <BookSynopsis summary={book.summary} />}
         </div>
       </div>
     </div>

@@ -51,6 +51,38 @@ function makeCatalogBook(overrides: Partial<CatalogBook> = {}): CatalogBook {
 }
 
 describe('BookDetailModal (CatalogBook bottom sheet)', () => {
+  it('preserves prose formatting while removing disallowed synopsis markup', () => {
+    const book = makeCatalogBook({
+      summary: [
+        '<p onclick="">A <strong>bold</strong> and <em>quiet</em> world.<br>Chapter one.</p>',
+        '<ul><li>Stone</li></ul><ol><li>Storms</li></ol>',
+        '<script type="application/json">{"fixture":"metadata"}</script>',
+        '<button type="button">Extra detail</button>',
+        '<a href="javascript:">More about Roshar</a>',
+      ].join(''),
+    });
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+      />
+    );
+
+    const synopsis = screen.getByText(/Chapter one/).parentElement;
+    expect(synopsis?.querySelector('script, button, [onclick], [href]')).toBeNull();
+    expect(synopsis?.querySelector('p strong')).toHaveTextContent('bold');
+    expect(synopsis?.querySelector('p em')).toHaveTextContent('quiet');
+    expect(synopsis?.querySelector('p br')).toBeInTheDocument();
+    expect(synopsis?.querySelector('ul > li')).toHaveTextContent('Stone');
+    expect(synopsis?.querySelector('ol > li')).toHaveTextContent('Storms');
+    expect(synopsis).toHaveTextContent('More about Roshar');
+    expect(synopsis).not.toHaveTextContent('metadata');
+  });
+
   it('renders full synopsis, narrators, duration, Edition selector, Import & Play, and interactive Author/Series links for unowned books', async () => {
     const user = userEvent.setup();
     const book = makeCatalogBook();
