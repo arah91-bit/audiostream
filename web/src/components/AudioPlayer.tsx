@@ -635,11 +635,12 @@ export function AudioPlayer({
         }}
         onTimeUpdate={() => {
           const audio = audioRef.current;
-          if (!audio || !activeTrack || pendingSeekRef.current !== null) return;
+          if (!audio || !activeTrack) return;
+          if (sleepRewoundRef.current && pendingSeekRef.current !== null) return;
           refreshPosition();
           const nextGlobal = activeTrack.startOffset + audio.currentTime;
           setGlobalTime(nextGlobal);
-          if (!audio.seeking && sleep.checkChapter(nextGlobal)) return;
+          if (pendingSeekRef.current === null && !audio.seeking && sleep.checkChapter(nextGlobal)) return;
 
           if (session.duration > 0) {
             const remaining = session.duration - nextGlobal;

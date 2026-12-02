@@ -880,7 +880,6 @@ describe('AudioPlayer Now Playing sheet', () => {
     );
 
     const audio = container.querySelector('audio') as HTMLAudioElement;
-    fireEvent.loadedMetadata(audio);
     // Simulate 15m remaining (2700 / 3600)
     audio.currentTime = 2700;
     fireEvent.timeUpdate(audio);
