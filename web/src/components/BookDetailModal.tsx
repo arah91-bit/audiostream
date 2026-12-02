@@ -44,6 +44,7 @@ interface Props {
   isSaved?: boolean;
   onDownload?: (itemId: string) => void;
   onRemoveDownload?: (itemId: string) => void;
+  onCancelDownload?: () => void;
   isDownloaded?: boolean;
   downloading?: boolean;
   downloadProgress?: number;
@@ -67,6 +68,7 @@ export function BookDetailModal({
   isSaved = false,
   onDownload,
   onRemoveDownload,
+  onCancelDownload,
   isDownloaded = false,
   downloading = false,
   downloadProgress = 0,
@@ -318,13 +320,22 @@ export function BookDetailModal({
                 <button
                   type="button"
                   onClick={() => {
-                    if (isDownloaded && onRemoveDownload) {
+                    if (downloading) {
+                      onCancelDownload?.();
+                    } else if (isDownloaded && onRemoveDownload) {
                       onRemoveDownload(resolvedItemId);
                     } else {
                       onDownload?.(resolvedItemId);
                     }
                   }}
-                  disabled={downloading || (!onDownload && !onRemoveDownload)}
+                  disabled={
+                    downloading ? !onCancelDownload : !onDownload && !onRemoveDownload
+                  }
+                  aria-label={
+                    downloading && onCancelDownload
+                      ? `Cancel offline download (${downloadProgress}%)`
+                      : undefined
+                  }
                   className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer ${
                     isDownloaded
                       ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
@@ -335,6 +346,7 @@ export function BookDetailModal({
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
                       {downloadProgress > 0 ? `${downloadProgress}%` : 'Saving…'}
+                      {onCancelDownload && ' · Cancel'}
                     </>
                   ) : isDownloaded ? (
                     <>

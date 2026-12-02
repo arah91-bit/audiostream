@@ -195,15 +195,18 @@ export function mapAbsItem(
   };
 }
 
-type AbsAudioTrack = Omit<AudioTrack, 'streamUrl'>;
+type AbsAudioTrack = Omit<AudioTrack, 'streamUrl' | 'sizeBytes'> & {
+  metadata?: { size?: number } | null;
+};
 
 function mapAudioTracks(itemId: string, tracks: AbsAudioTrack[]): AudioTrack[] {
-  return tracks.map(({ index, ino, startOffset, duration, mimeType }) => ({
+  return tracks.map(({ index, ino, startOffset, duration, mimeType, metadata }) => ({
     index,
     ino,
     startOffset,
     duration,
     mimeType,
+    sizeBytes: metadata?.size,
     streamUrl: `/api/player/stream/${encodeURIComponent(itemId)}/${encodeURIComponent(ino)}`,
   }));
 }

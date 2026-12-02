@@ -113,9 +113,10 @@ export const api = {
     jsonFetch<{ session: PlaybackSession }>(`/api/player/${itemId}/play`, {
       method: 'POST',
     }),
-  getDownloadSession: (itemId: string) =>
+  getDownloadSession: (itemId: string, signal?: AbortSignal) =>
     jsonFetch<{ session: PlaybackSession }>(
-      `/api/player/${encodeURIComponent(itemId)}/download-session`
+      `/api/player/${encodeURIComponent(itemId)}/download-session`,
+      { signal }
     ),
   syncSession: (
     sessionId: string,

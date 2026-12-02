@@ -74,9 +74,10 @@ function makeMockCacheStorage() {
   const store = new Map<string, Response>();
   const mockCache = {
     put: vi.fn(async (key: RequestInfo | URL, res: Response) => {
-      store.set(String(key), res);
+      const blob = await res.blob();
+      store.set(String(key), new Response(blob, { headers: res.headers, status: res.status }));
     }),
-    match: vi.fn(async (key: RequestInfo | URL) => store.get(String(key))),
+    match: vi.fn(async (key: RequestInfo | URL) => store.get(String(key))?.clone()),
     delete: vi.fn(async (key: RequestInfo | URL) => store.delete(String(key))),
   };
   const cachesMock = {
@@ -101,7 +102,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     setNavigatorOnline(true);
   });
 
-  it('downloads an owned book from detail sheet, shows it in Saved, and removes it in Settings', async () => {
+  it('cancels and retries from book details, shows the download in Saved, and removes it in Settings', async () => {
     const user = userEvent.setup();
     const { mockCache } = makeMockCacheStorage();
     setNavigatorOnline(true);
@@ -136,6 +137,8 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       ],
     };
 
+    const cancelStream = vi.fn();
+    let downloadAttempts = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === '/api/auth/me') {
@@ -163,6 +166,15 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
         return Response.json({ session: downloadSession });
       }
       if (url === '/api/player/download/item-99/ino-99') {
+        downloadAttempts += 1;
+        if (downloadAttempts === 1) {
+          return new Response(new ReadableStream<Uint8Array>({
+            start(stream) {
+              stream.enqueue(new Uint8Array(512));
+            },
+            cancel: cancelStream,
+          }), { headers: { 'Content-Length': '2048' } });
+        }
         return new Response(new Uint8Array(2048), {
           status: 200,
           headers: {
@@ -186,11 +198,15 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     // Open BookDetailModal and click Download
     await user.click(screen.getByText('The Way of Kings'));
     const dialog = await screen.findByRole('dialog');
-    const downloadBtn = Array.from(dialog.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Download')
-    )!;
-    await user.click(downloadBtn);
+    await user.click(within(dialog).getByRole('button', { name: 'Download' }));
+    const cancel = await within(dialog).findByRole('button', {
+      name: 'Cancel offline download (25%)',
+    });
+    await user.click(cancel);
+    expect(await screen.findByText('Offline download cancelled.')).toBeInTheDocument();
+    expect(cancelStream).toHaveBeenCalled();
 
+    await user.click(within(dialog).getByRole('button', { name: 'Download' }));
     await waitFor(() => {
       expect(mockCache.put).toHaveBeenCalledWith(
         '/api/player/stream/item-99/ino-99',

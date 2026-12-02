@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type {
-  ThemeMode,
-  UserPreferences,
-  UserPreferencesPatch,
+import {
+  isThemeMode,
+  type UserPreferences,
+  type UserPreferencesPatch,
 } from '@audiostream/shared';
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -41,7 +41,7 @@ export class PreferencesStore {
       return { ...DEFAULT_USER_PREFERENCES };
     }
     return {
-      theme: (row.theme === 'light' ? 'light' : 'dark') as ThemeMode,
+      theme: isThemeMode(row.theme) ? row.theme : DEFAULT_USER_PREFERENCES.theme,
       defaultSpeed: row.default_speed,
       skipForwardSeconds: row.skip_forward_seconds,
       skipBackSeconds: row.skip_back_seconds,
@@ -57,7 +57,7 @@ export class PreferencesStore {
   ): UserPreferences {
     const current = this.get(userId);
     const next: UserPreferences = {
-      theme: patch.theme ?? current.theme,
+      theme: isThemeMode(patch.theme) ? patch.theme : current.theme,
       defaultSpeed: patch.defaultSpeed ?? current.defaultSpeed,
       skipForwardSeconds: patch.skipForwardSeconds ?? current.skipForwardSeconds,
       skipBackSeconds: patch.skipBackSeconds ?? current.skipBackSeconds,

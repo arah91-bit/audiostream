@@ -56,7 +56,7 @@ import {
   writeOfflineSnapshot,
 } from './offline/offlineStore';
 import { flushOfflineSync, offlineSyncRetryDelay } from './offline/syncManager';
-import { applyTheme, getStoredTheme } from './theme';
+import { getStoredTheme, useTheme } from './theme';
 
 function makeDefaultPreferences(): UserPreferences {
   return {
@@ -143,6 +143,7 @@ export function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(
     makeDefaultPreferences
   );
+  const resolvedTheme = useTheme(preferences.theme);
   const [syncingPrefs, setSyncingPrefs] = useState(false);
 
   const [home, setHome] = useState<HomeFeed | null>(null);
@@ -182,6 +183,7 @@ export function App() {
     null
   );
   const [downloadProgress, setDownloadProgress] = useState(0);
+  const downloadControllerRef = useRef<AbortController | null>(null);
   const [storageUsage, setStorageUsage] = useState<{
     totalBytes: number;
     downloadCount: number;
@@ -241,16 +243,23 @@ export function App() {
   queueOverriddenRef.current = queueOverridden;
   const preGrabbedBookIdsRef = useRef<Set<string>>(new Set());
 
+  const handleCancelDownload = useCallback(() => {
+    downloadControllerRef.current?.abort();
+  }, []);
+
   useEffect(() => {
-    applyTheme(preferences.theme);
-  }, [preferences.theme]);
+    window.addEventListener('pagehide', handleCancelDownload);
+    return () => {
+      window.removeEventListener('pagehide', handleCancelDownload);
+      handleCancelDownload();
+    };
+  }, [handleCancelDownload]);
 
   const loadPreferencesFromServer = useCallback(async () => {
     setSyncingPrefs(true);
     try {
       const res = await api.getPreferences();
       setPreferences(res.preferences);
-      applyTheme(res.preferences.theme);
     } catch {
       // Keep local preferences if offline/unavailable
     } finally {
@@ -291,7 +300,6 @@ export function App() {
       });
       if (signal?.aborted) return;
       setPreferences(reconciled.preferences);
-      applyTheme(reconciled.preferences.theme);
       setQueue(reconciled.queue.items);
       setQueueOverridden(reconciled.queue.overridden);
       setQueueUpdatedAt(reconciled.queue.updatedAt);
@@ -376,7 +384,6 @@ export function App() {
     const snap = readOfflineSnapshot(user.id);
     if (snap.preferences) {
       setPreferences(snap.preferences);
-      applyTheme(snap.preferences.theme);
     }
     if (snap.home) setHome(snap.home);
     if (snap.saved.length > 0) setSavedItems(snap.saved);
@@ -409,7 +416,6 @@ export function App() {
         .then((reconciled) => {
           if (signal?.aborted) return;
           setPreferences(reconciled.preferences);
-          applyTheme(reconciled.preferences.theme);
           setQueue(reconciled.queue.items);
           setQueueOverridden(reconciled.queue.overridden);
           setQueueUpdatedAt(reconciled.queue.updatedAt);
@@ -708,9 +714,6 @@ export function App() {
       updatedAt: now,
     };
     setPreferences(optimistic);
-    if (patch.theme) {
-      applyTheme(patch.theme);
-    }
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       if (user) {
@@ -728,7 +731,6 @@ export function App() {
     try {
       const res = await api.updatePreferences(patch);
       setPreferences(res.preferences);
-      applyTheme(res.preferences.theme);
     } catch (err) {
       if (user && isOfflineOrNetworkError(err)) {
         const next = enqueueOfflineMutation(user.id, {
@@ -1151,7 +1153,7 @@ export function App() {
   }
 
   async function handleDownloadItem(itemId: string, book?: CatalogBook | null) {
-    if (!user) return;
+    if (!user || downloadControllerRef.current) return;
     const matchingSession =
       session?.libraryItemId === itemId ? session : null;
     const sessionAuthors = matchingSession
@@ -1208,6 +1210,8 @@ export function App() {
       editions: [],
     };
 
+    const controller = new AbortController();
+    downloadControllerRef.current = controller;
     setDownloadingItemId(itemId);
     setDownloadProgress(0);
     try {
@@ -1215,7 +1219,8 @@ export function App() {
         user.id,
         targetBook,
         itemId,
-        (pct) => setDownloadProgress(pct)
+        setDownloadProgress,
+        controller.signal
       );
       setDownloads((prev) => {
         const next = [
@@ -1228,9 +1233,14 @@ export function App() {
       setNotice(`Downloaded "${record.book.title}" for offline playback.`);
       setTimeout(() => setNotice(null), 2500);
     } catch {
-      setNotice('Failed to download audiobook for offline playback.');
+      setNotice(
+        controller.signal.aborted
+          ? 'Offline download cancelled.'
+          : 'Failed to download audiobook for offline playback.'
+      );
       setTimeout(() => setNotice(null), 2500);
     } finally {
+      downloadControllerRef.current = null;
       setDownloadingItemId(null);
       setDownloadProgress(0);
     }
@@ -1578,6 +1588,7 @@ export function App() {
   }
 
   const handleSignedOut = useCallback(() => {
+    handleCancelDownload();
     grabCleanupRef.current?.();
     for (const cleanup of preGrabCleanupsRef.current.values()) {
       cleanup();
@@ -1594,7 +1605,7 @@ export function App() {
     setSession(null);
     setPlayerExpanded(false);
     setActiveTab('home');
-  }, []);
+  }, [handleCancelDownload]);
 
   useEffect(() => {
     window.addEventListener(AUTH_EXPIRED_EVENT, handleSignedOut);
@@ -1894,6 +1905,7 @@ export function App() {
                 selectedBook.defaultEdition.libraryItemId)
           }
           downloadProgress={downloadProgress}
+          onCancelDownload={handleCancelDownload}
           onProgressUpdated={() => void refreshHome()}
         />
       )}
@@ -1903,6 +1915,7 @@ export function App() {
           key={session.sessionId.startsWith('offline-') ? offlineSessionLaunch : session.sessionId}
           session={session}
           preferences={preferences}
+          theme={resolvedTheme}
           expanded={playerExpanded}
           onExpandedChange={setPlayerExpanded}
           onPlaybackStateChange={setPlaybackState}
@@ -1933,6 +1946,7 @@ export function App() {
           )}
           downloading={downloadingItemId === session.libraryItemId}
           downloadProgress={downloadProgress}
+          onCancelDownload={handleCancelDownload}
           onDownload={(id) => void handleDownloadItem(id)}
           onOfflineProgress={handleOfflineProgress}
           onRemotePosition={(position) => {

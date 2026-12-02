@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { UserPreferencesPatch } from '@audiostream/shared';
+import { isThemeMode, type UserPreferencesPatch } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
@@ -13,8 +13,8 @@ function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: stri
   const patch: UserPreferencesPatch = {};
 
   if (raw.theme !== undefined) {
-    if (raw.theme !== 'dark' && raw.theme !== 'light') {
-      return { error: 'theme must be "dark" or "light"' };
+    if (!isThemeMode(raw.theme)) {
+      return { error: 'theme must be "dark", "light", or "system"' };
     }
     patch.theme = raw.theme;
   }
