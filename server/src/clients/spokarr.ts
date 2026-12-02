@@ -13,6 +13,9 @@ export interface SpokarrBook {
   language?: string | null;
   publisher?: string | null;
   summary?: string | null;
+  genres?: string[];
+  categories?: string[];
+  rating?: number | null;
   region?: string | null;
   status?:
     | {
@@ -46,6 +49,16 @@ export interface SpokarrRequest {
   absId?: string | null;
   book?: SpokarrBook;
   message?: { code?: string; params?: Record<string, unknown> } | null;
+}
+
+export class SpokarrHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'SpokarrHttpError';
+  }
 }
 
 export class SpokarrClient {
@@ -120,15 +133,29 @@ export class SpokarrClient {
 
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw new Error(`Spokarr ${path} failed (${res.status}): ${body}`);
+      throw new SpokarrHttpError(
+        res.status,
+        `Spokarr ${path} failed (${res.status}): ${body}`
+      );
     }
     return (await res.json()) as T;
   }
 
-  async search(query: string, limit = 50): Promise<SpokarrBook[]> {
-    return this.request<SpokarrBook[]>(
-      `/api/search?q=${encodeURIComponent(query)}&limit=${limit}`
-    );
+  async search(
+    query: string,
+    limit = 50,
+    options?: { genre?: string }
+  ): Promise<SpokarrBook[]> {
+    const params = new URLSearchParams({
+      limit: String(limit),
+    });
+    if (query) {
+      params.set('q', query);
+    }
+    if (options?.genre) {
+      params.set('genre', options.genre);
+    }
+    return this.request<SpokarrBook[]>(`/api/search?${params.toString()}`);
   }
 
   async discover(): Promise<SpokarrDiscoverRow[]> {
@@ -142,10 +169,38 @@ export class SpokarrClient {
   }
 
   async createAndApproveRequest(asin: string): Promise<SpokarrRequest> {
-    const req = await this.request<SpokarrRequest>('/api/requests', {
-      method: 'POST',
-      body: JSON.stringify({ asin }),
-    });
+    let req: SpokarrRequest | undefined;
+    try {
+      req = await this.request<SpokarrRequest>('/api/requests', {
+        method: 'POST',
+        body: JSON.stringify({ asin }),
+      });
+    } catch (err) {
+      if (!(err instanceof SpokarrHttpError && err.status === 409)) {
+        throw err;
+      }
+      const bookInfo = await this.getBook(asin);
+      if (bookInfo.request) {
+        req = bookInfo.request;
+      } else if (bookInfo.status?.state === 'available') {
+        return {
+          id: bookInfo.status.requestId ?? `available-${asin}`,
+          asin,
+          status: 'available',
+          progress: 100,
+          absId: bookInfo.status.absId ?? null,
+        };
+      } else {
+        const existing = (await this.getRequests()).find(
+          (r) => r.asin === asin
+        );
+        if (!existing) {
+          throw err;
+        }
+        req = existing;
+      }
+    }
+
     if (req.status === 'pending') {
       return this.request<SpokarrRequest>(
         `/api/requests/${encodeURIComponent(req.id)}/approve`,

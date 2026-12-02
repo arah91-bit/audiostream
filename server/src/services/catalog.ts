@@ -1,5 +1,9 @@
 import { parseSeriesLabel, type CatalogBook } from '@audiostream/shared';
-import type { AbsRawItem, AbsUserProgress } from '../clients/abs.js';
+import {
+  normalizeAbsMetadata,
+  type AbsRawItem,
+  type AbsUserProgress,
+} from '../clients/abs.js';
 import type { SpokarrBook } from '../clients/spokarr.js';
 import {
   groupCatalogBooks,
@@ -13,50 +17,50 @@ export function toAbsMatchCandidates(items: AbsRawItem[]): AbsMatchCandidate[] {
   for (const item of items) {
     if (seen.has(item.id)) continue;
     seen.add(item.id);
+    const norm = normalizeAbsMetadata(item.media?.metadata);
     candidates.push({
       id: item.id,
       title: item.media?.metadata?.title ?? '',
-      authorName: item.media?.metadata?.authorName ?? '',
+      authorName: norm.authors[0] ?? (norm.authorName !== 'Unknown Author' ? norm.authorName : ''),
     });
   }
   return candidates;
 }
 
 export function buildUnmatchedAbsCatalogBook(item: AbsRawItem): CatalogBook {
-  const meta = item.media?.metadata ?? {};
-  const title = meta.title ?? 'Untitled';
-  const author = meta.authorName ?? 'Unknown Author';
+  const norm = normalizeAbsMetadata(item.media?.metadata);
   const minutes = item.media?.duration
     ? Math.round(item.media.duration / 60)
     : null;
-  const parsedSeries = meta.seriesName
-    ? [parseSeriesLabel(meta.seriesName)]
-    : [];
 
   return {
     id: `abs::${item.id}`,
-    title,
-    subtitle: meta.subtitle ?? null,
-    authors: [author],
-    series: parsedSeries,
+    title: norm.title,
+    subtitle: norm.subtitle,
+    authors: norm.authors.length > 0 ? norm.authors : ['Unknown Author'],
+    series: norm.series,
     summary: null,
     coverUrl: `/api/covers/${item.id}`,
+    publisher: norm.publisher,
+    genres: norm.genres,
+    rating: null,
     inLibrary: true,
     libraryItemId: item.id,
     defaultEdition: {
-      asins: meta.asin ? [meta.asin] : [],
-      primaryAsin: meta.asin ?? item.id,
-      title,
-      narrators: meta.narratorName ? [meta.narratorName] : [],
+      asins: norm.asin ? [norm.asin] : [],
+      primaryAsin: norm.asin ?? item.id,
+      title: norm.title,
+      narrators: norm.narrators,
       isGraphicAudio: /graphic\s*audio|dramatiz/i.test(
-        `${title} ${meta.narratorName ?? ''}`
+        `${norm.title} ${norm.narratorName ?? ''}`
       ),
       isUnabridged: true,
       isUsaRegion: true,
-      releaseDate: null,
+      releaseDate: norm.releaseDate,
       minutes,
       partCount: 1,
       coverUrl: `/api/covers/${item.id}`,
+      publisher: norm.publisher,
       libraryItemId: item.id,
     },
     editions: [],
@@ -108,12 +112,11 @@ export function filterAuthorCatalogInputs(
   const spokarr = spokarrRaw.filter((b) =>
     (b.authors ?? []).some((a) => normalizeKey(a) === targetKey)
   );
-  const abs = absRaw.filter((item) => {
-    const rawAuthor = item.media?.metadata?.authorName ?? '';
-    return rawAuthor
-      .split(',')
-      .some((a) => normalizeKey(a) === targetKey);
-  });
+  const abs = absRaw.filter((item) =>
+    normalizeAbsMetadata(item.media?.metadata).authors.some(
+      (a) => normalizeKey(a) === targetKey
+    )
+  );
   return { spokarr, abs };
 }
 
@@ -126,13 +129,11 @@ export function filterSeriesCatalogInputs(
   const spokarr = spokarrRaw.filter((b) =>
     (b.series ?? []).some((s) => normalizeKey(s.title) === targetKey)
   );
-  const abs = absRaw.filter((item) => {
-    const rawSeries = item.media?.metadata?.seriesName ?? '';
-    if (!rawSeries) return false;
-    return rawSeries
-      .split(',')
-      .some((entry) => normalizeKey(parseSeriesLabel(entry).title) === targetKey);
-  });
+  const abs = absRaw.filter((item) =>
+    normalizeAbsMetadata(item.media?.metadata).series.some(
+      (s) => normalizeKey(s.title) === targetKey
+    )
+  );
   return { spokarr, abs };
 }
 

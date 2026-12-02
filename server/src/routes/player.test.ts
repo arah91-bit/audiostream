@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { CatalogBook, GrabJob, PlaybackSession } from '@audiostream/shared';
 import { buildApp } from '../app.js';
-import type { AbsClient } from '../clients/abs.js';
+import { AbsClient, mapAbsItem } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import { SavedStore } from '../db/saved-store.js';
 import { openDatabase } from '../db/sqlite.js';
@@ -176,5 +176,60 @@ describe('player download proxy routes (app.inject)', () => {
     expect(savedStore.get('user-1', 'author::book-1')?.unstartedGrab?.id).toBe(
       'job-1'
     );
+  });
+
+  it('extracts structured authors, narrators, and series from ABS /play response', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: 'sess-abs-1',
+          libraryItemId: '9e13b1f9-3bb4-49fd-82fd-438bbb675c78',
+          duration: 44692.5,
+          currentTime: 36558.9,
+          displayTitle: 'Engaging the Enemy',
+          displayAuthor: 'Elizabeth Moon',
+          mediaMetadata: {
+            title: 'Engaging the Enemy',
+            authors: [{ id: 'auth-1', name: 'Elizabeth Moon' }],
+            narrators: ['Full Cast'],
+            series: [{ id: 'ser-1', name: "Vatta's War", sequence: '3' }],
+          },
+          chapters: [],
+          audioTracks: [],
+        }),
+        { status: 200 }
+      )
+    );
+
+    try {
+      const client = new AbsClient('http://abs.test', 'lib-1');
+      const session = await client.startPlayback(
+        'token-1',
+        '9e13b1f9-3bb4-49fd-82fd-438bbb675c78'
+      );
+
+      expect(session.authorName).toBe('Elizabeth Moon');
+      expect(session.authors).toEqual(['Elizabeth Moon']);
+      expect(session.narratorName).toBe('Full Cast');
+      expect(session.seriesName).toBe("Vatta's War #3");
+      expect(session.series).toEqual([{ title: "Vatta's War", seq: '3' }]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('normalizes empty seriesName strings to null in mapAbsItem', () => {
+    const mapped = mapAbsItem({
+      id: 'item-no-series',
+      media: {
+        duration: 1200,
+        metadata: {
+          title: 'The Art of Living',
+          authorName: 'Thich Nhat Hanh',
+          seriesName: '',
+        },
+      },
+    });
+    expect(mapped.seriesName).toBeNull();
   });
 });

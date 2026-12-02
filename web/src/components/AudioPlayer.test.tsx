@@ -561,4 +561,42 @@ describe('AudioPlayer Now Playing sheet', () => {
 
     expect(onAddToQueue).toHaveBeenCalledWith(heroBook, heroBook.defaultEdition);
   });
+
+  it('renders clickable author and series links in Now Playing and minimizes when clicked', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    );
+
+    const user = userEvent.setup();
+    const onSelectAuthor = vi.fn();
+    const onSelectSeries = vi.fn();
+    const onExpandedChange = vi.fn();
+
+    render(
+      <AudioPlayer
+        session={makeSession({
+          title: 'Engaging the Enemy',
+          authorName: 'Elizabeth Moon',
+          authors: ['Elizabeth Moon'],
+          seriesName: "Vatta's War #3",
+          series: [{ title: "Vatta's War", seq: '3' }],
+        })}
+        preferences={makePreferences()}
+        expanded
+        onExpandedChange={onExpandedChange}
+        onSelectAuthor={onSelectAuthor}
+        onSelectSeries={onSelectSeries}
+        onClose={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Elizabeth Moon' }));
+    expect(onSelectAuthor).toHaveBeenCalledWith('Elizabeth Moon');
+    expect(onExpandedChange).toHaveBeenCalledWith(false);
+
+    await user.click(screen.getByRole('button', { name: "Vatta's War #3" }));
+    expect(onSelectSeries).toHaveBeenCalledWith("Vatta's War");
+    expect(onExpandedChange).toHaveBeenCalledWith(false);
+  });
 });

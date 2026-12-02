@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -329,11 +329,17 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     const { unmount } = render(<App />);
 
-    // Start playing Mistborn while online
+    // Start playing Mistborn while online (tapping Continue Listening card opens detail sheet)
     await waitFor(() =>
       expect(screen.getByText('Mistborn: The Final Empire')).toBeInTheDocument()
     );
     await user.click(screen.getByText('Mistborn: The Final Empire'));
+    const mistbornDialog = await screen.findByRole('dialog', {
+      name: 'Mistborn: The Final Empire',
+    });
+    await user.click(
+      within(mistbornDialog).getByRole('button', { name: /^Play$/i })
+    );
 
     // Open Now Playing via bottom nav and download directly from Now Playing
     await waitFor(() =>

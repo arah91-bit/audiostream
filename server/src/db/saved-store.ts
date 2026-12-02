@@ -55,6 +55,17 @@ export class SavedStore {
     return row ? rowToSavedBook(row) : null;
   }
 
+  getByJobId(userId: string, jobId: string): SavedBook | null {
+    const stmt = this.db.prepare(
+      `SELECT user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
+       FROM saved_books
+       WHERE user_id = ? AND grab_job_id = ?
+       LIMIT 1`
+    );
+    const row = stmt.get(userId, jobId) as unknown as SavedBookRow | undefined;
+    return row ? rowToSavedBook(row) : null;
+  }
+
   bookmark(
     userId: string,
     book: CatalogBook,
@@ -74,7 +85,29 @@ export class SavedStore {
   }
 
   reconcileUpsert(userId: string, item: SavedBook): SavedBook {
-    const grab = item.unstartedGrab;
+    const existing = this.get(userId, item.id);
+    const existingGrab = existing?.unstartedGrab ?? null;
+    const incomingGrab = item.unstartedGrab;
+
+    // Never regress a server-resolved 'ready' grab back to a non-terminal client snapshot
+    const preserveReadyGrab =
+      existingGrab?.status === 'ready' &&
+      Boolean(existingGrab.libraryItemId) &&
+      incomingGrab !== null &&
+      incomingGrab.status !== 'ready';
+
+    const effectiveGrab = preserveReadyGrab
+      ? existingGrab
+      : (incomingGrab ?? existingGrab);
+    const effectiveBook: CatalogBook =
+      effectiveGrab?.libraryItemId && !item.book.libraryItemId
+        ? {
+            ...item.book,
+            inLibrary: true,
+            libraryItemId: effectiveGrab.libraryItemId,
+          }
+        : item.book;
+
     this.db
       .prepare(
         `INSERT INTO saved_books (
@@ -91,11 +124,11 @@ export class SavedStore {
       .run(
         userId,
         item.id,
-        JSON.stringify(item.book),
+        JSON.stringify(effectiveBook),
         item.isBookmarked ? 1 : 0,
-        grab?.id ?? null,
-        grab ? JSON.stringify(grab) : null,
-        grab?.libraryItemId ?? null,
+        effectiveGrab?.id ?? null,
+        effectiveGrab ? JSON.stringify(effectiveGrab) : null,
+        effectiveGrab?.libraryItemId ?? null,
         item.savedAt,
         item.updatedAt
       );

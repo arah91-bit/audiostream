@@ -234,7 +234,7 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(searchMock).toHaveBeenCalledWith('fantasy', 50);
+    expect(searchMock).toHaveBeenCalledWith('', 250, { genre: 'fantasy' });
 
     const body = res.json() as {
       category: { id: string; label: string };
@@ -279,5 +279,127 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
 
     expect(res.statusCode).toBe(404);
     expect(res.json()).toEqual({ error: 'Category not found' });
+  });
+
+  it('paginates category results with offset/limit and hasMore/nextOffset', async () => {
+    const config = makeTestConfig();
+    const books = Array.from({ length: 30 }, (_, idx) => ({
+      asin: `B00SCIFI${String(idx).padStart(2, '0')}`,
+      title: `Sci-Fi Book ${idx + 1}`,
+      authors: [`Author ${idx + 1}`],
+      narrators: ['Narrator'],
+      minutes: 600,
+      region: 'us',
+    }));
+
+    const searchMock = vi.fn().mockResolvedValue(books);
+    const spokarrStub = { search: searchMock } as unknown as SpokarrClient;
+    const absStub = {
+      getLibraryItems: vi.fn().mockResolvedValue([]),
+      searchLibrary: vi.fn().mockResolvedValue([]),
+    } as unknown as AbsClient;
+
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+      spokarr: spokarrStub,
+    });
+    apps.push(app);
+
+    const page1 = await app.inject({
+      method: 'GET',
+      url: '/api/browse/categories/sci-fi?limit=24',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(page1.statusCode).toBe(200);
+    const body1 = page1.json() as {
+      items: { title: string }[];
+      total: number;
+      hasMore: boolean;
+      nextOffset: number;
+    };
+    expect(body1.items).toHaveLength(24);
+    expect(body1.total).toBe(30);
+    expect(body1.hasMore).toBe(true);
+    expect(body1.nextOffset).toBe(24);
+
+    const page2 = await app.inject({
+      method: 'GET',
+      url: `/api/browse/categories/sci-fi?offset=${body1.nextOffset}&limit=24`,
+      headers: { cookie: authCookie(config) },
+    });
+    expect(page2.statusCode).toBe(200);
+    const body2 = page2.json() as {
+      items: { title: string }[];
+      total: number;
+      hasMore: boolean;
+      nextOffset: number;
+    };
+    expect(body2.items).toHaveLength(6);
+    expect(body2.total).toBe(30);
+    expect(body2.hasMore).toBe(false);
+    expect(body2.nextOffset).toBe(30);
+    expect(searchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('paginates /api/search results with offset/limit and hasMore/nextOffset', async () => {
+    const config = makeTestConfig();
+    const books = Array.from({ length: 5 }, (_, idx) => ({
+      asin: `B00SEARCH${idx}`,
+      title: `Dune Book ${idx + 1}`,
+      authors: ['Frank Herbert'],
+      narrators: ['Scott Brick'],
+      minutes: 700,
+      region: 'us',
+    }));
+
+    const searchMock = vi.fn().mockResolvedValue(books);
+    const spokarrStub = { search: searchMock } as unknown as SpokarrClient;
+    const absStub = {
+      searchLibrary: vi.fn().mockResolvedValue([]),
+    } as unknown as AbsClient;
+
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+      spokarr: spokarrStub,
+    });
+    apps.push(app);
+
+    const page1 = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=Dune&limit=3',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(page1.statusCode).toBe(200);
+    const body1 = page1.json() as {
+      items: { title: string }[];
+      total: number;
+      hasMore: boolean;
+      nextOffset: number;
+    };
+    expect(body1.items).toHaveLength(3);
+    expect(body1.total).toBe(5);
+    expect(body1.hasMore).toBe(true);
+    expect(body1.nextOffset).toBe(3);
+
+    const page2 = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=Dune&offset=3&limit=3',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(page2.statusCode).toBe(200);
+    const body2 = page2.json() as {
+      items: { title: string }[];
+      total: number;
+      hasMore: boolean;
+      nextOffset: number;
+    };
+    expect(body2.items).toHaveLength(2);
+    expect(body2.hasMore).toBe(false);
+    expect(body2.nextOffset).toBe(5);
+    expect(searchMock).toHaveBeenCalledTimes(1);
   });
 });
