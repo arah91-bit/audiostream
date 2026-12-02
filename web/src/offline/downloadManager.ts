@@ -1,3 +1,4 @@
+import { isAtPlaybackEnd } from '@audiostream/shared';
 import type {
   CatalogBook,
   OfflineDownloadRecord,
@@ -148,15 +149,18 @@ export function getOfflinePlaybackSession(
   const homeMatch = snap.home?.continueListening.find(
     (item) => item.id === libraryItemId
   );
-  const currentTime =
-    queuedProgress && queuedProgress.type === 'playback_progress'
-      ? queuedProgress.currentTime
-      : (homeMatch?.progress?.currentTime ?? record.session.currentTime);
+  const queuedPosition =
+    queuedProgress?.type === 'playback_progress'
+      ? (queuedProgress.isFinished ? 0 : queuedProgress.currentTime)
+      : undefined;
+  const resumeTime = queuedPosition ??
+    (homeMatch?.progress?.isFinished ? 0 : homeMatch?.progress?.currentTime) ??
+    record.session.currentTime;
 
   return {
     ...record.session,
     sessionId: `offline-${libraryItemId}`,
-    currentTime,
+    currentTime: isAtPlaybackEnd(resumeTime, record.session.duration) ? 0 : resumeTime,
   };
 }
 

@@ -63,6 +63,7 @@ function makeDefaultPreferences(): UserPreferences {
     defaultSpeed: 1,
     skipForwardSeconds: 30,
     skipBackSeconds: 15,
+    autoFinishNearEnd: true,
     updatedAt: 0,
   };
 }
@@ -198,6 +199,7 @@ export function App() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [activeGrab, setActiveGrab] = useState<GrabJob | null>(null);
   const [session, setSession] = useState<PlaybackSession | null>(null);
+  const [offlineSessionLaunch, setOfflineSessionLaunch] = useState(0);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [playbackState, setPlaybackState] = useState<ActivePlaybackState>({
     playing: false,
@@ -774,6 +776,9 @@ export function App() {
   ) {
     const launchSession = (nextSession: PlaybackSession) => {
       setSession(nextSession);
+      if (nextSession.sessionId.startsWith('offline-')) {
+        setOfflineSessionLaunch((previous) => previous + 1);
+      }
       setPlaybackState({
         playing: false,
         globalTime: nextSession.currentTime,
@@ -1203,6 +1208,7 @@ export function App() {
     currentTime: number;
     timeListened: number;
     duration: number;
+    isFinished?: boolean;
     closeSession?: boolean;
   }) {
     if (!user) return;
@@ -1216,9 +1222,31 @@ export function App() {
       timeListened: info.timeListened,
       closeSession: info.closeSession,
       duration: info.duration,
+      isFinished: info.isFinished,
       timestamp: now,
     });
     setPendingSyncCount(next.length);
+  }
+
+  function handlePlaybackFinished(itemId: string) {
+    const removeFinishedItem = (feed: HomeFeed | null) => feed && {
+      ...feed,
+      continueListening: feed.continueListening.filter((item) => item.id !== itemId),
+    };
+    setHome(removeFinishedItem);
+    if (!user) return;
+
+    const snapshot = readOfflineSnapshot(user.id);
+    const nextDownloads = snapshot.downloads.map((download) =>
+      download.libraryItemId === itemId
+        ? { ...download, session: { ...download.session, currentTime: 0 } }
+        : download
+    );
+    writeOfflineSnapshot(user.id, {
+      home: removeFinishedItem(snapshot.home),
+      downloads: nextDownloads,
+    });
+    setDownloads(nextDownloads);
   }
 
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
@@ -1828,7 +1856,7 @@ export function App() {
 
       {session && (
         <AudioPlayer
-          key={session.sessionId}
+          key={session.sessionId.startsWith('offline-') ? offlineSessionLaunch : session.sessionId}
           session={session}
           preferences={preferences}
           expanded={playerExpanded}
@@ -1842,6 +1870,11 @@ export function App() {
           onPlayQueueItem={handlePlayQueueItem}
           onNearEnd={handleNearEnd}
           onBookEnded={handleBookEnded}
+          onFinished={handlePlaybackFinished}
+          onRestart={() => playLibraryItem(session.libraryItemId, null, {
+            skipAutoSeries: true,
+            expandPlayer: playerExpanded,
+          })}
           onSelectAuthor={(author) => {
             setPlayerExpanded(false);
             handleSelectAuthor(author);

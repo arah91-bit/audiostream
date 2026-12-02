@@ -149,18 +149,23 @@ export interface PlaybackSession {
 
 export type ThemeMode = 'dark' | 'light';
 
+export function isAtPlaybackEnd(currentTime: number, duration: number): boolean {
+  return currentTime > 0 && duration > 0 && duration - currentTime <= 2;
+}
+
 export interface UserPreferences {
   theme: ThemeMode;
   defaultSpeed: number;
   skipForwardSeconds: number;
   skipBackSeconds: number;
+  autoFinishNearEnd?: boolean;
   updatedAt: number;
 }
 
 export type UserPreferencesPatch = Partial<
   Pick<
     UserPreferences,
-    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds'
+    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds' | 'autoFinishNearEnd'
   >
 >;
 

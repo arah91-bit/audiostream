@@ -33,26 +33,29 @@ export async function flushOfflineSync({
 
   for (const mutation of mutations) {
     if (mutation.type === 'playback_progress') {
+      const finishedLibraryItemId = mutation.isFinished ? mutation.libraryItemId : undefined;
+      const syncItem = () => finishedLibraryItemId
+        ? api.markFinished(finishedLibraryItemId)
+        : api.syncItemProgress(mutation.libraryItemId, mutation.currentTime, mutation.duration);
       try {
         if (mutation.closeSession) {
           await api.closeSession(mutation.sessionId, {
             currentTime: mutation.currentTime,
             timeListened: mutation.timeListened,
             duration: mutation.duration,
+            finishedLibraryItemId,
           });
         } else if (mutation.sessionId && !mutation.sessionId.startsWith('offline-')) {
           await api.syncSession(
             mutation.sessionId,
             mutation.currentTime,
             mutation.timeListened,
-            mutation.duration
+            mutation.duration,
+            false,
+            finishedLibraryItemId
           );
         } else {
-          await api.syncItemProgress(
-            mutation.libraryItemId,
-            mutation.currentTime,
-            mutation.duration
-          );
+          await syncItem();
         }
       } catch (err) {
         if (
@@ -64,11 +67,7 @@ export async function flushOfflineSync({
         }
         // Fallback to direct item progress sync if session expired
         try {
-          await api.syncItemProgress(
-            mutation.libraryItemId,
-            mutation.currentTime,
-            mutation.duration
-          );
+          await syncItem();
         } catch {
           remaining.push(mutation);
         }

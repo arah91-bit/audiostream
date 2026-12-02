@@ -230,6 +230,22 @@ export function SettingsView({
             </div>
           </div>
         </div>
+        <label className="flex items-center justify-between gap-3 cursor-pointer">
+          <span>
+            <span className="block text-sm font-medium text-[var(--text-primary)]">
+              Auto-finish near the end
+            </span>
+            <span className="block text-xs text-[var(--text-secondary)]">
+              Mark the audiobook finished when you stop near the end or during closing credits.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={preferences.autoFinishNearEnd !== false}
+            onChange={(event) => onUpdatePreferences({ autoFinishNearEnd: event.currentTarget.checked })}
+            className="size-5 shrink-0 accent-[var(--accent)]"
+          />
+        </label>
       </section>
 
       {/* Offline Storage */}
