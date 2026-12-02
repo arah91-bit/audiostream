@@ -1,8 +1,24 @@
-import type { FastifyInstance } from 'fastify';
-import type { AbsClient } from '../clients/abs.js';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { AbsHttpError, type AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
-import { SESSION_COOKIE_NAME } from '../lib/cookie.js';
-import { makeAuthGuard, setSessionCookie } from '../lib/auth-guard.js';
+import {
+  absAuthContext,
+  makeAuthGuard,
+  setSessionCookie,
+} from '../lib/auth-guard.js';
+import { SESSION_COOKIE_NAME, unsealSession } from '../lib/cookie.js';
+
+function unavailable(reply: FastifyReply) {
+  return reply
+    .code(503)
+    .send({ error: 'Audiobookshelf is temporarily unavailable' });
+}
+
+function clearSession(reply: FastifyReply) {
+  const context = absAuthContext.getStore();
+  if (context) context.signedOut = true;
+  reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+}
 
 export function registerAuthRoutes(
   app: FastifyInstance,
@@ -22,14 +38,21 @@ export function registerAuthRoutes(
           .send({ error: 'Username and password are required' });
       }
       try {
-        const result = await abs.login(username, password);
+        const result = await abs.login(username, password, request.headers['user-agent']);
         setSessionCookie(
           reply,
-          { absToken: result.token, user: result.user },
+          {
+            absToken: result.token,
+            absRefreshToken: result.refreshToken,
+            user: result.user,
+          },
           config
         );
         return { user: result.user };
-      } catch {
+      } catch (error) {
+        if (!(error instanceof AbsHttpError) || ![401, 403].includes(error.status)) {
+          return unavailable(reply);
+        }
         return reply
           .code(401)
           .send({ error: 'Invalid Audiobookshelf username or password' });
@@ -37,16 +60,84 @@ export function registerAuthRoutes(
     }
   );
 
-  app.post('/api/auth/logout', async (_request, reply) => {
-    reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
-    return { ok: true };
+  app.post<{ Querystring: { allDevices?: string } }>(
+    '/api/auth/logout',
+    async (request, reply) => {
+      const allDevices = request.query.allDevices === '1';
+      const context = absAuthContext.getStore();
+      const raw = request.cookies[SESSION_COOKIE_NAME];
+      const session = raw ? unsealSession(raw, config.sessionSecret) : null;
+      if (allDevices && !session) {
+        return reply.code(401).send({ error: 'Authentication required' });
+      }
+      try {
+        if (session?.absRefreshToken) {
+          if (allDevices) {
+            if (context) context.session = session;
+            const result = await abs.listAuthSessions(session.absToken, session.absRefreshToken);
+            if (!result.supported) {
+              return reply.code(501).send({ error: 'All-device sign out requires Audiobookshelf session management' });
+            }
+          }
+          const current = context?.latest(session) ?? session;
+          await abs.logout(current.absRefreshToken!, allDevices);
+        } else if (allDevices) {
+          return reply.code(501).send({ error: 'All-device sign out requires Audiobookshelf session management' });
+        }
+      } catch (error) {
+        if (!(error instanceof AbsHttpError) || error.status !== 401) {
+          return unavailable(reply);
+        }
+      }
+      clearSession(reply);
+      return { ok: true };
+    }
+  );
+
+  app.get('/api/auth/me', { preHandler: requireAuth }, async (request, reply) => {
+    try {
+      await abs.checkSession(request.session!.absToken);
+      return { user: request.session!.user };
+    } catch (error) {
+      if (error instanceof AbsHttpError && error.status === 401) {
+        clearSession(reply);
+        return reply.code(401).send({ error: 'Audiobookshelf session expired' });
+      }
+      return unavailable(reply);
+    }
   });
 
-  app.get(
-    '/api/auth/me',
+  app.get('/api/auth/sessions', { preHandler: requireAuth }, async (request, reply) => {
+    const { absToken, absRefreshToken } = request.session!;
+    if (!absRefreshToken) return { supported: false, sessions: [] };
+    try {
+      return await abs.listAuthSessions(absToken, absRefreshToken);
+    } catch {
+      return unavailable(reply);
+    }
+  });
+
+  app.delete<{ Params: { id: string } }>(
+    '/api/auth/sessions/:id',
     { preHandler: requireAuth },
-    async (request) => {
-      return { user: request.session!.user };
+    async (request, reply) => {
+      const { absToken, absRefreshToken } = request.session!;
+      if (!absRefreshToken) {
+        return reply.code(501).send({ error: 'Audiobookshelf session management is unavailable' });
+      }
+      try {
+        const { sessions, supported } = await abs.listAuthSessions(absToken, absRefreshToken);
+        if (!supported) {
+          return reply.code(501).send({ error: 'Audiobookshelf session management is unavailable' });
+        }
+        const session = sessions.find(item => item.id === request.params.id);
+        if (!session) return reply.code(404).send({ error: 'Audiobookshelf session not found' });
+        await abs.revokeAuthSession(absToken, session.id);
+        if (session.current) clearSession(reply);
+        return { signedOut: session.current };
+      } catch {
+        return unavailable(reply);
+      }
     }
   );
 }

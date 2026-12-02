@@ -321,7 +321,12 @@ describe('player download proxy routes (app.inject)', () => {
         }),
         { status: 200 }
       )
-    );
+    ).mockResolvedValueOnce(Response.json({
+      libraryItemId: '9e13b1f9-3bb4-49fd-82fd-438bbb675c78',
+      duration: 44692.5,
+      currentTime: 36558.9,
+      isFinished: false,
+    }));
 
     try {
       const client = new AbsClient('http://abs.test', 'lib-1');
@@ -330,6 +335,7 @@ describe('player download proxy routes (app.inject)', () => {
         '9e13b1f9-3bb4-49fd-82fd-438bbb675c78'
       );
 
+      expect(session.currentTime).toBe(36558.9);
       expect(session.authorName).toBe('Elizabeth Moon');
       expect(session.authors).toEqual(['Elizabeth Moon']);
       expect(session.narratorName).toBe('Full Cast');

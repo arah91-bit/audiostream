@@ -17,6 +17,7 @@ import type {
   UserPreferencesPatch,
 } from '@audiostream/shared';
 import { formatBytes } from '../offline/downloadManager';
+import { AuthSessions } from './AuthSessions';
 
 interface SettingsViewProps {
   user: AuthUser;
@@ -34,6 +35,7 @@ interface SettingsViewProps {
   onSyncNow: () => void;
   onRemoveDownload?: (libraryItemId: string) => void;
   onLogout: () => void;
+  onSignedOut: () => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -52,6 +54,7 @@ export function SettingsView({
   onSyncNow,
   onRemoveDownload,
   onLogout,
+  onSignedOut,
 }: SettingsViewProps) {
   return (
     <div className="space-y-6 pb-8">
@@ -85,6 +88,8 @@ export function SettingsView({
           Sign out
         </button>
       </section>
+
+      <AuthSessions isOnline={isOnline} onSignedOut={onSignedOut} />
 
       {/* Appearance */}
       <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">
