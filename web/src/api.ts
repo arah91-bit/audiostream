@@ -9,6 +9,8 @@ import type {
   Edition,
   GrabJob,
   HomeFeed,
+  ItemProgressUpdate,
+  LibraryItem,
   ListeningSessionsPage,
   ListeningStats,
   PlaybackSession,
@@ -148,12 +150,22 @@ export const api = {
       timeListened: number;
       duration: number;
       finishedLibraryItemId?: string;
-    }
+    } | { preserveProgress: true }
   ) =>
     jsonFetch<{ ok: boolean }>(`/api/player/session/${encodeURIComponent(sessionId)}/close`, {
       method: 'POST',
       body: JSON.stringify(progress),
       keepalive: true,
+    }),
+  getItemProgress: (itemId: string, signal?: AbortSignal) =>
+    jsonFetch<{ progress: LibraryItem['progress'] }>(
+      `/api/items/${encodeURIComponent(itemId)}/progress`, { cache: 'no-store', signal }
+    ),
+  syncItemProgressBatch: (items: ItemProgressUpdate[], signal?: AbortSignal) =>
+    jsonFetch<{ updatedItemIds: string[] }>('/api/progress/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+      signal,
     }),
   syncItemProgress: (
     itemId: string,
