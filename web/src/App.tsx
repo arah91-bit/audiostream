@@ -872,6 +872,7 @@ export function App() {
     currentTime: number;
     timeListened: number;
     duration: number;
+    closeSession?: boolean;
   }) {
     if (!user) return;
     const now = Date.now();
@@ -882,6 +883,7 @@ export function App() {
       sessionId: info.sessionId,
       currentTime: info.currentTime,
       timeListened: info.timeListened,
+      closeSession: info.closeSession,
       duration: info.duration,
       timestamp: now,
     });
@@ -1313,6 +1315,7 @@ export function App() {
 
       {session && (
         <AudioPlayer
+          key={session.sessionId}
           session={session}
           preferences={preferences}
           expanded={playerExpanded}

@@ -1,5 +1,6 @@
 import type {
   AudioBookmark,
+  AudioTrack,
   AuthUser,
   LibraryItem,
   PlaybackSession,
@@ -66,6 +67,19 @@ export function mapAbsItem(
         }
       : null,
   };
+}
+
+type AbsAudioTrack = Omit<AudioTrack, 'streamUrl'>;
+
+function mapAudioTracks(itemId: string, tracks: AbsAudioTrack[]): AudioTrack[] {
+  return tracks.map(({ index, ino, startOffset, duration, mimeType }) => ({
+    index,
+    ino,
+    startOffset,
+    duration,
+    mimeType,
+    streamUrl: `/api/player/stream/${encodeURIComponent(itemId)}/${encodeURIComponent(ino)}`,
+  }));
 }
 
 export class AbsClient {
@@ -223,13 +237,7 @@ export class AbsClient {
         narratorName?: string | null;
       };
       chapters?: { id: number; start: number; end: number; title: string }[];
-      audioTracks?: {
-        index: number;
-        ino: string;
-        startOffset: number;
-        duration: number;
-        mimeType: string;
-      }[];
+      audioTracks?: AbsAudioTrack[];
     };
 
     return {
@@ -242,14 +250,42 @@ export class AbsClient {
       duration: data.duration ?? 0,
       currentTime: data.currentTime ?? 0,
       chapters: data.chapters ?? [],
-      tracks: (data.audioTracks ?? []).map((t) => ({
-        index: t.index,
-        ino: t.ino,
-        startOffset: t.startOffset,
-        duration: t.duration,
-        mimeType: t.mimeType,
-        streamUrl: `/api/player/stream/${data.libraryItemId}/${t.ino}`,
-      })),
+      tracks: mapAudioTracks(data.libraryItemId, data.audioTracks ?? []),
+    };
+  }
+
+  async getDownloadManifest(token: string, itemId: string): Promise<PlaybackSession> {
+    const res = await fetch(
+      `${this.baseUrl}/api/items/${encodeURIComponent(itemId)}?expanded=1&include=progress`,
+      { headers: this.headers(token) }
+    );
+    if (!res.ok) {
+      throw new Error(`ABS item metadata failed (${res.status})`);
+    }
+    const data = (await res.json()) as AbsRawItem & {
+      media?: {
+        chapters?: PlaybackSession['chapters'];
+        tracks?: AbsAudioTrack[];
+      };
+      userMediaProgress?: Pick<AbsUserProgress, 'currentTime' | 'isFinished'>;
+    };
+    const { title, authorName, narratorName, coverUrl, duration } = mapAbsItem(data);
+    if (!data.media?.tracks?.length) {
+      throw new Error('ABS item has no downloadable audio tracks');
+    }
+    return {
+      sessionId: `offline-${data.id}`,
+      libraryItemId: data.id,
+      title,
+      authorName,
+      narratorName,
+      coverUrl,
+      duration,
+      currentTime: data.userMediaProgress?.isFinished
+        ? 0
+        : (data.userMediaProgress?.currentTime ?? 0),
+      chapters: data.media.chapters ?? [],
+      tracks: mapAudioTracks(data.id, data.media.tracks),
     };
   }
 
@@ -260,11 +296,36 @@ export class AbsClient {
     timeListened: number,
     duration: number
   ): Promise<void> {
-    await fetch(`${this.baseUrl}/api/session/${sessionId}/sync`, {
-      method: 'POST',
-      headers: this.headers(token, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ currentTime, timeListened, duration }),
+    await this.sendSessionProgress(token, sessionId, 'sync', {
+      currentTime, timeListened, duration,
     });
+  }
+
+  async closeSession(
+    token: string,
+    sessionId: string,
+    progress: { currentTime: number; timeListened: number; duration: number }
+  ): Promise<void> {
+    await this.sendSessionProgress(token, sessionId, 'close', progress);
+  }
+
+  private async sendSessionProgress(
+    token: string,
+    sessionId: string,
+    action: 'sync' | 'close',
+    progress: { currentTime: number; timeListened: number; duration: number }
+  ): Promise<void> {
+    const response = await fetch(
+      `${this.baseUrl}/api/session/${encodeURIComponent(sessionId)}/${action}`,
+      {
+        method: 'POST',
+        headers: this.headers(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify(progress),
+      }
+    );
+    if (!response.ok) {
+      throw new Error(`ABS session ${action} failed (${response.status})`);
+    }
   }
 
   async fetchCover(token: string, itemId: string): Promise<Response> {

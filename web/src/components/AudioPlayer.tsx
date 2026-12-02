@@ -36,6 +36,10 @@ import {
 } from '../ambientColor';
 import { api, formatTimestamp } from '../api';
 import type { ActivePlaybackState } from './BottomNav';
+import {
+  usePlaybackSessionSync,
+  type OfflinePlaybackProgress,
+} from './usePlaybackSessionSync';
 
 interface Props {
   session: PlaybackSession;
@@ -56,13 +60,7 @@ interface Props {
   downloading?: boolean;
   downloadProgress?: number;
   onDownload?: (libraryItemId: string) => void;
-  onOfflineProgress?: (info: {
-    libraryItemId: string;
-    sessionId: string;
-    currentTime: number;
-    timeListened: number;
-    duration: number;
-  }) => void;
+  onOfflineProgress?: (info: OfflinePlaybackProgress) => void;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -128,7 +126,6 @@ export function AudioPlayer({
     getFallbackAmbientAccent(session.coverUrl)
   );
 
-  const lastSyncTimeRef = useRef(Date.now());
   const pendingSeekRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -252,39 +249,18 @@ export function AudioPlayer({
   const activeChapter =
     activeChapterIndex >= 0 ? session.chapters[activeChapterIndex] : null;
 
-  function syncProgress(time: number) {
-    const now = Date.now();
-    const listened = Math.max(0, (now - lastSyncTimeRef.current) / 1000);
-    lastSyncTimeRef.current = now;
-    const isOffline =
-      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-      session.sessionId.startsWith('offline-');
+  const progress = usePlaybackSessionSync(session, playing, refreshPosition, onOfflineProgress);
 
-    if (isOffline) {
-      onOfflineProgress?.({
-        libraryItemId: session.libraryItemId,
-        sessionId: session.sessionId,
-        currentTime: time,
-        timeListened: listened,
-        duration: session.duration,
-      });
-      return;
+  function refreshPosition() {
+    const audio = audioRef.current;
+    if (audio && activeTrack && pendingSeekRef.current === null && !audio.seeking) {
+      progress.recordPosition(activeTrack.startOffset + audio.currentTime, audio.playbackRate);
     }
-
-    void api
-      .syncSession(session.sessionId, time, listened, session.duration)
-      .catch(() => {
-        onOfflineProgress?.({
-          libraryItemId: session.libraryItemId,
-          sessionId: session.sessionId,
-          currentTime: time,
-          timeListened: listened,
-          duration: session.duration,
-        });
-      });
   }
 
   function seekToGlobal(targetTime: number) {
+    refreshPosition();
+    progress.stop();
     const clamped = Math.max(0, Math.min(session.duration, targetTime));
     const targetIdx = session.tracks.findIndex(
       (t) => clamped >= t.startOffset && clamped < t.startOffset + t.duration
@@ -300,7 +276,7 @@ export function AudioPlayer({
         pendingSeekRef.current = localTime;
       }
     }
-    syncProgress(clamped);
+    progress.sync(clamped);
   }
 
   async function togglePlay() {
@@ -315,14 +291,12 @@ export function AudioPlayer({
       }
     } else {
       audio.pause();
-      syncProgress(globalTime);
     }
   }
 
   // Initialize playback when session changes
   useEffect(() => {
     setGlobalTime(session.currentTime);
-    lastSyncTimeRef.current = Date.now();
     const audio = audioRef.current;
     if (!audio || !activeTrack) return;
 
@@ -354,16 +328,6 @@ export function AudioPlayer({
       duration: session.duration,
     });
   }, [playing, globalTime, session.duration, onPlaybackStateChange]);
-
-  // Periodic sync every 15s while playing
-  useEffect(() => {
-    if (!playing) return;
-    const id = setInterval(() => {
-      syncProgress(globalTime);
-    }, 15000);
-    return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, globalTime]);
 
   // Sleep timer check
   useEffect(() => {
@@ -422,7 +386,6 @@ export function AudioPlayer({
     });
     safeSetHandler('pause', () => {
       audioRef.current?.pause();
-      syncProgress(globalTime);
     });
     safeSetHandler('seekbackward', (details) => {
       seekToGlobal(globalTime - (details?.seekOffset ?? skipBackSeconds));
@@ -499,6 +462,7 @@ export function AudioPlayer({
         }}
         onTimeUpdate={() => {
           if (!audioRef.current || !activeTrack) return;
+          refreshPosition();
           const nextGlobal =
             activeTrack.startOffset + audioRef.current.currentTime;
           if (
@@ -525,12 +489,32 @@ export function AudioPlayer({
         onPlay={() => {
           setPlaying(true);
           setNeedsTapToPlay(false);
-          lastSyncTimeRef.current = Date.now();
         }}
+        onPlaying={({ currentTarget: audio }) => {
+          if (activeTrack && pendingSeekRef.current === null) {
+            progress.start(activeTrack.startOffset + audio.currentTime, audio.playbackRate);
+          }
+        }}
+        onWaiting={() => {
+          refreshPosition();
+          progress.stop();
+        }}
+        onSeeking={() => progress.stop()}
+        onSeeked={({ currentTarget: audio }) => {
+          if (activeTrack && !audio.paused && audio.readyState >= audio.HAVE_FUTURE_DATA) {
+            progress.start(activeTrack.startOffset + audio.currentTime, audio.playbackRate);
+          }
+        }}
+        onRateChange={refreshPosition}
         onPause={() => {
+          refreshPosition();
+          progress.stop();
           setPlaying(false);
+          progress.sync();
         }}
         onEnded={() => {
+          refreshPosition();
+          progress.stop();
           const next = session.tracks[activeTrackIndex + 1];
           if (next) {
             pendingSeekRef.current = 0;
@@ -538,7 +522,7 @@ export function AudioPlayer({
             setTimeout(() => void audioRef.current?.play(), 50);
           } else {
             setPlaying(false);
-            syncProgress(session.duration);
+            progress.sync(session.duration);
             onBookEnded?.();
           }
         }}
@@ -651,6 +635,18 @@ export function AudioPlayer({
                 aria-label="Chapters"
               >
                 <ListMusic className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  refreshPosition();
+                  progress.close();
+                  onClose();
+                }}
+                className="p-2 text-[var(--text-secondary)] cursor-pointer"
+                aria-label="Close player"
+              >
+                <X className="w-5 h-5" />
               </button>
             </div>
           </div>
