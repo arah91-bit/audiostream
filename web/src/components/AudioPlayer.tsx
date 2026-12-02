@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_SLEEP_TIMER_PREFERENCES,
   isAtPlaybackEnd,
   parseSeriesLabel,
   shouldAdoptServerAtCachedStart,
@@ -41,6 +42,7 @@ import {
 import { api, formatTimestamp } from '../api';
 import type { ResolvedTheme } from '../theme';
 import type { ActivePlaybackState } from './BottomNav';
+import { useSleepTimer } from './useSleepTimer';
 import {
   usePlaybackSessionSync,
   type OfflinePlaybackProgress,
@@ -76,7 +78,6 @@ interface Props {
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
-const SLEEP_PRESETS_MINUTES = [15, 30, 45, 60];
 const CLOSING_CHAPTER = /^(?:chapter \d+\s*[:.-]\s*)?(?:(?:closing|end(?:ing)?|final)\s+)?(?:credits?|outro)\b/i;
 
 function shouldAutoFinish(session: PlaybackSession, time: number) {
@@ -131,6 +132,7 @@ export function AudioPlayer({
   };
 
   const skipBackSeconds = preferences?.skipBackSeconds ?? 15;
+  const sleepPreferences = preferences?.sleepTimer ?? DEFAULT_SLEEP_TIMER_PREFERENCES;
   const skipForwardSeconds = preferences?.skipForwardSeconds ?? 30;
 
   const [showChapters, setShowChapters] = useState(false);
@@ -155,14 +157,14 @@ export function AudioPlayer({
       setSpeed(preferences.defaultSpeed);
     }
   }, [preferences?.defaultSpeed]);
-  const [sleepUntilMs, setSleepUntilMs] = useState<number | null>(null);
-  const [sleepEndOfChapter, setSleepEndOfChapter] = useState(false);
   const [ambient, setAmbient] = useState<AmbientAccent>(() =>
     getFallbackAmbientAccent(session.coverUrl, theme)
   );
 
   const pendingSeekRef = useRef<number | null>(null);
   const restartingRef = useRef(false);
+  const sleepRewoundRef = useRef(false);
+  const continuingTrackRef = useRef(false);
   const resumeRequestRef = useRef<AbortController | null>(null);
   const playAfterSeekRef = useRef(false);
   const checkedPositionRef = useRef<{ revision: number; at: number } | null>(null);
@@ -323,6 +325,33 @@ export function AudioPlayer({
     onFinished
   );
 
+  const sleep = useSleepTimer({
+    audioRef,
+    session,
+    position: globalTime,
+    chapterIndex: activeChapterIndex,
+    playing,
+    speed,
+    bedtime: sleepPreferences.bedtime,
+    shakeToReset: sleepPreferences.shakeToReset,
+    onExpire: pauseForSleep,
+  });
+
+  function pauseForSleep() {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const rewind = sleepPreferences.rewindSeconds;
+    if (rewind > 0 && activeTrack && pendingSeekRef.current === null) {
+      const destination = activeTrack.startOffset + audio.currentTime - rewind;
+      sleepRewoundRef.current = true;
+      audio.pause();
+      seekToGlobal(destination);
+    } else {
+      audio.pause();
+    }
+    setPlaying(false);
+  }
+
   function refreshPosition() {
     const audio = audioRef.current;
     if (audio && activeTrack && pendingSeekRef.current === null && !audio.seeking) {
@@ -385,6 +414,7 @@ export function AudioPlayer({
 
     const audio = audioRef.current;
     if (!audio || !audio.paused || resumeRequestRef.current || playAfterSeekRef.current) return;
+    sleep.preparePlayback();
     const local = progress.getPosition();
     const checked = checkedPositionRef.current;
     if (navigator.onLine && !(checked?.revision === local.revision && Date.now() - checked.at < 5000)) {
@@ -436,6 +466,7 @@ export function AudioPlayer({
       session.currentTime - activeTrack.startOffset
     );
     pendingSeekRef.current = initialLocal;
+    continuingTrackRef.current = false;
     audio.playbackRate = speed;
 
     if (session.sessionId.startsWith('offline-')) void resumePlayback();
@@ -464,18 +495,6 @@ export function AudioPlayer({
       duration: session.duration,
     });
   }, [playing, globalTime, session.duration, onPlaybackStateChange]);
-
-  // Sleep timer check
-  useEffect(() => {
-    if (!sleepUntilMs || !playing) return;
-    const id = setInterval(() => {
-      if (Date.now() >= sleepUntilMs) {
-        audioRef.current?.pause();
-        setSleepUntilMs(null);
-      }
-    }, 1000);
-    return () => clearInterval(id);
-  }, [sleepUntilMs, playing]);
 
   // Lock-screen mediaSession controls
   useEffect(() => {
@@ -577,11 +596,18 @@ export function AudioPlayer({
     ? Math.max(0, Math.min(chapterDuration, globalTime - activeChapter.start))
     : 0;
 
-  const sleepLabel = sleepEndOfChapter
-    ? 'Ch. End'
-    : sleepUntilMs
-      ? `${Math.max(1, Math.ceil((sleepUntilMs - Date.now()) / 60000))}m`
+  const sleepLabel = sleep.timer?.mode === 'chapters'
+    ? sleep.timer.count === 1 ? 'Ch. End' : `${sleep.timer.count} Ch.`
+    : sleep.timer
+      ? `${Math.max(1, Math.ceil(sleep.remainingMs / 60_000))}m`
       : 'Sleep';
+
+  const sleepRemainingSeconds = sleep.chapterEnd !== null
+    ? Math.max(0, (sleep.chapterEnd - globalTime) / speed)
+    : sleep.remainingMs / 1000;
+  const sleepTotalSeconds = sleep.timer?.mode === 'chapters'
+    ? ((sleep.chapterEnd ?? 0) - sleep.timer.start) / speed
+    : (sleep.timer?.duration ?? 0) / 1000;
 
   const progressPct =
     session.duration > 0
@@ -608,19 +634,13 @@ export function AudioPlayer({
           }
         }}
         onTimeUpdate={() => {
-          if (!audioRef.current || !activeTrack) return;
+          const audio = audioRef.current;
+          if (!audio || !activeTrack) return;
+          if (sleepRewoundRef.current && pendingSeekRef.current !== null) return;
           refreshPosition();
-          const nextGlobal =
-            activeTrack.startOffset + audioRef.current.currentTime;
-          if (
-            sleepEndOfChapter &&
-            activeChapter &&
-            nextGlobal >= activeChapter.end - 0.5
-          ) {
-            audioRef.current.pause();
-            setSleepEndOfChapter(false);
-          }
+          const nextGlobal = activeTrack.startOffset + audio.currentTime;
           setGlobalTime(nextGlobal);
+          if (pendingSeekRef.current === null && !audio.seeking && sleep.checkChapter(nextGlobal)) return;
 
           if (session.duration > 0) {
             const remaining = session.duration - nextGlobal;
@@ -634,6 +654,9 @@ export function AudioPlayer({
           }
         }}
         onPlay={() => {
+          sleepRewoundRef.current = false;
+          if (!continuingTrackRef.current) sleep.beginPlayback();
+          continuingTrackRef.current = false;
           checkedPositionRef.current = null;
           setPlaying(true);
           setNeedsTapToPlay(false);
@@ -658,16 +681,27 @@ export function AudioPlayer({
           refreshPosition();
           progress.stop();
           setPlaying(false);
-          if (!audio.ended) void progress.pause();
+          if (!audio.ended && !sleepRewoundRef.current) void progress.pause();
         }}
         onEnded={() => {
           refreshPosition();
           progress.stop();
           const next = session.tracks[activeTrackIndex + 1];
-          if (next) {
+          if (activeTrack && sleep.checkChapter(activeTrack.startOffset + activeTrack.duration)) {
+            if (!sleepRewoundRef.current) {
+              if (next) seekToGlobal(next.startOffset);
+              else void progress.finish();
+            }
+          } else if (next) {
             pendingSeekRef.current = 0;
+            continuingTrackRef.current = true;
             setGlobalTime(next.startOffset);
-            setTimeout(() => void audioRef.current?.play(), 50);
+            setTimeout(() => {
+              void audioRef.current?.play().catch(() => {
+                continuingTrackRef.current = false;
+                setNeedsTapToPlay(true);
+              });
+            }, 50);
           } else {
             setPlaying(false);
             void progress.finish();
@@ -1401,13 +1435,12 @@ export function AudioPlayer({
                     aria-label="Sleep timer"
                     className="mb-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 flex flex-wrap gap-1.5 justify-center"
                   >
-                    {SLEEP_PRESETS_MINUTES.map((mins) => (
+                    {sleepPreferences.presetsMinutes.map((mins) => (
                       <button
                         key={mins}
                         type="button"
                         onClick={() => {
-                          setSleepEndOfChapter(false);
-                          setSleepUntilMs(Date.now() + mins * 60 * 1000);
+                          sleep.armMinutes(mins);
                           setShowSleepPicker(false);
                         }}
                         className="rounded-lg px-3 py-1.5 text-xs font-semibold border bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
@@ -1415,30 +1448,56 @@ export function AudioPlayer({
                         {mins}m
                       </button>
                     ))}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSleepUntilMs(null);
-                        setSleepEndOfChapter(true);
-                        setShowSleepPicker(false);
-                      }}
-                      className="rounded-lg px-3 py-1.5 text-xs font-semibold border bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
-                    >
-                      End of Chapter
-                    </button>
-                    {(sleepUntilMs || sleepEndOfChapter) && (
+                    {activeChapter && [1, 2, 3].map((count) => (
                       <button
+                        key={count}
                         type="button"
                         onClick={() => {
-                          setSleepUntilMs(null);
-                          setSleepEndOfChapter(false);
+                          sleep.armChapters(count);
                           setShowSleepPicker(false);
                         }}
-                        className="rounded-lg px-3 py-1.5 text-xs font-semibold border border-red-500/40 text-red-400 cursor-pointer"
+                        className="rounded-lg px-3 py-1.5 text-xs font-semibold border bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
                       >
-                        Off
+                        {count === 1 ? 'End of Chapter' : `${count} chapters`}
                       </button>
+                    ))}
+                    {sleep.timer && (
+                      <>
+                        {[5, 15].map((minutes) => (
+                          <button
+                            key={minutes}
+                            type="button"
+                            onClick={() => sleep.extend(minutes)}
+                            className="rounded-lg px-3 py-1.5 text-xs font-semibold border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
+                          >
+                            +{minutes}m
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sleep.cancel();
+                            setShowSleepPicker(false);
+                          }}
+                          className="rounded-lg px-3 py-1.5 text-xs font-semibold border border-red-500/40 text-red-400 cursor-pointer"
+                        >
+                          Off
+                        </button>
+                      </>
                     )}
+                  </div>
+                )}
+
+                {sleep.timer && (
+                  <div className="mb-2 flex items-center gap-3 px-4 text-xs text-[var(--text-secondary)]">
+                    <progress
+                      aria-label="Sleep timer time remaining"
+                      className="h-1 min-w-0 flex-1"
+                      style={{ accentColor: ambient.primary }}
+                      value={Math.min(sleepRemainingSeconds, Math.max(1, sleepTotalSeconds))}
+                      max={Math.max(1, sleepTotalSeconds)}
+                    />
+                    <span className="tabular-nums">{formatTimestamp(Math.ceil(sleepRemainingSeconds))} remaining</span>
                   </div>
                 )}
 
@@ -1462,7 +1521,7 @@ export function AudioPlayer({
                       setShowSleepPicker((v) => !v);
                     }}
                     style={
-                      sleepUntilMs || sleepEndOfChapter
+                      sleep.timer
                         ? {
                             backgroundColor: ambient.soft,
                             borderColor: ambient.primary,
@@ -1471,7 +1530,7 @@ export function AudioPlayer({
                         : undefined
                     }
                     className={`rounded-xl border px-4 py-2 text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-                      sleepUntilMs || sleepEndOfChapter
+                      sleep.timer
                         ? ''
                         : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)]'
                     }`}

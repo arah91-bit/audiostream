@@ -184,19 +184,40 @@ export function isAtPlaybackEnd(currentTime: number, duration: number): boolean 
   return currentTime > 0 && duration > 0 && duration - currentTime <= 2;
 }
 
+export interface BedtimeSchedule {
+  start: string;
+  end: string;
+  durationMinutes: number;
+}
+
+export interface SleepTimerPreferences {
+  presetsMinutes: readonly number[];
+  rewindSeconds: number;
+  shakeToReset: boolean;
+  bedtime: BedtimeSchedule | null;
+}
+
+export const DEFAULT_SLEEP_TIMER_PREFERENCES: SleepTimerPreferences = {
+  presetsMinutes: [15, 30, 45, 60],
+  rewindSeconds: 0,
+  shakeToReset: false,
+  bedtime: null,
+};
+
 export interface UserPreferences {
   theme: ThemeMode;
   defaultSpeed: number;
   skipForwardSeconds: number;
   skipBackSeconds: number;
   autoFinishNearEnd?: boolean;
+  sleepTimer?: SleepTimerPreferences;
   updatedAt: number;
 }
 
 export type UserPreferencesPatch = Partial<
   Pick<
     UserPreferences,
-    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds' | 'autoFinishNearEnd'
+    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds' | 'autoFinishNearEnd' | 'sleepTimer'
   >
 >;
 

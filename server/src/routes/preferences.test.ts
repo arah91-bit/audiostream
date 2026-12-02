@@ -188,6 +188,49 @@ describe('preferences routes (SQLite + app.inject)', () => {
     }
   });
 
+  it('validates and syncs sleep timer settings and preserves them through unrelated updates', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+    const headers = { cookie: authCookie(config, 'user-1') };
+    const sleepTimer = {
+      presetsMinutes: [5, 25, 50],
+      rewindSeconds: 45,
+      shakeToReset: true,
+      bedtime: { start: '22:00', end: '06:00', durationMinutes: 25 },
+    };
+
+    const saved = await app.inject({
+      method: 'PUT', url: '/api/preferences', headers, payload: { sleepTimer },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().preferences.sleepTimer).toEqual(sleepTimer);
+    const invalid = await app.inject({
+      method: 'PUT', url: '/api/preferences', headers,
+      payload: { sleepTimer: { ...sleepTimer, bedtime: { ...sleepTimer.bedtime, start: '24:00' } } },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const updated = await app.inject({
+      method: 'PUT', url: '/api/preferences', headers, payload: { defaultSpeed: 1.5 },
+    });
+    expect(updated.json().preferences.sleepTimer).toEqual(sleepTimer);
+
+    const changed = { ...sleepTimer, rewindSeconds: 0, bedtime: null };
+    const synced = await app.inject({
+      method: 'POST', url: '/api/sync', headers,
+      payload: { preferences: {
+        ...updated.json().preferences,
+        sleepTimer: changed,
+        updatedAt: updated.json().preferences.updatedAt + 1,
+      } },
+    });
+    expect(synced.json().preferences.sleepTimer).toEqual(changed);
+    const retrieved = await app.inject({ method: 'GET', url: '/api/preferences', headers });
+    expect(retrieved.json().preferences.sleepTimer).toEqual(changed);
+  });
+
   it('rejects invalid preference payloads with 400', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
