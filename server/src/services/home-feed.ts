@@ -192,7 +192,7 @@ export async function buildHomeFeed(
     token,
     shelves.continueListening
   );
-  const baseAbsCandidates = toAbsCandidates(historySeeds);
+  const baseAbsCandidates = toAbsCandidates([...historySeeds, ...shelves.recentlyAdded]);
 
   const specs = buildRecommendationSpecs(historySeeds);
   const resolvedRows = await Promise.all(

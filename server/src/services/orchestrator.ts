@@ -13,6 +13,8 @@ interface InternalJob {
   absToken?: string;
   authors: string[];
   triggeredIncrementalScan: boolean;
+  refreshRequested?: boolean;
+  wakePoll?: () => void;
 }
 
 export function makeGrabJobId(asins: string[]): string {
@@ -30,8 +32,8 @@ function isTerminalGrabStatus(status: GrabJob['status']): boolean {
 }
 
 export class GrabOrchestrator {
-  private jobs = new Map<string, InternalJob>();
-  private keyToJobId = new Map<string, string>();
+  private jobs = new Map<string, Map<string, InternalJob>>();
+  private stopped = false;
 
   constructor(
     private readonly spokarr: SpokarrClient,
@@ -43,12 +45,36 @@ export class GrabOrchestrator {
     >
   ) {}
 
-  getJob(jobId: string): GrabJob | null {
-    return this.jobs.get(jobId)?.job ?? null;
+  private jobsFor(userId: string): Map<string, InternalJob> {
+    let jobs = this.jobs.get(userId);
+    if (!jobs) {
+      jobs = new Map();
+      this.jobs.set(userId, jobs);
+    }
+    return jobs;
   }
 
-  subscribe(jobId: string, listener: JobListener): () => void {
-    const entry = this.jobs.get(jobId);
+  libraryChanged(userId: string, absToken: string): void {
+    const jobs = this.jobs.get(userId);
+    if (!jobs) return;
+    for (const entry of jobs.values()) {
+      if (!entry.running || isTerminalGrabStatus(entry.job.status)) continue;
+      entry.absToken = absToken;
+      entry.refreshRequested = true;
+      if (entry.job.status === 'processing') entry.wakePoll?.();
+    }
+  }
+
+  close(): void {
+    this.stopped = true;
+    for (const jobs of this.jobs.values()) {
+      for (const entry of jobs.values()) entry.wakePoll?.();
+    }
+    this.jobs.clear();
+  }
+
+  subscribe(userId: string, jobId: string, listener: JobListener): () => void {
+    const entry = this.jobs.get(userId)?.get(jobId);
     if (!entry) {
       return () => {};
     }
@@ -70,25 +96,18 @@ export class GrabOrchestrator {
     title: string,
     asins: string[],
     requestedByUsername: string,
-    options?: { absToken?: string; authors?: string[] }
+    options: { userId: string; absToken?: string; authors?: string[] }
   ): Promise<GrabJob> {
     const normalizedAsins = asins.map((a) => a.trim().toUpperCase());
-    const key = normalizedAsins.join(',');
-    const existingId = this.keyToJobId.get(key);
-    if (existingId) {
-      const existing = this.jobs.get(existingId);
-      if (existing && existing.job.status !== 'failed') {
-        if (options?.absToken && !existing.absToken) {
-          existing.absToken = options.absToken;
-        }
-        if (options?.authors?.length && existing.authors.length === 0) {
-          existing.authors = options.authors;
-        }
-        return existing.job;
-      }
+    const jobs = this.jobsFor(options.userId);
+    const id = makeGrabJobId(normalizedAsins);
+    const existing = jobs.get(id);
+    if (existing && existing.job.status !== 'failed') {
+      if (options.absToken && !existing.absToken) existing.absToken = options.absToken;
+      if (options.authors?.length && existing.authors.length === 0) existing.authors = options.authors;
+      return existing.job;
     }
 
-    const id = makeGrabJobId(normalizedAsins);
     const entry: InternalJob = {
       job: {
         id,
@@ -102,13 +121,12 @@ export class GrabOrchestrator {
       listeners: new Set(),
       notifiedFailure: false,
       running: true,
-      absToken: options?.absToken,
-      authors: options?.authors ?? [],
+      absToken: options.absToken,
+      authors: options.authors ?? [],
       triggeredIncrementalScan: false,
     };
 
-    this.jobs.set(id, entry);
-    this.keyToJobId.set(key, id);
+    jobs.set(id, entry);
 
     void this.runJob(entry, requestedByUsername, true);
     return entry.job;
@@ -120,19 +138,21 @@ export class GrabOrchestrator {
    */
   async resolveOrRehydrateJob(
     jobId: string,
-    options?: {
+    options: {
+      userId: string;
       absToken?: string;
       fallbackGrab?: GrabJob | null;
       authors?: string[];
       requestedByUsername?: string;
     }
   ): Promise<GrabJob | null> {
-    const existing = this.jobs.get(jobId);
+    const jobs = this.jobsFor(options.userId);
+    const existing = jobs.get(jobId);
     if (existing) {
-      if (options?.absToken && !existing.absToken) {
+      if (options.absToken && !existing.absToken) {
         existing.absToken = options.absToken;
       }
-      if (options?.authors?.length && existing.authors.length === 0) {
+      if (options.authors?.length && existing.authors.length === 0) {
         existing.authors = options.authors;
       }
       return existing.job;
@@ -140,46 +160,44 @@ export class GrabOrchestrator {
 
     const asins =
       parseGrabJobAsins(jobId) ??
-      (options?.fallbackGrab?.asins?.length ? options.fallbackGrab.asins : null);
+      (options.fallbackGrab?.asins?.length ? options.fallbackGrab.asins : null);
     if (!asins || asins.length === 0) {
       return null;
     }
 
     const snapshot = await this.inspectRemoteGrabState(
       jobId,
-      options?.fallbackGrab?.title ?? 'Audiobook',
+      options.fallbackGrab?.title ?? 'Audiobook',
       asins,
-      options?.authors ?? [],
-      options?.absToken
+      options.authors ?? [],
+      options.absToken
     );
     if (!snapshot) {
       return null;
     }
 
     // Re-check map in case a concurrent caller populated it while awaiting
-    const concurrent = this.jobs.get(jobId);
+    const concurrent = jobs.get(jobId);
     if (concurrent) {
       return concurrent.job;
     }
 
-    const key = asins.map((a) => a.toUpperCase()).join(',');
     const entry: InternalJob = {
       job: snapshot.job,
       listeners: new Set(),
       notifiedFailure: snapshot.job.status === 'failed',
       running: !isTerminalGrabStatus(snapshot.job.status),
-      absToken: options?.absToken,
+      absToken: options.absToken,
       authors: snapshot.authors,
       triggeredIncrementalScan: snapshot.triggeredScan,
     };
 
-    this.jobs.set(jobId, entry);
-    this.keyToJobId.set(key, jobId);
+    jobs.set(jobId, entry);
 
     if (entry.running) {
       void this.runJob(
         entry,
-        options?.requestedByUsername ?? 'rehydrated',
+        options.requestedByUsername ?? 'rehydrated',
         false
       );
     }
@@ -194,6 +212,7 @@ export class GrabOrchestrator {
   async reconcileSavedItems(
     items: SavedBook[],
     onUpdate: (book: CatalogBook, job: GrabJob) => SavedBook,
+    userId: string,
     absToken?: string
   ): Promise<SavedBook[]> {
     const hasPending = items.some(
@@ -215,6 +234,7 @@ export class GrabOrchestrator {
 
       try {
         const resolved = await this.resolveOrRehydrateJob(grab.id, {
+          userId,
           absToken,
           fallbackGrab: grab,
           authors: item.book.authors,
@@ -398,7 +418,8 @@ export class GrabOrchestrator {
       const startedAt = Date.now();
       const maxWaitMs = 15 * 60 * 1000;
 
-      while (Date.now() - startedAt < maxWaitMs) {
+      while (!this.stopped && Date.now() - startedAt < maxWaitMs) {
+        entry.refreshRequested = false;
         const bookInfo = await this.spokarr.getBook(primaryAsin);
         if (bookInfo.authors?.length && entry.authors.length === 0) {
           entry.authors = bookInfo.authors;
@@ -432,6 +453,7 @@ export class GrabOrchestrator {
           }
         }
 
+        if (this.stopped) return;
         if (inImportStage && absId) {
           this.emit(entry, {
             status: 'ready',
@@ -480,9 +502,20 @@ export class GrabOrchestrator {
           });
         }
 
-        await new Promise((r) => setTimeout(r, this.pollIntervalMs));
+        if (inImportStage && entry.refreshRequested) continue;
+        await new Promise<void>((resolve) => {
+          const resume = () => {
+            clearTimeout(timer);
+            entry.wakePoll = undefined;
+            resolve();
+          };
+          const timer = setTimeout(resume, this.pollIntervalMs);
+          timer.unref();
+          entry.wakePoll = resume;
+        });
       }
 
+      if (this.stopped) return;
       await this.failJob(
         entry,
         'This download is taking longer than expected. It will finish in the background.',
@@ -490,6 +523,7 @@ export class GrabOrchestrator {
         `Grab for "${entry.job.title}" (ASIN: ${primaryAsin}) by "${requestedByUsername}" exceeded 15 minutes in AudioStream.`
       );
     } catch (err) {
+      if (this.stopped) return;
       const errMsg = err instanceof Error ? err.message : String(err);
       await this.failJob(
         entry,
