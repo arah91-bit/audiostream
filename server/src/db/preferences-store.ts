@@ -10,6 +10,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   defaultSpeed: 1,
   skipForwardSeconds: 30,
   skipBackSeconds: 15,
+  autoFinishNearEnd: true,
   updatedAt: 0,
 };
 
@@ -19,6 +20,7 @@ interface PreferencesRow {
   default_speed: number;
   skip_forward_seconds: number;
   skip_back_seconds: number;
+  auto_finish_near_end: number;
   updated_at: number;
 }
 
@@ -30,7 +32,7 @@ export class PreferencesStore {
 
   get(userId: string): UserPreferences {
     const stmt = this.db.prepare(
-      `SELECT user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, updated_at
+      `SELECT user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, updated_at
        FROM user_preferences
        WHERE user_id = ?`
     );
@@ -43,6 +45,7 @@ export class PreferencesStore {
       defaultSpeed: row.default_speed,
       skipForwardSeconds: row.skip_forward_seconds,
       skipBackSeconds: row.skip_back_seconds,
+      autoFinishNearEnd: row.auto_finish_near_end === 1,
       updatedAt: row.updated_at,
     };
   }
@@ -58,18 +61,20 @@ export class PreferencesStore {
       defaultSpeed: patch.defaultSpeed ?? current.defaultSpeed,
       skipForwardSeconds: patch.skipForwardSeconds ?? current.skipForwardSeconds,
       skipBackSeconds: patch.skipBackSeconds ?? current.skipBackSeconds,
+      autoFinishNearEnd: patch.autoFinishNearEnd ?? current.autoFinishNearEnd,
       updatedAt,
     };
 
     const stmt = this.db.prepare(
       `INSERT INTO user_preferences (
-         user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?)
+         user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
          theme = excluded.theme,
          default_speed = excluded.default_speed,
          skip_forward_seconds = excluded.skip_forward_seconds,
          skip_back_seconds = excluded.skip_back_seconds,
+         auto_finish_near_end = excluded.auto_finish_near_end,
          updated_at = excluded.updated_at`
     );
     stmt.run(
@@ -78,6 +83,7 @@ export class PreferencesStore {
       next.defaultSpeed,
       next.skipForwardSeconds,
       next.skipBackSeconds,
+      next.autoFinishNearEnd === false ? 0 : 1,
       next.updatedAt
     );
 

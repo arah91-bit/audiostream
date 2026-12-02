@@ -1,4 +1,5 @@
 import {
+  isAtPlaybackEnd,
   parseSeriesLabel,
   type AudioBookmark,
   type AudioTrack,
@@ -194,15 +195,18 @@ export function mapAbsItem(
   };
 }
 
-type AbsAudioTrack = Omit<AudioTrack, 'streamUrl'>;
+type AbsAudioTrack = Omit<AudioTrack, 'streamUrl' | 'sizeBytes'> & {
+  metadata?: { size?: number } | null;
+};
 
 function mapAudioTracks(itemId: string, tracks: AbsAudioTrack[]): AudioTrack[] {
-  return tracks.map(({ index, ino, startOffset, duration, mimeType }) => ({
+  return tracks.map(({ index, ino, startOffset, duration, mimeType, metadata }) => ({
     index,
     ino,
     startOffset,
     duration,
     mimeType,
+    sizeBytes: metadata?.size,
     streamUrl: `/api/player/stream/${encodeURIComponent(itemId)}/${encodeURIComponent(ino)}`,
   }));
 }
@@ -432,6 +436,21 @@ export class AbsClient {
     return map;
   }
 
+  async getItemProgress(
+    token: string,
+    itemId: string
+  ): Promise<AbsUserProgress | null> {
+    const res = await this.authorizedFetch(
+      `${this.baseUrl}/api/me/progress/${encodeURIComponent(itemId)}`,
+      { headers: this.headers(token), signal: AbortSignal.timeout(AUTH_TIMEOUT_MS) }
+    );
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    return (await res.json()) as AbsUserProgress;
+  }
+
   async getHomeShelves(token: string): Promise<{
     continueListening: LibraryItem[];
     recentlyAdded: LibraryItem[];
@@ -457,9 +476,9 @@ export class AbsClient {
       shelves.find((s) => s.id === 'recently-added')?.entities ?? [];
 
     return {
-      continueListening: continueRaw.map((item) =>
-        mapAbsItem(item, progressMap)
-      ),
+      continueListening: continueRaw
+        .filter((item) => !progressMap.get(item.id)?.isFinished)
+        .map((item) => mapAbsItem(item, progressMap)),
       recentlyAdded: recentRaw.map((item) => mapAbsItem(item, progressMap)),
     };
   }
@@ -599,6 +618,22 @@ export class AbsClient {
       audioTracks?: AbsAudioTrack[];
     };
 
+    const duration = data.duration ?? 0;
+    let currentTime = data.currentTime ?? 0;
+    if (currentTime > 0) {
+      const atEnd = isAtPlaybackEnd(currentTime, duration);
+      const progress = atEnd
+        ? null
+        : await this.getItemProgress(token, itemId).catch(() => null);
+      if (atEnd || progress?.isFinished) {
+        await this.updateProgress(token, itemId, {
+          isFinished: false,
+          currentTime: 0,
+          progress: 0,
+        });
+        currentTime = 0;
+      }
+    }
     const norm = normalizeAbsMetadata(data.mediaMetadata, data.displayAuthor);
 
     return {
@@ -611,8 +646,8 @@ export class AbsClient {
       seriesName: norm.seriesName,
       series: norm.series,
       coverUrl: `/api/covers/${data.libraryItemId}`,
-      duration: data.duration ?? 0,
-      currentTime: data.currentTime ?? 0,
+      duration,
+      currentTime,
       chapters: data.chapters ?? [],
       tracks: mapAudioTracks(data.libraryItemId, data.audioTracks ?? []),
     };

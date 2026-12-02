@@ -47,6 +47,10 @@ export function registerSyncRoutes(
             defaultSpeed: body.preferences.defaultSpeed,
             skipForwardSeconds: body.preferences.skipForwardSeconds,
             skipBackSeconds: body.preferences.skipBackSeconds,
+            autoFinishNearEnd:
+              typeof body.preferences.autoFinishNearEnd === 'boolean'
+                ? body.preferences.autoFinishNearEnd
+                : undefined,
           },
           body.preferences.updatedAt
         );

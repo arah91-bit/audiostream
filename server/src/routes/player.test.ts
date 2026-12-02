@@ -73,6 +73,84 @@ describe('player download proxy routes (app.inject)', () => {
     }
   });
 
+  it.each([
+    { currentTime: 1300, isFinished: true },
+    { currentTime: 3598, isFinished: false },
+  ])('starts a finished or nearly ended LibraryItem from 0:00 (%j)', async (progress) => {
+    const config = makeTestConfig();
+    const fetchAbs = vi.fn(async (input: string, init?: RequestInit) => {
+      const pathname = new URL(input).pathname;
+      if (pathname === '/api/me/progress/item-1' && !init?.method) {
+        return Response.json({ libraryItemId: 'item-1', duration: 3600, ...progress });
+      }
+      if (pathname === '/api/items/item-1/play' && init?.method === 'POST') {
+        return Response.json({
+          id: 'sess-1',
+          libraryItemId: 'item-1',
+          duration: 3600,
+          currentTime: progress.currentTime,
+        });
+      }
+      if (pathname === '/api/me/progress/item-1' && init?.method === 'PATCH') {
+        return new Response(null, { status: 200 });
+      }
+      throw new Error(`Unexpected Audiobookshelf request: ${pathname}`);
+    });
+    vi.stubGlobal('fetch', fetchAbs);
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: new AbsClient(config.absUrl, config.absLibraryId),
+    });
+    apps.push(app);
+
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/player/item-1/play',
+        headers: { cookie: authCookie(config) },
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ session: { currentTime: 0 } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['sync', 'close'])('marks a LibraryItem finished after saving final session progress on %s', async (action) => {
+    const config = makeTestConfig();
+    const upstreamUpdates: { path: string; payload: unknown }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      upstreamUpdates.push({
+        path: new URL(input).pathname,
+        payload: JSON.parse(String(init?.body)),
+      });
+      return new Response(null, { status: 200 });
+    }));
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: new AbsClient(config.absUrl, config.absLibraryId),
+    });
+    apps.push(app);
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/player/session/sess-1/${action}`,
+        headers: { cookie: authCookie(config) },
+        payload: { currentTime: 3350, timeListened: 7, duration: 3600, finishedLibraryItemId: 'item-1' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(upstreamUpdates).toEqual([
+        { path: `/api/session/sess-1/${action}`, payload: { currentTime: 3350, timeListened: 7, duration: 3600 } },
+        { path: '/api/me/progress/item-1', payload: { isFinished: true } },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('requires auth and proxies downloadable audio files with attachment headers and Range support', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
@@ -185,6 +263,7 @@ describe('player download proxy routes (app.inject)', () => {
           duration: 3600,
           mimeType: 'audio/mp4',
           streamUrl: '/api/player/stream/item-1/ino-1',
+          sizeBytes: 500000000,
         },
       ],
     };
@@ -196,7 +275,14 @@ describe('player download proxy routes (app.inject)', () => {
         duration: 3600,
         metadata: { title: 'Book One', authorName: 'Author' },
         chapters: [],
-        tracks: [{ index: 0, ino: 'ino-1', startOffset: 0, duration: 3600, mimeType: 'audio/mp4' }],
+        tracks: [{
+          index: 0,
+          ino: 'ino-1',
+          startOffset: 0,
+          duration: 3600,
+          mimeType: 'audio/mp4',
+          metadata: { size: 500000000 },
+        }],
       },
     }));
     vi.stubGlobal('fetch', fetchAbs);
@@ -243,7 +329,12 @@ describe('player download proxy routes (app.inject)', () => {
         }),
         { status: 200 }
       )
-    );
+    ).mockResolvedValueOnce(Response.json({
+      libraryItemId: '9e13b1f9-3bb4-49fd-82fd-438bbb675c78',
+      duration: 44692.5,
+      currentTime: 36558.9,
+      isFinished: false,
+    }));
 
     try {
       const client = new AbsClient('http://abs.test', 'lib-1');
@@ -252,6 +343,7 @@ describe('player download proxy routes (app.inject)', () => {
         '9e13b1f9-3bb4-49fd-82fd-438bbb675c78'
       );
 
+      expect(session.currentTime).toBe(36558.9);
       expect(session.authorName).toBe('Elizabeth Moon');
       expect(session.authors).toEqual(['Elizabeth Moon']);
       expect(session.narratorName).toBe('Full Cast');

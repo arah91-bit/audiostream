@@ -111,25 +111,32 @@ export const api = {
     jsonFetch<{ session: PlaybackSession }>(`/api/player/${itemId}/play`, {
       method: 'POST',
     }),
-  getDownloadSession: (itemId: string) =>
+  getDownloadSession: (itemId: string, signal?: AbortSignal) =>
     jsonFetch<{ session: PlaybackSession }>(
-      `/api/player/${encodeURIComponent(itemId)}/download-session`
+      `/api/player/${encodeURIComponent(itemId)}/download-session`,
+      { signal }
     ),
   syncSession: (
     sessionId: string,
     currentTime: number,
     timeListened: number,
     duration: number,
-    keepalive = false
+    keepalive = false,
+    finishedLibraryItemId?: string
   ) =>
     jsonFetch<{ ok: boolean }>(`/api/player/session/${encodeURIComponent(sessionId)}/sync`, {
       method: 'POST',
-      body: JSON.stringify({ currentTime, timeListened, duration }),
+      body: JSON.stringify({ currentTime, timeListened, duration, finishedLibraryItemId }),
       keepalive,
     }),
   closeSession: (
     sessionId: string,
-    progress: { currentTime: number; timeListened: number; duration: number }
+    progress: {
+      currentTime: number;
+      timeListened: number;
+      duration: number;
+      finishedLibraryItemId?: string;
+    }
   ) =>
     jsonFetch<{ ok: boolean }>(`/api/player/session/${encodeURIComponent(sessionId)}/close`, {
       method: 'POST',

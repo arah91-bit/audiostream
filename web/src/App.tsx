@@ -63,6 +63,7 @@ function makeDefaultPreferences(): UserPreferences {
     defaultSpeed: 1,
     skipForwardSeconds: 30,
     skipBackSeconds: 15,
+    autoFinishNearEnd: true,
     updatedAt: 0,
   };
 }
@@ -181,6 +182,7 @@ export function App() {
     null
   );
   const [downloadProgress, setDownloadProgress] = useState(0);
+  const downloadControllerRef = useRef<AbortController | null>(null);
   const [storageUsage, setStorageUsage] = useState<{
     totalBytes: number;
     downloadCount: number;
@@ -199,6 +201,7 @@ export function App() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [activeGrab, setActiveGrab] = useState<GrabJob | null>(null);
   const [session, setSession] = useState<PlaybackSession | null>(null);
+  const [offlineSessionLaunch, setOfflineSessionLaunch] = useState(0);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [playbackState, setPlaybackState] = useState<ActivePlaybackState>({
     playing: false,
@@ -238,6 +241,18 @@ export function App() {
   const queueOverriddenRef = useRef<boolean>(queueOverridden);
   queueOverriddenRef.current = queueOverridden;
   const preGrabbedBookIdsRef = useRef<Set<string>>(new Set());
+
+  const handleCancelDownload = useCallback(() => {
+    downloadControllerRef.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('pagehide', handleCancelDownload);
+    return () => {
+      window.removeEventListener('pagehide', handleCancelDownload);
+      handleCancelDownload();
+    };
+  }, [handleCancelDownload]);
 
   const loadPreferencesFromServer = useCallback(async () => {
     setSyncingPrefs(true);
@@ -763,6 +778,9 @@ export function App() {
   ) {
     const launchSession = (nextSession: PlaybackSession) => {
       setSession(nextSession);
+      if (nextSession.sessionId.startsWith('offline-')) {
+        setOfflineSessionLaunch((previous) => previous + 1);
+      }
       setPlaybackState({
         playing: false,
         globalTime: nextSession.currentTime,
@@ -1092,7 +1110,7 @@ export function App() {
   }
 
   async function handleDownloadItem(itemId: string, book?: CatalogBook | null) {
-    if (!user) return;
+    if (!user || downloadControllerRef.current) return;
     const matchingSession =
       session?.libraryItemId === itemId ? session : null;
     const sessionAuthors = matchingSession
@@ -1149,6 +1167,8 @@ export function App() {
       editions: [],
     };
 
+    const controller = new AbortController();
+    downloadControllerRef.current = controller;
     setDownloadingItemId(itemId);
     setDownloadProgress(0);
     try {
@@ -1156,7 +1176,8 @@ export function App() {
         user.id,
         targetBook,
         itemId,
-        (pct) => setDownloadProgress(pct)
+        setDownloadProgress,
+        controller.signal
       );
       setDownloads((prev) => {
         const next = [
@@ -1169,9 +1190,14 @@ export function App() {
       setNotice(`Downloaded "${record.book.title}" for offline playback.`);
       setTimeout(() => setNotice(null), 2500);
     } catch {
-      setNotice('Failed to download audiobook for offline playback.');
+      setNotice(
+        controller.signal.aborted
+          ? 'Offline download cancelled.'
+          : 'Failed to download audiobook for offline playback.'
+      );
       setTimeout(() => setNotice(null), 2500);
     } finally {
+      downloadControllerRef.current = null;
       setDownloadingItemId(null);
       setDownloadProgress(0);
     }
@@ -1192,6 +1218,7 @@ export function App() {
     currentTime: number;
     timeListened: number;
     duration: number;
+    isFinished?: boolean;
     closeSession?: boolean;
   }) {
     if (!user) return;
@@ -1205,9 +1232,31 @@ export function App() {
       timeListened: info.timeListened,
       closeSession: info.closeSession,
       duration: info.duration,
+      isFinished: info.isFinished,
       timestamp: now,
     });
     setPendingSyncCount(next.length);
+  }
+
+  function handlePlaybackFinished(itemId: string) {
+    const removeFinishedItem = (feed: HomeFeed | null) => feed && {
+      ...feed,
+      continueListening: feed.continueListening.filter((item) => item.id !== itemId),
+    };
+    setHome(removeFinishedItem);
+    if (!user) return;
+
+    const snapshot = readOfflineSnapshot(user.id);
+    const nextDownloads = snapshot.downloads.map((download) =>
+      download.libraryItemId === itemId
+        ? { ...download, session: { ...download.session, currentTime: 0 } }
+        : download
+    );
+    writeOfflineSnapshot(user.id, {
+      home: removeFinishedItem(snapshot.home),
+      downloads: nextDownloads,
+    });
+    setDownloads(nextDownloads);
   }
 
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
@@ -1496,6 +1545,7 @@ export function App() {
   }
 
   const handleSignedOut = useCallback(() => {
+    handleCancelDownload();
     grabCleanupRef.current?.();
     for (const cleanup of preGrabCleanupsRef.current.values()) {
       cleanup();
@@ -1512,7 +1562,7 @@ export function App() {
     setSession(null);
     setPlayerExpanded(false);
     setActiveTab('home');
-  }, []);
+  }, [handleCancelDownload]);
 
   useEffect(() => {
     window.addEventListener(AUTH_EXPIRED_EVENT, handleSignedOut);
@@ -1811,13 +1861,14 @@ export function App() {
                 selectedBook.defaultEdition.libraryItemId)
           }
           downloadProgress={downloadProgress}
+          onCancelDownload={handleCancelDownload}
           onProgressUpdated={() => void refreshHome()}
         />
       )}
 
       {session && (
         <AudioPlayer
-          key={session.sessionId}
+          key={session.sessionId.startsWith('offline-') ? offlineSessionLaunch : session.sessionId}
           session={session}
           preferences={preferences}
           theme={resolvedTheme}
@@ -1832,6 +1883,11 @@ export function App() {
           onPlayQueueItem={handlePlayQueueItem}
           onNearEnd={handleNearEnd}
           onBookEnded={handleBookEnded}
+          onFinished={handlePlaybackFinished}
+          onRestart={() => playLibraryItem(session.libraryItemId, null, {
+            skipAutoSeries: true,
+            expandPlayer: playerExpanded,
+          })}
           onSelectAuthor={(author) => {
             setPlayerExpanded(false);
             handleSelectAuthor(author);
@@ -1845,6 +1901,7 @@ export function App() {
           )}
           downloading={downloadingItemId === session.libraryItemId}
           downloadProgress={downloadProgress}
+          onCancelDownload={handleCancelDownload}
           onDownload={(id) => void handleDownloadItem(id)}
           onOfflineProgress={handleOfflineProgress}
           onClose={() => {

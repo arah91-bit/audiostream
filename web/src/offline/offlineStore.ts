@@ -44,6 +44,7 @@ export type OfflineMutation =
       currentTime: number;
       timeListened: number;
       duration: number;
+      isFinished?: boolean;
       closeSession?: boolean;
       timestamp: number;
     }
