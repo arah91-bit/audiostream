@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import type { PlaybackSession } from '@audiostream/shared';
+import type { PlaybackPosition, PlaybackSession } from '@audiostream/shared';
 import { api } from '../api';
 
 interface NetworkConnection extends EventTarget {
@@ -23,12 +23,13 @@ export interface OfflinePlaybackProgress {
   currentTime: number;
   timeListened: number;
   duration: number;
+  timestamp: number;
   closeSession?: boolean;
   isFinished?: boolean;
 }
 
 export function usePlaybackSessionSync(
-  { sessionId, libraryItemId, currentTime, duration }: PlaybackSession,
+  { sessionId, libraryItemId, currentTime, duration, positionUpdatedAt }: PlaybackSession,
   playing: boolean,
   refreshPosition: () => void,
   onOfflineProgress: ((progress: OfflinePlaybackProgress) => void) | undefined,
@@ -43,6 +44,8 @@ export function usePlaybackSessionSync(
     let closed = false;
     let attached = false;
     let position = currentTime;
+    let lastUpdate = positionUpdatedAt ?? 0;
+    let revision = 0;
     let lastSentPosition = currentTime;
     let timeListened = 0;
     let hasPlayed = false;
@@ -50,6 +53,13 @@ export function usePlaybackSessionSync(
     let finishConfirmed = false;
     let lastRequest = Promise.resolve();
     let sample: { position: number; at: number; rate: number } | null = null;
+
+    function setPosition(nextPosition: number) {
+      if (position === nextPosition) return;
+      position = nextPosition;
+      lastUpdate = Date.now();
+      revision++;
+    }
 
     function recordPosition(nextPosition: number, rate: number) {
       const now = Date.now();
@@ -62,7 +72,7 @@ export function usePlaybackSessionSync(
         }
         sample = { position: nextPosition, at: now, rate };
       }
-      position = nextPosition;
+      setPosition(nextPosition);
     }
 
     function sendProgress(time: number, close: boolean, keepalive: boolean, finish = false) {
@@ -73,7 +83,8 @@ export function usePlaybackSessionSync(
         finishedAt = time;
         callbacks.current.onFinished?.(libraryItemId);
       }
-      position = finishedAt ?? time;
+      setPosition(finishedAt ?? time);
+      const timestamp = newlyFinished ? Date.now() : lastUpdate || Date.now();
       const update = { currentTime: position, timeListened, duration };
       timeListened = 0;
 
@@ -90,6 +101,7 @@ export function usePlaybackSessionSync(
           ...update,
           libraryItemId,
           sessionId,
+          timestamp,
           ...(close && !isLocalSession ? { closeSession: true } : {}),
           ...(isFinished ? { isFinished: true } : {}),
         });
@@ -114,6 +126,16 @@ export function usePlaybackSessionSync(
 
     return {
       recordPosition,
+      getPosition() {
+        return { currentTime: position, lastUpdate, revision };
+      },
+      adoptPosition(remote: PlaybackPosition) {
+        position = remote.currentTime;
+        lastSentPosition = position;
+        lastUpdate = remote.lastUpdate;
+        sample = null;
+        revision++;
+      },
       start(position: number, rate: number) {
         hasPlayed = true;
         if (sample) recordPosition(position, rate);
@@ -146,7 +168,7 @@ export function usePlaybackSessionSync(
         });
       },
     };
-  }, [sessionId, libraryItemId, currentTime, duration]);
+  }, [sessionId, libraryItemId, currentTime, duration, positionUpdatedAt]);
 
   useEffect(() => {
     if (!playing) return;

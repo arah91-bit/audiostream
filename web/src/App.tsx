@@ -51,10 +51,11 @@ import {
   isOfflineOrNetworkError,
   readOfflineMutations,
   readOfflineSnapshot,
+  rememberDownloadedPosition,
   setLastKnownUser,
   writeOfflineSnapshot,
 } from './offline/offlineStore';
-import { flushOfflineSync } from './offline/syncManager';
+import { flushOfflineSync, offlineSyncRetryDelay } from './offline/syncManager';
 import { applyTheme, getStoredTheme } from './theme';
 
 function makeDefaultPreferences(): UserPreferences {
@@ -265,8 +266,16 @@ export function App() {
     []
   );
 
+  const syncControllerRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    syncControllerRef.current = controller;
+    return () => controller.abort();
+  }, [user?.id]);
+
   const performReconnectSync = useCallback(async () => {
     if (!user) return;
+    const signal = syncControllerRef.current?.signal;
     setSyncingPrefs(true);
     try {
       const reconciled = await flushOfflineSync({
@@ -278,20 +287,48 @@ export function App() {
           updatedAt: queueUpdatedAt,
         },
         saved: savedItems,
+        signal,
       });
+      if (signal?.aborted) return;
       setPreferences(reconciled.preferences);
       applyTheme(reconciled.preferences.theme);
       setQueue(reconciled.queue.items);
       setQueueOverridden(reconciled.queue.overridden);
       setQueueUpdatedAt(reconciled.queue.updatedAt);
       setSavedItems(reconciled.saved);
-      setPendingSyncCount(readOfflineMutations(user.id).length);
     } catch {
-      // Will retry on next reconnect or manual sync
+      // Pending mutations stay queued for the next attempt.
     } finally {
-      setSyncingPrefs(false);
+      if (!signal?.aborted) {
+        setPendingSyncCount(readOfflineMutations(user.id).length);
+        setSyncingPrefs(false);
+      }
     }
   }, [user, preferences, queueUpdatedAt, savedItems]);
+
+  const reconnectSyncRef = useRef(performReconnectSync);
+  reconnectSyncRef.current = performReconnectSync;
+  const syncUserId = user?.id;
+  const hasPendingSync = pendingSyncCount > 0;
+  useEffect(() => {
+    if (!syncUserId || !isOnline || !hasPendingSync) return;
+    let timer: number;
+    let stopped = false;
+    let attempt = 0;
+    const schedule = () => {
+      timer = window.setTimeout(async () => {
+        await reconnectSyncRef.current();
+        if (!stopped && navigator.onLine && readOfflineMutations(syncUserId).length > 0) {
+          schedule();
+        }
+      }, offlineSyncRetryDelay(attempt++));
+    };
+    schedule();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [syncUserId, isOnline, hasPendingSync]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -361,13 +398,16 @@ export function App() {
 
     setLoadingHome(true);
     if (pending.length > 0) {
+      const signal = syncControllerRef.current?.signal;
       void flushOfflineSync({
         userId: user.id,
         preferences: snap.preferences ?? preferences,
         queue: snap.queue,
         saved: snap.saved,
+        signal,
       })
         .then((reconciled) => {
+          if (signal?.aborted) return;
           setPreferences(reconciled.preferences);
           applyTheme(reconciled.preferences.theme);
           setQueue(reconciled.queue.items);
@@ -772,6 +812,7 @@ export function App() {
       skipAutoSeries?: boolean;
       seriesName?: string | null;
       expandPlayer?: boolean;
+      preferCached?: boolean;
     }
   ) {
     const launchSession = (nextSession: PlaybackSession) => {
@@ -797,15 +838,17 @@ export function App() {
       );
     };
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false && user) {
+    if (user && (options?.preferCached || !navigator.onLine)) {
       const offlineSession = getOfflinePlaybackSession(user.id, itemId);
       if (offlineSession) {
         launchSession(offlineSession);
         return;
       }
-      setNotice('Offline: download this audiobook while online to play.');
-      setTimeout(() => setNotice(null), 2500);
-      return;
+      if (!navigator.onLine) {
+        setNotice('Offline: download this audiobook while online to play.');
+        setTimeout(() => setNotice(null), 2500);
+        return;
+      }
     }
 
     try {
@@ -1210,9 +1253,9 @@ export function App() {
     duration: number;
     isFinished?: boolean;
     closeSession?: boolean;
+    timestamp: number;
   }) {
-    if (!user) return;
-    const now = Date.now();
+    if (!user || getLastKnownUser()?.id !== user.id) return;
     const next = enqueueOfflineMutation(user.id, {
       id: `prog-${info.libraryItemId}`,
       type: 'playback_progress',
@@ -1223,7 +1266,7 @@ export function App() {
       closeSession: info.closeSession,
       duration: info.duration,
       isFinished: info.isFinished,
-      timestamp: now,
+      timestamp: info.timestamp,
     });
     setPendingSyncCount(next.length);
   }
@@ -1239,7 +1282,7 @@ export function App() {
     const snapshot = readOfflineSnapshot(user.id);
     const nextDownloads = snapshot.downloads.map((download) =>
       download.libraryItemId === itemId
-        ? { ...download, session: { ...download.session, currentTime: 0 } }
+        ? { ...download, session: { ...download.session, currentTime: 0, positionUpdatedAt: Date.now() } }
         : download
     );
     writeOfflineSnapshot(user.id, {
@@ -1784,6 +1827,7 @@ export function App() {
             downloads={downloads}
             onSelectBook={setSelectedBook}
             onPlayLibraryItem={(id) => void playLibraryItem(id)}
+            onPlayDownload={(id) => void playLibraryItem(id, null, { preferCached: true })}
             onToggleSave={(b) => void handleToggleSave(b)}
             onRemoveDownload={(id) => void handleRemoveDownload(id)}
           />
@@ -1874,6 +1918,7 @@ export function App() {
           onRestart={() => playLibraryItem(session.libraryItemId, null, {
             skipAutoSeries: true,
             expandPlayer: playerExpanded,
+            preferCached: session.sessionId.startsWith('offline-'),
           })}
           onSelectAuthor={(author) => {
             setPlayerExpanded(false);
@@ -1890,6 +1935,9 @@ export function App() {
           downloadProgress={downloadProgress}
           onDownload={(id) => void handleDownloadItem(id)}
           onOfflineProgress={handleOfflineProgress}
+          onRemotePosition={(position) => {
+            if (user) rememberDownloadedPosition(user.id, session.libraryItemId, position);
+          }}
           onClose={() => {
             setSession(null);
             setPlayerExpanded(false);

@@ -229,6 +229,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     let syncPayload: unknown = null;
     let progressSynced = false;
+    let reconnectWrites = 0;
 
     const prefs: UserPreferences = {
       theme: 'dark',
@@ -307,6 +308,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
           return Response.json({ series: 'Mistborn', items: [] });
         }
         if (url === '/api/items/item-1/progress') {
+          if (init?.method !== 'POST') return Response.json({ progress: null });
           progressSynced = true;
           return Response.json({ ok: true });
         }
@@ -416,6 +418,9 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === '/api/items/item-1/progress') {
+        if (init?.method !== 'POST') return Response.json({ progress: null });
+        reconnectWrites++;
+        if (reconnectWrites === 1) return Response.json({}, { status: 502 });
         progressSynced = true;
         return Response.json({ ok: true });
       }
@@ -448,5 +453,6 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     const synced = syncPayload as { preferences: UserPreferences };
     expect(synced.preferences.theme).toBe('light');
+    expect(reconnectWrites).toBe(2);
   });
 });

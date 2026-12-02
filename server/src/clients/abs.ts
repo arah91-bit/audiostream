@@ -443,7 +443,8 @@ export class AbsClient {
     );
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
-      return null;
+      if (res.status === 404) return null;
+      throw new AbsHttpError(res.status);
     }
     return (await res.json()) as AbsUserProgress;
   }
@@ -617,11 +618,13 @@ export class AbsClient {
 
     const duration = data.duration ?? 0;
     let currentTime = data.currentTime ?? 0;
+    let positionUpdatedAt: number | undefined;
     if (currentTime > 0) {
       const atEnd = isAtPlaybackEnd(currentTime, duration);
       const progress = atEnd
         ? null
         : await this.getItemProgress(token, itemId).catch(() => null);
+      positionUpdatedAt = progress?.lastUpdate;
       if (atEnd || progress?.isFinished) {
         await this.updateProgress(token, itemId, {
           isFinished: false,
@@ -629,6 +632,7 @@ export class AbsClient {
           progress: 0,
         });
         currentTime = 0;
+        positionUpdatedAt = Date.now();
       }
     }
     const norm = normalizeAbsMetadata(data.mediaMetadata, data.displayAuthor);
@@ -645,6 +649,7 @@ export class AbsClient {
       coverUrl: `/api/covers/${data.libraryItemId}`,
       duration,
       currentTime,
+      positionUpdatedAt,
       chapters: data.chapters ?? [],
       tracks: mapAudioTracks(data.libraryItemId, data.audioTracks ?? []),
     };
@@ -663,7 +668,7 @@ export class AbsClient {
         chapters?: PlaybackSession['chapters'];
         tracks?: AbsAudioTrack[];
       };
-      userMediaProgress?: Pick<AbsUserProgress, 'currentTime' | 'isFinished'>;
+      userMediaProgress?: Pick<AbsUserProgress, 'currentTime' | 'isFinished' | 'lastUpdate'>;
     };
     const { title, authorName, authors, narratorName, seriesName, series } =
       normalizeAbsMetadata(data.media?.metadata);
@@ -684,6 +689,7 @@ export class AbsClient {
       currentTime: data.userMediaProgress?.isFinished
         ? 0
         : (data.userMediaProgress?.currentTime ?? 0),
+      positionUpdatedAt: data.userMediaProgress?.lastUpdate,
       chapters: data.media.chapters ?? [],
       tracks: mapAudioTracks(data.id, data.media.tracks),
     };
@@ -704,7 +710,7 @@ export class AbsClient {
   async closeSession(
     token: string,
     sessionId: string,
-    progress: { currentTime: number; timeListened: number; duration: number }
+    progress: { currentTime: number; timeListened: number; duration: number } | Record<string, never>
   ): Promise<void> {
     await this.sendSessionProgress(token, sessionId, 'close', progress);
   }
@@ -713,7 +719,7 @@ export class AbsClient {
     token: string,
     sessionId: string,
     action: 'sync' | 'close',
-    progress: { currentTime: number; timeListened: number; duration: number }
+    progress: { currentTime: number; timeListened: number; duration: number } | Record<string, never>
   ): Promise<void> {
     const response = await this.authorizedFetch(
       `${this.baseUrl}/api/session/${encodeURIComponent(sessionId)}/${action}`,
@@ -724,6 +730,7 @@ export class AbsClient {
       }
     );
     if (!response.ok) {
+      if (response.status === 404) throw new AbsHttpError(404);
       throw new Error(`ABS session ${action} failed (${response.status})`);
     }
   }
@@ -767,6 +774,20 @@ export class AbsClient {
     if (!res.ok) {
       throw new Error(`ABS progress update failed (${res.status})`);
     }
+  }
+
+  async updateProgressBatch(
+    token: string,
+    items: (AbsProgressUpdate & { libraryItemId: string })[]
+  ): Promise<void> {
+    const res = await this.authorizedFetch(`${this.baseUrl}/api/me/progress/batch/update`, {
+      method: 'PATCH',
+      headers: this.headers(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(items),
+      signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+    });
+    await res.body?.cancel().catch(() => {});
+    if (!res.ok) throw new AbsHttpError(res.status);
   }
 
   async listBookmarks(token: string, itemId: string): Promise<AudioBookmark[]> {

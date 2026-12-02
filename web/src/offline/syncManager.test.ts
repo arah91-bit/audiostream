@@ -1,0 +1,100 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { enqueueOfflineMutation, readOfflineMutations } from './offlineStore';
+import { flushOfflineSync, offlineSyncRetryDelay } from './syncManager';
+
+const userId = 'progress-test';
+const preferences = {
+  theme: 'dark' as const,
+  defaultSpeed: 1,
+  skipForwardSeconds: 30,
+  skipBackSeconds: 15,
+  updatedAt: 0,
+};
+const queue = { items: [], overridden: false, updatedAt: 0 };
+
+function enqueue(libraryItemId: string, currentTime: number, timestamp = 100) {
+  enqueueOfflineMutation(userId, {
+    id: `prog-${libraryItemId}`,
+    type: 'playback_progress',
+    libraryItemId,
+    sessionId: `offline-${libraryItemId}`,
+    currentTime,
+    timeListened: 25,
+    duration: 3600,
+    timestamp,
+  });
+}
+
+function syncResponse() {
+  return Response.json({ preferences, queue, saved: [], syncedAt: 250 });
+}
+
+describe('offline playback progress sync', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it('backs off after failures and caps the delay at five minutes', () => {
+    expect(Array.from({ length: 10 }, (_, attempt) => offlineSyncRetryDelay(attempt))).toEqual([
+      250, 5000, 10000, 20000, 40000, 80000, 160000, 300000, 300000, 300000,
+    ]);
+  });
+
+  it('batches local winners and leaves the newer remote winner untouched', async () => {
+    enqueue('ahead-local', 150);
+    enqueue('ahead-remote', 150);
+    enqueue('new-book', 200);
+    let writes: unknown;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/items/ahead-local/progress') {
+        return Response.json({ progress: { currentTime: 80, lastUpdate: 200 } });
+      }
+      if (url === '/api/items/ahead-remote/progress') {
+        return Response.json({ progress: { currentTime: 220, lastUpdate: 200 } });
+      }
+      if (url === '/api/items/new-book/progress') {
+        return Response.json({ progress: null });
+      }
+      if (url === '/api/progress/batch') {
+        writes = JSON.parse(String(init?.body));
+        return Response.json({ updatedItemIds: ['ahead-local', 'new-book'] });
+      }
+      if (url === '/api/sync') return syncResponse();
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    await flushOfflineSync({ userId, preferences, queue, saved: [] });
+    expect(writes).toEqual({ items: [
+      { libraryItemId: 'ahead-local', currentTime: 150, duration: 3600, isFinished: false },
+      { libraryItemId: 'new-book', currentTime: 200, duration: 3600, isFinished: false },
+    ] });
+    expect(readOfflineMutations(userId)).toEqual([]);
+  });
+
+  it('keeps a queued update when the upstream position check fails', async () => {
+    enqueue('unreachable', 150);
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      expect(init?.method).toBe(url === '/api/sync' ? 'POST' : undefined);
+      return url === '/api/sync' ? syncResponse() : Response.json({}, { status: 502 });
+    });
+    await flushOfflineSync({ userId, preferences, queue, saved: [] });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/items/unreachable/progress', '/api/sync']);
+    expect(readOfflineMutations(userId)).toMatchObject([{ libraryItemId: 'unreachable', currentTime: 150 }]);
+  });
+
+  it('keeps a newer local update added while an earlier write was in flight', async () => {
+    enqueue('new-book', 150);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/sync') return syncResponse();
+      if (init?.method === 'POST') {
+        enqueue('new-book', 175, 250);
+        return Response.json({ ok: true });
+      }
+      return Response.json({ progress: null });
+    });
+
+    await flushOfflineSync({ userId, preferences, queue, saved: [] });
+    expect(readOfflineMutations(userId)).toMatchObject([{ libraryItemId: 'new-book', currentTime: 175 }]);
+  });
+});

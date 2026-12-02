@@ -73,6 +73,62 @@ describe('player download proxy routes (app.inject)', () => {
     }
   });
 
+  it('reads the signed-in user’s current progress and distinguishes missing progress from an upstream failure', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:') });
+    apps.push(app);
+    const progress = { libraryItemId: 'item-1', currentTime: 150, duration: 3600, progress: 150 / 3600, isFinished: false, lastUpdate: 200 };
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer token-user-1');
+      switch (new URL(input).pathname) {
+        case '/api/me/progress/item-1': return Response.json(progress);
+        case '/api/me/progress/missing': return new Response(null, { status: 404 });
+        default: return new Response(null, { status: 503 });
+      }
+    }));
+
+    const read = (id: string, cookie = authCookie(config)) =>
+      app.inject({ method: 'GET', url: `/api/items/${id}/progress`, headers: { cookie } });
+    expect((await read('item-1', '')).statusCode).toBe(401);
+    expect((await read('item-1')).json()).toEqual({ progress });
+    expect((await read('missing')).json()).toEqual({ progress: null });
+    expect((await read('failed')).statusCode).toBe(502);
+  });
+
+  it('batches authenticated progress writes and only acknowledges items saved by Audiobookshelf', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:') });
+    apps.push(app);
+    const fetchAbs = vi.fn(async (input: string, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer token-user-1');
+      const path = new URL(input).pathname;
+      if (path === '/api/me/progress/batch/update' && init?.method === 'PATCH') {
+        expect(JSON.parse(String(init.body))).toEqual([
+          { libraryItemId: 'item-1', currentTime: 150, duration: 3600, progress: 150 / 3600, isFinished: false },
+          { libraryItemId: 'item-2', currentTime: 250, duration: 3600, progress: 250 / 3600, isFinished: true },
+        ]);
+        return new Response(null, { status: 200 });
+      }
+      if (path === '/api/me/progress/item-1' && !init?.method) {
+        return Response.json({ currentTime: 150, isFinished: false });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchAbs);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/progress/batch',
+      headers: { cookie: authCookie(config) },
+      payload: { items: [
+        { libraryItemId: 'item-1', currentTime: 150, duration: 3600, isFinished: false },
+        { libraryItemId: 'item-2', currentTime: 250, duration: 3600, isFinished: true },
+      ] },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ updatedItemIds: ['item-1'] });
+  });
+
   it.each([
     { currentTime: 1300, isFinished: true },
     { currentTime: 3598, isFinished: false },

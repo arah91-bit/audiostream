@@ -3,6 +3,7 @@ import type {
   CatalogBook,
   HomeFeed,
   OfflineDownloadRecord,
+  PlaybackPosition,
   PlayQueueItem,
   PlayQueueState,
   SavedBook,
@@ -186,6 +187,21 @@ export function writeOfflineSnapshot(
   return next;
 }
 
+export function rememberDownloadedPosition(
+  userId: string,
+  libraryItemId: string,
+  { currentTime, lastUpdate }: PlaybackPosition
+): void {
+  const { downloads } = readOfflineSnapshot(userId);
+  const record = downloads.find((entry) => entry.libraryItemId === libraryItemId);
+  if (!record || (record.session.positionUpdatedAt ?? 0) > lastUpdate) return;
+  writeOfflineSnapshot(userId, {
+    downloads: downloads.map((entry) => entry === record
+      ? { ...entry, session: { ...entry.session, currentTime, positionUpdatedAt: lastUpdate } }
+      : entry),
+  });
+}
+
 export async function hydrateOfflineSnapshot(
   userId: string
 ): Promise<OfflineSnapshot> {
@@ -234,7 +250,7 @@ export function enqueueOfflineMutation(
       return true;
     }
     mutation = {
-      ...mutation,
+      ...(entry.timestamp > mutation.timestamp ? entry : mutation),
       timeListened: entry.timeListened + mutation.timeListened,
       closeSession: entry.closeSession || mutation.closeSession,
     };
@@ -243,10 +259,6 @@ export function enqueueOfflineMutation(
   next.push(mutation);
   writeOfflineMutations(userId, next);
   return next;
-}
-
-export function clearOfflineMutations(userId: string): void {
-  writeOfflineMutations(userId, []);
 }
 
 export function isOfflineOrNetworkError(err?: unknown): boolean {

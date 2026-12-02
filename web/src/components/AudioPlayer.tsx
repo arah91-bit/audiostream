@@ -22,10 +22,12 @@ import {
 import {
   isAtPlaybackEnd,
   parseSeriesLabel,
+  shouldAdoptServerAtCachedStart,
   type AudioBookmark,
   type AudioTrack,
   type CatalogBook,
   type Edition,
+  type PlaybackPosition,
   type PlaybackSession,
   type PlayQueueItem,
   type UserPreferences,
@@ -67,6 +69,7 @@ interface Props {
   downloadProgress?: number;
   onDownload?: (libraryItemId: string) => void;
   onOfflineProgress?: (info: OfflinePlaybackProgress) => void;
+  onRemotePosition?: (position: PlaybackPosition) => void;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -112,6 +115,7 @@ export function AudioPlayer({
   downloadProgress = 0,
   onDownload,
   onOfflineProgress,
+  onRemotePosition,
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [internalExpanded, setInternalExpanded] = useState(false);
@@ -154,6 +158,9 @@ export function AudioPlayer({
 
   const pendingSeekRef = useRef<number | null>(null);
   const restartingRef = useRef(false);
+  const resumeRequestRef = useRef<AbortController | null>(null);
+  const playAfterSeekRef = useRef(false);
+  const checkedPositionRef = useRef<{ revision: number; at: number } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -318,9 +325,7 @@ export function AudioPlayer({
     }
   }
 
-  function seekToGlobal(targetTime: number) {
-    refreshPosition();
-    progress.stop();
+  function setAudioPosition(targetTime: number) {
     const clamped = Math.max(0, Math.min(session.duration, targetTime));
     const targetIdx = session.tracks.findIndex(
       (t) => clamped >= t.startOffset && clamped < t.startOffset + t.duration
@@ -328,15 +333,36 @@ export function AudioPlayer({
     const track =
       session.tracks[targetIdx >= 0 ? targetIdx : session.tracks.length - 1];
     setGlobalTime(clamped);
-    if (audioRef.current && track) {
+    const audio = audioRef.current;
+    const trackChanged = Boolean(track && track.ino !== activeTrack?.ino);
+    if (audio && track) {
       const localTime = Math.max(0, clamped - track.startOffset);
-      if (track.ino === activeTrack?.ino) {
-        audioRef.current.currentTime = localTime;
+      if (!trackChanged && audio.readyState >= audio.HAVE_METADATA) {
+        pendingSeekRef.current = null;
+        audio.currentTime = localTime;
       } else {
         pendingSeekRef.current = localTime;
+        if (!trackChanged) audio.currentTime = localTime;
       }
     }
+    return { clamped, trackChanged };
+  }
+
+  function seekToGlobal(targetTime: number) {
+    playAfterSeekRef.current = false;
+    refreshPosition();
+    progress.stop();
+    const { clamped } = setAudioPosition(targetTime);
     progress.sync(clamped);
+  }
+
+  async function playAudio() {
+    try {
+      await audioRef.current?.play();
+      setNeedsTapToPlay(false);
+    } catch {
+      setNeedsTapToPlay(true);
+    }
   }
 
   async function resumePlayback() {
@@ -351,12 +377,37 @@ export function AudioPlayer({
       }
       return;
     }
-    try {
-      await audioRef.current?.play();
-      setNeedsTapToPlay(false);
-    } catch {
-      setNeedsTapToPlay(true);
+
+    const audio = audioRef.current;
+    if (!audio || !audio.paused || resumeRequestRef.current || playAfterSeekRef.current) return;
+    const local = progress.getPosition();
+    const checked = checkedPositionRef.current;
+    if (navigator.onLine && !(checked?.revision === local.revision && Date.now() - checked.at < 5000)) {
+      const controller = new AbortController();
+      resumeRequestRef.current = controller;
+      const deadline = window.setTimeout(() => controller.abort(), 1500);
+      let remote: Awaited<ReturnType<typeof api.getItemProgress>>['progress'] = null;
+      try {
+        ({ progress: remote } = await api.getItemProgress(session.libraryItemId, controller.signal));
+      } catch {
+        // Resume at the local position when the server is unreachable.
+      } finally {
+        window.clearTimeout(deadline);
+      }
+      if (resumeRequestRef.current !== controller || audioRef.current !== audio) return;
+      resumeRequestRef.current = null;
+      const latestLocal = progress.getPosition();
+      if (remote && latestLocal.revision === local.revision && audio.paused &&
+        shouldAdoptServerAtCachedStart(local, remote) && !isAtPlaybackEnd(remote.currentTime, session.duration)) {
+        const { clamped, trackChanged } = setAudioPosition(remote.currentTime);
+        progress.adoptPosition({ currentTime: clamped, lastUpdate: remote.lastUpdate });
+        onRemotePosition?.({ currentTime: clamped, lastUpdate: remote.lastUpdate });
+        if (trackChanged) playAfterSeekRef.current = true;
+      }
+      // A second tap after browser autoplay rejection must keep its user gesture.
+      checkedPositionRef.current = { revision: progress.getPosition().revision, at: Date.now() };
     }
+    if (!playAfterSeekRef.current) await playAudio();
   }
 
   function togglePlay() {
@@ -382,10 +433,15 @@ export function AudioPlayer({
     pendingSeekRef.current = initialLocal;
     audio.playbackRate = speed;
 
-    audio
-      .play()
-      .then(() => setNeedsTapToPlay(false))
-      .catch(() => setNeedsTapToPlay(true));
+    if (session.sessionId.startsWith('offline-')) void resumePlayback();
+    else void playAudio();
+
+    return () => {
+      resumeRequestRef.current?.abort();
+      resumeRequestRef.current = null;
+      playAfterSeekRef.current = false;
+      checkedPositionRef.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.sessionId]);
 
@@ -464,6 +520,9 @@ export function AudioPlayer({
       void resumePlayback();
     });
     safeSetHandler('pause', () => {
+      resumeRequestRef.current?.abort();
+      resumeRequestRef.current = null;
+      playAfterSeekRef.current = false;
       audioRef.current?.pause();
     });
     safeSetHandler('seekbackward', (details) => {
@@ -538,6 +597,10 @@ export function AudioPlayer({
           if (audioRef.current) {
             audioRef.current.playbackRate = speed;
           }
+          if (playAfterSeekRef.current) {
+            playAfterSeekRef.current = false;
+            void playAudio();
+          }
         }}
         onTimeUpdate={() => {
           if (!audioRef.current || !activeTrack) return;
@@ -566,6 +629,7 @@ export function AudioPlayer({
           }
         }}
         onPlay={() => {
+          checkedPositionRef.current = null;
           setPlaying(true);
           setNeedsTapToPlay(false);
         }}

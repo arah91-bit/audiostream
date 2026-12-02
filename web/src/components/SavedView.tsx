@@ -21,6 +21,7 @@ interface SavedViewProps {
   downloads?: OfflineDownloadRecord[];
   onSelectBook: (book: CatalogBook) => void;
   onPlayLibraryItem: (itemId: string) => void;
+  onPlayDownload?: (itemId: string) => void;
   onToggleSave: (book: CatalogBook) => void;
   onRemoveDownload?: (libraryItemId: string) => void;
 }
@@ -68,6 +69,7 @@ export function SavedView({
   downloads = [],
   onSelectBook,
   onPlayLibraryItem,
+  onPlayDownload = onPlayLibraryItem,
   onToggleSave,
   onRemoveDownload,
 }: SavedViewProps) {
@@ -279,7 +281,7 @@ export function SavedView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onPlayLibraryItem(dl.libraryItemId)}
+                  onClick={() => onPlayDownload(dl.libraryItemId)}
                   aria-label={`Play ${dl.book.title} offline`}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-contrast)] px-3 py-2 text-xs font-bold shadow cursor-pointer shrink-0 hover:opacity-90"
                 >
