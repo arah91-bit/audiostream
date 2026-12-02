@@ -3,6 +3,7 @@ import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import { isValidCatalogBook } from '../lib/validation.js';
+import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 /**
  * Registers per-user Saved books endpoints backed by SQLite.
@@ -10,13 +11,23 @@ import { isValidCatalogBook } from '../lib/validation.js';
 export function registerSavedRoutes(
   app: FastifyInstance,
   store: SavedStore,
-  config: AppConfig
+  config: AppConfig,
+  orchestrator?: GrabOrchestrator
 ): void {
   const requireAuth = makeAuthGuard(config);
 
   app.get('/api/saved', { preHandler: requireAuth }, async (request) => {
     const userId = request.session!.user.id;
-    return { items: store.list(userId) };
+    const rawItems = store.list(userId);
+    if (!orchestrator) {
+      return { items: rawItems };
+    }
+    const items = await orchestrator.reconcileSavedItems(
+      rawItems,
+      (book, job) => store.upsertGrab(userId, book, job),
+      request.session!.absToken
+    );
+    return { items };
   });
 
   app.post<{ Body: { book?: unknown } }>(

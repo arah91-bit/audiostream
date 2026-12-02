@@ -67,6 +67,71 @@ function makeDefaultPreferences(): UserPreferences {
   };
 }
 
+function appendUniqueBooks(
+  prev: CatalogBook[] | null,
+  next: CatalogBook[]
+): CatalogBook[] {
+  const base = prev ?? [];
+  if (next.length === 0) return base;
+  const seen = new Set(base.map((b) => b.id));
+  const additions = next.filter((b) => !seen.has(b.id));
+  return additions.length > 0 ? [...base, ...additions] : base;
+}
+
+function libraryItemToCatalogBook(item: LibraryItem): CatalogBook {
+  const authors =
+    item.authorName && item.authorName !== 'Unknown Author'
+      ? item.authorName
+          .split(',')
+          .map((a) => a.trim())
+          .filter(Boolean)
+      : [];
+  const series = item.seriesName?.trim()
+    ? item.seriesName
+        .split(',')
+        .map((entry) => parseSeriesLabel(entry))
+        .filter((s) => s.title.length > 0)
+    : [];
+  const narrators = item.narratorName?.trim()
+    ? item.narratorName
+        .split(',')
+        .map((n) => n.trim())
+        .filter(Boolean)
+    : [];
+  const minutes = item.duration > 0 ? Math.round(item.duration / 60) : null;
+  const isGraphicAudio = /graphic\s*audio|dramatiz/i.test(
+    `${item.title} ${item.narratorName ?? ''}`
+  );
+
+  return {
+    id: `abs::${item.id}`,
+    title: item.title,
+    subtitle: item.subtitle,
+    authors,
+    series,
+    summary: null,
+    coverUrl: item.coverUrl,
+    inLibrary: true,
+    libraryItemId: item.id,
+    progress: item.progress,
+    defaultEdition: {
+      asins: [],
+      primaryAsin: item.id,
+      title: item.title,
+      narrators,
+      isGraphicAudio,
+      isUnabridged: true,
+      isUsaRegion: true,
+      releaseDate: null,
+      minutes,
+      partCount: 1,
+      coverUrl: item.coverUrl,
+      libraryItemId: item.id,
+    },
+    editions: [],
+  };
+}
+
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -89,12 +154,20 @@ export function App() {
     null
   );
   const [loadingCategory, setLoadingCategory] = useState(false);
+  const [categoryHasMore, setCategoryHasMore] = useState(false);
+  const [categoryNextOffset, setCategoryNextOffset] = useState(0);
+  const [loadingMoreCategory, setLoadingMoreCategory] = useState(false);
+  const categoryRequestIdRef = useRef(0);
 
   const [query, setQuery] = useState('');
   const [searchResults, setSearchResults] = useState<CatalogBook[] | null>(
     null
   );
   const [searching, setSearching] = useState(false);
+  const [searchHasMore, setSearchHasMore] = useState(false);
+  const [searchNextOffset, setSearchNextOffset] = useState(0);
+  const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
+  const searchRequestIdRef = useRef(0);
 
   const [selectedBook, setSelectedBook] = useState<CatalogBook | null>(null);
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
@@ -133,9 +206,29 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const eventSourceRef = useRef<EventSource | null>(null);
-  const preGrabEsRef = useRef<EventSource | null>(null);
+  const grabCleanupRef = useRef<(() => void) | null>(null);
+  const preGrabCleanupsRef = useRef<Map<string, () => void>>(new Map());
   const selectedBookRef = useRef<CatalogBook | null>(null);
   selectedBookRef.current = selectedBook;
+  const playerExpandedRef = useRef<boolean>(playerExpanded);
+  playerExpandedRef.current = playerExpanded;
+  const catalogViewRef = useRef(catalogView);
+  catalogViewRef.current = catalogView;
+  const activeTabRef = useRef<NavTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const activeCategoryRef = useRef<BrowseCategory | null>(activeCategory);
+  activeCategoryRef.current = activeCategory;
+  const queryRef = useRef<string>(query);
+  queryRef.current = query;
+  const isPopStateRef = useRef(false);
+  const prevNavRef = useRef({
+    tab: activeTab,
+    catalogKey: '',
+    categoryId: null as string | null,
+    hasQuery: false,
+    hasBook: false,
+    expanded: false,
+  });
   const queueRef = useRef<PlayQueueItem[]>(queue);
   queueRef.current = queue;
   const savedItemsRef = useRef<SavedBook[]>(savedItems);
@@ -273,6 +366,7 @@ export function App() {
           setQueueOverridden(reconciled.queue.overridden);
           setQueueUpdatedAt(reconciled.queue.updatedAt);
           setSavedItems(reconciled.saved);
+          resumePendingSavedGrab(reconciled.saved);
           setPendingSyncCount(readOfflineMutations(user.id).length);
         })
         .catch(() => {});
@@ -280,7 +374,11 @@ export function App() {
       void loadPreferencesFromServer();
       api
         .getSaved()
-        .then((res) => setSavedItems(res.items ?? []))
+        .then((res) => {
+          const items = res.items ?? [];
+          setSavedItems(items);
+          resumePendingSavedGrab(items);
+        })
         .catch(() => {});
       api
         .getQueue()
@@ -327,53 +425,232 @@ export function App() {
   }, [user, activeTab, browseFeed]);
 
   useEffect(() => {
+    const reqId = ++categoryRequestIdRef.current;
     if (!activeCategory) {
       setCategoryResults(null);
       setLoadingCategory(false);
+      setCategoryHasMore(false);
+      setCategoryNextOffset(0);
+      setLoadingMoreCategory(false);
       return;
     }
     let cancelled = false;
     setLoadingCategory(true);
+    setCategoryHasMore(false);
+    setCategoryNextOffset(0);
+    setLoadingMoreCategory(false);
     api
       .browseCategory(activeCategory.id)
       .then((res) => {
-        if (!cancelled) setCategoryResults(res.items);
+        if (!cancelled && categoryRequestIdRef.current === reqId) {
+          setCategoryResults(res.items);
+          setCategoryHasMore(Boolean(res.hasMore));
+          setCategoryNextOffset(res.nextOffset ?? res.items.length);
+          setLoadingCategory(false);
+        }
       })
       .catch(() => {
-        if (!cancelled) setCategoryResults([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingCategory(false);
+        if (!cancelled && categoryRequestIdRef.current === reqId) {
+          setCategoryResults([]);
+          setCategoryHasMore(false);
+          setCategoryNextOffset(0);
+          setLoadingCategory(false);
+        }
       });
     return () => {
       cancelled = true;
     };
   }, [activeCategory]);
 
+  const handleLoadMoreCategory = useCallback(() => {
+    if (
+      !activeCategory ||
+      loadingCategory ||
+      loadingMoreCategory ||
+      !categoryHasMore
+    ) {
+      return;
+    }
+    const reqId = categoryRequestIdRef.current;
+    const offset = categoryNextOffset;
+    setLoadingMoreCategory(true);
+    api
+      .browseCategory(activeCategory.id, offset)
+      .then((res) => {
+        if (categoryRequestIdRef.current !== reqId) return;
+        setCategoryResults((prev) => appendUniqueBooks(prev, res.items));
+        setCategoryHasMore(Boolean(res.hasMore));
+        setCategoryNextOffset(res.nextOffset ?? offset + res.items.length);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (categoryRequestIdRef.current === reqId) {
+          setLoadingMoreCategory(false);
+        }
+      });
+  }, [
+    activeCategory,
+    loadingCategory,
+    loadingMoreCategory,
+    categoryHasMore,
+    categoryNextOffset,
+  ]);
+
   useEffect(() => {
+    const reqId = ++searchRequestIdRef.current;
+    let cancelled = false;
     const trimmed = query.trim();
+    const sendTelemetry = (payload: Record<string, unknown>) => {
+      if (typeof fetch !== 'function') return;
+      fetch('/api/debug/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ ...payload, onLine: navigator.onLine }),
+      }).catch(() => {});
+    };
     if (!trimmed) {
       setSearchResults(null);
       setSearching(false);
+      setSearchHasMore(false);
+      setSearchNextOffset(0);
+      setLoadingMoreSearch(false);
       return;
     }
+    sendTelemetry({ event: 'query_change', q: trimmed });
     setSearching(true);
+    setSearchHasMore(false);
+    setSearchNextOffset(0);
+    setLoadingMoreSearch(false);
     const timer = setTimeout(() => {
+      sendTelemetry({ event: 'search_start', q: trimmed });
       api
         .search(trimmed)
-        .then((res) => setSearchResults(res.items))
-        .catch(() => setSearchResults([]))
-        .finally(() => setSearching(false));
+        .then((res) => {
+          if (cancelled || searchRequestIdRef.current !== reqId) {
+            sendTelemetry({ event: 'search_stale_ignored', q: trimmed, count: res.items.length });
+            return;
+          }
+          sendTelemetry({ event: 'search_ok', q: trimmed, count: res.items.length });
+          setSearchResults(res.items);
+          setSearchHasMore(Boolean(res.hasMore));
+          setSearchNextOffset(res.nextOffset ?? res.items.length);
+          setSearching(false);
+        })
+        .catch((err) => {
+          if (cancelled || searchRequestIdRef.current !== reqId) return;
+          sendTelemetry({
+            event: 'search_err',
+            q: trimmed,
+            err: err instanceof Error ? err.message : String(err),
+          });
+          setSearchResults([]);
+          setSearchHasMore(false);
+          setSearchNextOffset(0);
+          setSearching(false);
+        });
     }, 300);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [query]);
+
+  const handleLoadMoreSearch = useCallback(() => {
+    const trimmed = query.trim();
+    if (!trimmed || searching || loadingMoreSearch || !searchHasMore) {
+      return;
+    }
+    const reqId = searchRequestIdRef.current;
+    const offset = searchNextOffset;
+    setLoadingMoreSearch(true);
+    api
+      .search(trimmed, offset)
+      .then((res) => {
+        if (searchRequestIdRef.current !== reqId) return;
+        setSearchResults((prev) => appendUniqueBooks(prev, res.items));
+        setSearchHasMore(Boolean(res.hasMore));
+        setSearchNextOffset(res.nextOffset ?? offset + res.items.length);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (searchRequestIdRef.current === reqId) {
+          setLoadingMoreSearch(false);
+        }
+      });
+  }, [query, searching, loadingMoreSearch, searchHasMore, searchNextOffset]);
 
   useEffect(() => {
     return () => {
+      grabCleanupRef.current?.();
+      for (const cleanup of preGrabCleanupsRef.current.values()) {
+        cleanup();
+      }
+      preGrabCleanupsRef.current.clear();
       eventSourceRef.current?.close();
-      preGrabEsRef.current?.close();
     };
   }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      isPopStateRef.current = true;
+      if (playerExpandedRef.current) {
+        setPlayerExpanded(false);
+      } else if (selectedBookRef.current) {
+        setSelectedBook(null);
+      } else if (catalogViewRef.current) {
+        setCatalogView(null);
+      } else if (activeTabRef.current === 'browse' && queryRef.current.trim()) {
+        setQuery('');
+      } else if (
+        activeTabRef.current === 'browse' &&
+        activeCategoryRef.current
+      ) {
+        setActiveCategory(null);
+      } else if (activeTabRef.current !== 'home') {
+        setActiveTab('home');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    const curr = {
+      tab: activeTab,
+      catalogKey: catalogView ? `${catalogView.type}:${catalogView.name}` : '',
+      categoryId: activeCategory?.id ?? null,
+      hasQuery: query.trim().length > 0,
+      hasBook: selectedBook !== null,
+      expanded: playerExpanded,
+    };
+    const prev = prevNavRef.current;
+    prevNavRef.current = curr;
+
+    if (isPopStateRef.current) {
+      isPopStateRef.current = false;
+      return;
+    }
+
+    const pushedDeeper =
+      (!prev.expanded && curr.expanded && !(prev.hasBook && !curr.hasBook)) ||
+      (!prev.hasBook && curr.hasBook) ||
+      (curr.catalogKey !== '' && curr.catalogKey !== prev.catalogKey) ||
+      (curr.categoryId !== null && curr.categoryId !== prev.categoryId) ||
+      (!prev.hasQuery && curr.hasQuery) ||
+      (curr.tab !== 'home' && curr.tab !== prev.tab);
+
+    if (pushedDeeper) {
+      window.history.pushState({ audiostreamNav: true }, '');
+    }
+  }, [
+    activeTab,
+    catalogView,
+    activeCategory,
+    query,
+    selectedBook,
+    playerExpanded,
+  ]);
 
   async function handleUpdatePreferences(patch: UserPreferencesPatch) {
     const now = Date.now();
@@ -483,7 +760,11 @@ export function App() {
   async function playLibraryItem(
     itemId: string,
     book?: CatalogBook | null,
-    options?: { skipAutoSeries?: boolean; seriesName?: string | null }
+    options?: {
+      skipAutoSeries?: boolean;
+      seriesName?: string | null;
+      expandPlayer?: boolean;
+    }
   ) {
     const launchSession = (nextSession: PlaybackSession) => {
       setSession(nextSession);
@@ -493,6 +774,9 @@ export function App() {
         duration: nextSession.duration,
       });
       setSelectedBook(null);
+      if (options?.expandPlayer !== false) {
+        setPlayerExpanded(true);
+      }
       setSavedItems((prev) =>
         prev.flatMap((item) => {
           if (item.unstartedGrab?.libraryItemId !== itemId) return [item];
@@ -545,6 +829,24 @@ export function App() {
     setPendingSyncCount(next.length);
   }
 
+  function maybePreGrabBook(book: CatalogBook, edition: Edition) {
+    const owned = Boolean(
+      book.libraryItemId ?? edition.libraryItemId ?? book.inLibrary
+    );
+    if (owned) return;
+    if (preGrabbedBookIdsRef.current.has(book.id)) return;
+    const existingGrab = savedItemsRef.current.find(
+      (s) => s.id === book.id
+    )?.unstartedGrab;
+    if (existingGrab && existingGrab.status !== 'failed') return;
+
+    preGrabbedBookIdsRef.current.add(book.id);
+    void handleGrabEdition(book.title, edition, book, {
+      playOnReady: false,
+      background: true,
+    });
+  }
+
   async function handleAddToQueue(book: CatalogBook, edition: Edition) {
     const alreadyInQueue = queueRef.current.some((q) => q.book.id === book.id);
     setQueueOverridden(true);
@@ -568,6 +870,7 @@ export function App() {
       setQueue(state.items);
       setQueueOverridden(state.overridden);
       setQueueUpdatedAt(state.updatedAt);
+      maybePreGrabBook(book, edition);
     } catch (err) {
       if (isOfflineOrNetworkError(err)) {
         queueOfflineReplace(nextQueue, true);
@@ -633,13 +936,19 @@ export function App() {
     }
   }
 
-  function handlePlayQueueItem(item: PlayQueueItem) {
+  function handlePlayQueueItem(
+    item: PlayQueueItem,
+    options?: { expandPlayer?: boolean }
+  ) {
     setQueue((prev) => prev.filter((q) => q.book.id !== item.book.id));
     void api.removeFromQueue(item.book.id, true).catch(() => {});
 
     const resolvedId = item.book.libraryItemId ?? item.edition.libraryItemId;
     if (resolvedId) {
-      void playLibraryItem(resolvedId, item.book, { skipAutoSeries: true });
+      void playLibraryItem(resolvedId, item.book, {
+        skipAutoSeries: true,
+        expandPlayer: options?.expandPlayer,
+      });
       return;
     }
 
@@ -650,12 +959,14 @@ export function App() {
       if (existingGrab.status === 'ready' && existingGrab.libraryItemId) {
         void playLibraryItem(existingGrab.libraryItemId, item.book, {
           skipAutoSeries: true,
+          expandPlayer: options?.expandPlayer,
         });
       } else {
         setActiveGrab(existingGrab);
         attachGrabEventSource(existingGrab, item.book, {
           playOnReady: true,
           forcePlay: true,
+          expandPlayer: options?.expandPlayer,
         });
       }
       return;
@@ -664,33 +975,23 @@ export function App() {
     void handleGrabEdition(item.book.title, item.edition, item.book, {
       playOnReady: true,
       forcePlay: true,
+      expandPlayer: options?.expandPlayer,
     });
   }
 
   function handleNearEnd() {
     const nextItem = queueRef.current[0];
     if (!nextItem) return;
-    const owned = Boolean(
-      nextItem.book.libraryItemId ??
-        nextItem.edition.libraryItemId ??
-        nextItem.book.inLibrary
-    );
-    if (owned) return;
-    if (preGrabbedBookIdsRef.current.has(nextItem.book.id)) return;
-
-    preGrabbedBookIdsRef.current.add(nextItem.book.id);
-    void handleGrabEdition(
-      nextItem.book.title,
-      nextItem.edition ?? nextItem.book.defaultEdition,
+    maybePreGrabBook(
       nextItem.book,
-      { playOnReady: false, background: true }
+      nextItem.edition ?? nextItem.book.defaultEdition
     );
   }
 
   function handleBookEnded() {
     const nextItem = queueRef.current[0];
     if (!nextItem) return;
-    handlePlayQueueItem(nextItem);
+    handlePlayQueueItem(nextItem, { expandPlayer: false });
   }
 
   async function handleToggleSave(book: CatalogBook) {
@@ -797,31 +1098,55 @@ export function App() {
 
   async function handleDownloadItem(itemId: string, book?: CatalogBook | null) {
     if (!user) return;
+    const matchingSession =
+      session?.libraryItemId === itemId ? session : null;
+    const sessionAuthors = matchingSession
+      ? matchingSession.authors && matchingSession.authors.length > 0
+        ? matchingSession.authors
+        : matchingSession.authorName &&
+            matchingSession.authorName !== 'Unknown Author'
+          ? matchingSession.authorName
+              .split(',')
+              .map((a) => a.trim())
+              .filter(Boolean)
+          : []
+      : [];
+    const sessionSeries = matchingSession
+      ? matchingSession.series && matchingSession.series.length > 0
+        ? matchingSession.series
+        : matchingSession.seriesName?.trim()
+          ? matchingSession.seriesName
+              .split(',')
+              .map((entry) => parseSeriesLabel(entry))
+              .filter((s) => s.title.length > 0)
+          : []
+      : [];
+
     const targetBook: CatalogBook = book ?? {
       id: `item::${itemId}`,
-      title: session?.libraryItemId === itemId ? session.title : 'Audiobook',
+      title: matchingSession ? matchingSession.title : 'Audiobook',
       subtitle: null,
-      authors:
-        session?.libraryItemId === itemId ? [session.authorName] : [],
-      series: [],
+      authors: sessionAuthors,
+      series: sessionSeries,
       summary: null,
-      coverUrl: session?.libraryItemId === itemId ? session.coverUrl : null,
+      coverUrl: matchingSession ? matchingSession.coverUrl : null,
       inLibrary: true,
       libraryItemId: itemId,
       defaultEdition: {
         asins: [],
         primaryAsin: itemId,
-        title:
-          session?.libraryItemId === itemId ? session.title : 'Audiobook',
+        title: matchingSession ? matchingSession.title : 'Audiobook',
         narrators:
-          session?.libraryItemId === itemId && session.narratorName
-            ? [session.narratorName]
+          matchingSession?.narratorName
+            ? [matchingSession.narratorName]
             : [],
         isGraphicAudio: false,
         isUnabridged: true,
         isUsaRegion: true,
         releaseDate: null,
-        minutes: session?.duration ? Math.round(session.duration / 60) : null,
+        minutes: matchingSession?.duration
+          ? Math.round(matchingSession.duration / 60)
+          : null,
         partCount: 1,
         coverUrl: null,
         libraryItemId: itemId,
@@ -890,6 +1215,10 @@ export function App() {
 
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
     const now = Date.now();
+    const enrichedBook: CatalogBook =
+      job.libraryItemId && !book.libraryItemId
+        ? { ...book, inLibrary: true, libraryItemId: job.libraryItemId }
+        : book;
     setSavedItems((prev) => {
       const existing = prev.find(
         (item) => item.id === book.id || item.unstartedGrab?.id === job.id
@@ -897,14 +1226,26 @@ export function App() {
       if (existing) {
         return prev.map((item) =>
           item.id === existing.id
-            ? { ...item, unstartedGrab: job, updatedAt: now }
+            ? {
+                ...item,
+                book:
+                  job.libraryItemId && !item.book.libraryItemId
+                    ? {
+                        ...item.book,
+                        inLibrary: true,
+                        libraryItemId: job.libraryItemId,
+                      }
+                    : item.book,
+                unstartedGrab: job,
+                updatedAt: now,
+              }
             : item
         );
       }
       return [
         {
           id: book.id,
-          book,
+          book: enrichedBook,
           isBookmarked: false,
           unstartedGrab: job,
           savedAt: now,
@@ -915,41 +1256,106 @@ export function App() {
     });
   }
 
+  function resumePendingSavedGrab(items: SavedBook[]) {
+    if (
+      typeof EventSource === 'undefined' ||
+      grabCleanupRef.current ||
+      preGrabCleanupsRef.current.size > 0
+    ) {
+      return;
+    }
+    const pending = items.find(
+      (item) =>
+        item.unstartedGrab !== null &&
+        item.unstartedGrab.status !== 'ready' &&
+        item.unstartedGrab.status !== 'failed'
+    );
+    if (pending?.unstartedGrab) {
+      attachGrabEventSource(pending.unstartedGrab, pending.book, {
+        playOnReady: false,
+        background: true,
+      });
+    }
+  }
+
   function attachGrabEventSource(
     job: GrabJob,
     targetBook: CatalogBook,
-    options?: { playOnReady?: boolean; background?: boolean; forcePlay?: boolean }
+    options?: {
+      playOnReady?: boolean;
+      background?: boolean;
+      forcePlay?: boolean;
+      expandPlayer?: boolean;
+    }
   ) {
     const playOnReady = options?.playOnReady ?? true;
     const background = options?.background ?? false;
     const forcePlay = options?.forcePlay ?? false;
 
-    if (background) {
-      preGrabEsRef.current?.close();
-    } else {
-      eventSourceRef.current?.close();
+    preGrabCleanupsRef.current.get(job.id)?.();
+    if (!background) {
+      grabCleanupRef.current?.();
     }
 
     const es = new EventSource(`/api/jobs/${job.id}/events`, {
       withCredentials: true,
     });
-    if (background) {
-      preGrabEsRef.current = es;
-    } else {
+    if (!background) {
       eventSourceRef.current = es;
     }
 
-    es.onmessage = (ev) => {
-      const updated = JSON.parse(ev.data) as GrabJob;
+    let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let pollingInFlight = false;
+
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnlinePoll);
+      es.close();
+      if (background && preGrabCleanupsRef.current.get(job.id) === cleanup) {
+        preGrabCleanupsRef.current.delete(job.id);
+      } else if (!background && grabCleanupRef.current === cleanup) {
+        grabCleanupRef.current = null;
+      }
+    };
+
+    const applyGrabUpdate = (updated: GrabJob) => {
+      if (settled) return;
       if (!background) {
         setActiveGrab(updated);
       }
       upsertSavedGrab(targetBook, updated);
       if (updated.status === 'ready' && updated.libraryItemId) {
-        es.close();
+        const resolvedId = updated.libraryItemId;
+        cleanup();
         if (!background) {
           setActiveGrab(null);
         }
+        setSelectedBook((prev) =>
+          prev && prev.id === targetBook.id
+            ? {
+                ...prev,
+                inLibrary: true,
+                libraryItemId: resolvedId,
+                defaultEdition: {
+                  ...prev.defaultEdition,
+                  libraryItemId:
+                    prev.defaultEdition.libraryItemId ?? resolvedId,
+                },
+                editions: prev.editions.map((ed) =>
+                  ed.primaryAsin === updated.asins[0]
+                    ? { ...ed, libraryItemId: resolvedId }
+                    : ed
+                ),
+              }
+            : prev
+        );
         setQueue((prev) =>
           prev.map((q) =>
             q.book.id === targetBook.id
@@ -958,11 +1364,11 @@ export function App() {
                   book: {
                     ...q.book,
                     inLibrary: true,
-                    libraryItemId: updated.libraryItemId,
+                    libraryItemId: resolvedId,
                   },
                   edition: {
                     ...q.edition,
-                    libraryItemId: updated.libraryItemId,
+                    libraryItemId: resolvedId,
                   },
                 }
               : q
@@ -972,16 +1378,70 @@ export function App() {
           playOnReady &&
           (forcePlay || selectedBookRef.current?.id === targetBook.id)
         ) {
-          void playLibraryItem(updated.libraryItemId, targetBook);
+          void playLibraryItem(resolvedId, targetBook, {
+            expandPlayer: options?.expandPlayer,
+          });
         }
         api.home().then(setHome).catch(() => {});
       } else if (updated.status === 'failed') {
-        es.close();
+        preGrabbedBookIdsRef.current.delete(targetBook.id);
+        cleanup();
       }
+    };
+
+    const pollOnce = async () => {
+      if (settled || pollingInFlight) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+      pollingInFlight = true;
+      try {
+        const res = await api.getJob(job.id);
+        applyGrabUpdate(res.job);
+      } catch {
+        // Keep polling while active; transient network or restart window will recover
+      } finally {
+        pollingInFlight = false;
+      }
+    };
+
+    const ensureFallbackPolling = () => {
+      if (settled) return;
+      void pollOnce();
+      if (pollTimer === null) {
+        pollTimer = setInterval(() => {
+          void pollOnce();
+        }, 3000);
+      }
+    };
+
+    function handleVisibility() {
+      if (document.visibilityState === 'visible') {
+        void pollOnce();
+      }
+    }
+
+    function handleOnlinePoll() {
+      void pollOnce();
+    }
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnlinePoll);
+
+    if (background) {
+      preGrabCleanupsRef.current.set(job.id, cleanup);
+    } else {
+      grabCleanupRef.current = cleanup;
+    }
+
+    es.onmessage = (ev) => {
+      const updated = JSON.parse(ev.data) as GrabJob;
+      applyGrabUpdate(updated);
     };
 
     es.onerror = () => {
       es.close();
+      ensureFallbackPolling();
     };
   }
 
@@ -989,7 +1449,12 @@ export function App() {
     title: string,
     edition: Edition,
     book?: CatalogBook,
-    options?: { playOnReady?: boolean; background?: boolean; forcePlay?: boolean }
+    options?: {
+      playOnReady?: boolean;
+      background?: boolean;
+      forcePlay?: boolean;
+      expandPlayer?: boolean;
+    }
   ) {
     const background = options?.background ?? false;
 
@@ -1016,7 +1481,9 @@ export function App() {
       upsertSavedGrab(targetBook, job);
       attachGrabEventSource(job, targetBook, options);
     } catch (err) {
-      if (!background) {
+      if (background) {
+        preGrabbedBookIdsRef.current.delete(targetBook.id);
+      } else {
         setActiveGrab({
           id: 'error',
           title,
@@ -1032,6 +1499,11 @@ export function App() {
   }
 
   async function handleLogout() {
+    grabCleanupRef.current?.();
+    for (const cleanup of preGrabCleanupsRef.current.values()) {
+      cleanup();
+    }
+    preGrabCleanupsRef.current.clear();
     await api.logout().catch(() => {});
     setUser(null);
     setHome(null);
@@ -1182,10 +1654,10 @@ export function App() {
                           key={item.id}
                           item={item}
                           onClick={() =>
-                            void playLibraryItem(item.id, null, {
-                              seriesName: item.seriesName,
-                            })
+                            setSelectedBook(libraryItemToCatalogBook(item))
                           }
+                          onSelectAuthor={handleSelectAuthor}
+                          onSelectSeries={handleSelectSeries}
                         />
                       ))}
                     </div>
@@ -1224,11 +1696,17 @@ export function App() {
             onQueryChange={setQuery}
             searchResults={searchResults}
             searching={searching}
+            searchHasMore={searchHasMore}
+            loadingMoreSearch={loadingMoreSearch}
+            onLoadMoreSearch={handleLoadMoreSearch}
             browseFeed={browseFeed}
             loadingBrowse={loadingBrowse}
             activeCategory={activeCategory}
             categoryResults={categoryResults}
             loadingCategory={loadingCategory}
+            categoryHasMore={categoryHasMore}
+            loadingMoreCategory={loadingMoreCategory}
+            onLoadMoreCategory={handleLoadMoreCategory}
             onSelectCategory={setActiveCategory}
             onSelectBook={setSelectedBook}
             onSelectAuthor={handleSelectAuthor}
@@ -1326,6 +1804,14 @@ export function App() {
           onPlayQueueItem={handlePlayQueueItem}
           onNearEnd={handleNearEnd}
           onBookEnded={handleBookEnded}
+          onSelectAuthor={(author) => {
+            setPlayerExpanded(false);
+            handleSelectAuthor(author);
+          }}
+          onSelectSeries={(seriesTitle) => {
+            setPlayerExpanded(false);
+            handleSelectSeries(seriesTitle);
+          }}
           isDownloaded={downloads.some(
             (d) => d.libraryItemId === session.libraryItemId
           )}
@@ -1388,51 +1874,90 @@ function CatalogShelf({
 function LibraryCard({
   item,
   onClick,
+  onSelectAuthor,
+  onSelectSeries,
 }: {
   item: LibraryItem;
   onClick: () => void;
+  onSelectAuthor?: (author: string) => void;
+  onSelectSeries?: (seriesTitle: string) => void;
 }) {
   const pct = item.progress
     ? Math.min(100, Math.round(item.progress.progress * 100))
     : 0;
+  const primarySeries = item.seriesName?.trim()
+    ? parseSeriesLabel(item.seriesName.split(',')[0])
+    : null;
+  const hasKnownAuthor =
+    Boolean(item.authorName) && item.authorName !== 'Unknown Author';
+
   return (
-    <button
-      onClick={onClick}
-      className="w-36 sm:w-40 shrink-0 text-left group cursor-pointer"
-    >
-      <div className="relative aspect-square rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-        <img
-          src={item.coverUrl}
-          alt={item.title}
-          loading="lazy"
-          className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent flex items-end justify-end p-2.5">
-          <span className="w-8 h-8 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] flex items-center justify-center shadow-lg">
-            <Play className="w-4 h-4 fill-current ml-0.5" />
-          </span>
-        </div>
-        {pct > 0 && (
-          <div className="absolute bottom-0 inset-x-0 h-1 bg-zinc-800/90">
-            <div
-              className="h-full bg-[var(--accent)]"
-              style={{ width: `${pct}%` }}
-            />
+    <div className="w-36 sm:w-40 shrink-0 text-left group">
+      <button
+        type="button"
+        onClick={onClick}
+        className="w-full text-left cursor-pointer"
+      >
+        <div className="relative aspect-square rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+          <img
+            src={item.coverUrl}
+            alt={item.title}
+            loading="lazy"
+            className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent flex items-end justify-end p-2.5">
+            <span className="w-8 h-8 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] flex items-center justify-center shadow-lg">
+              <Play className="w-4 h-4 fill-current ml-0.5" />
+            </span>
           </div>
-        )}
-      </div>
-      <p className="text-sm font-semibold text-[var(--text-primary)] mt-2 truncate">
-        {item.title}
-      </p>
-      <p className="text-xs text-[var(--text-secondary)] truncate">
-        {item.authorName}
-      </p>
+          {pct > 0 && (
+            <div className="absolute bottom-0 inset-x-0 h-1 bg-zinc-800/90">
+              <div
+                className="h-full bg-[var(--accent)]"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          )}
+        </div>
+        <p className="text-sm font-semibold text-[var(--text-primary)] mt-2 truncate">
+          {item.title}
+        </p>
+      </button>
+      {hasKnownAuthor && onSelectAuthor ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectAuthor(item.authorName);
+          }}
+          className="block max-w-full text-xs text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline truncate text-left cursor-pointer"
+        >
+          {item.authorName}
+        </button>
+      ) : (
+        <p className="text-xs text-[var(--text-secondary)] truncate">
+          {item.authorName}
+        </p>
+      )}
+      {primarySeries && primarySeries.title && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectSeries?.(primarySeries.title);
+          }}
+          className="block max-w-full text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:underline truncate text-left mt-0.5 cursor-pointer"
+        >
+          {primarySeries.title}
+          {primarySeries.seq ? ` #${primarySeries.seq}` : ''}
+        </button>
+      )}
       {item.duration > 0 && (
         <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
           {formatDuration(item.duration)}
         </p>
       )}
-    </button>
+    </div>
   );
 }
 

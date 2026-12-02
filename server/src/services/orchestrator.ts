@@ -1,5 +1,5 @@
-import crypto from 'node:crypto';
-import type { GrabJob } from '@audiostream/shared';
+import type { CatalogBook, GrabJob, SavedBook } from '@audiostream/shared';
+import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
 import { sendPushbulletAlert } from './pushbullet.js';
 
@@ -9,6 +9,24 @@ interface InternalJob {
   job: GrabJob;
   listeners: Set<JobListener>;
   notifiedFailure: boolean;
+  running: boolean;
+  absToken?: string;
+  authors: string[];
+  triggeredIncrementalScan: boolean;
+}
+
+export function makeGrabJobId(asins: string[]): string {
+  return `grab-${asins.map((a) => a.trim().toUpperCase()).join('_')}`;
+}
+
+export function parseGrabJobAsins(jobId: string): string[] | null {
+  const match = /^grab-([A-Z0-9]{10}(?:_[A-Z0-9]{10})*)$/i.exec(jobId.trim());
+  if (!match) return null;
+  return match[1].split('_').map((a) => a.toUpperCase());
+}
+
+function isTerminalGrabStatus(status: GrabJob['status']): boolean {
+  return status === 'ready' || status === 'failed';
 }
 
 export class GrabOrchestrator {
@@ -18,7 +36,11 @@ export class GrabOrchestrator {
   constructor(
     private readonly spokarr: SpokarrClient,
     private readonly pushbulletApiKey: string,
-    private readonly pollIntervalMs = 2500
+    private readonly pollIntervalMs = 2500,
+    private readonly abs?: Pick<
+      AbsClient,
+      'triggerScan' | 'findItemByAsinOrTitle'
+    >
   ) {}
 
   getJob(jobId: string): GrabJob | null {
@@ -47,23 +69,31 @@ export class GrabOrchestrator {
   async startGrab(
     title: string,
     asins: string[],
-    requestedByUsername: string
+    requestedByUsername: string,
+    options?: { absToken?: string; authors?: string[] }
   ): Promise<GrabJob> {
-    const key = asins.join(',');
+    const normalizedAsins = asins.map((a) => a.trim().toUpperCase());
+    const key = normalizedAsins.join(',');
     const existingId = this.keyToJobId.get(key);
     if (existingId) {
       const existing = this.jobs.get(existingId);
       if (existing && existing.job.status !== 'failed') {
+        if (options?.absToken && !existing.absToken) {
+          existing.absToken = options.absToken;
+        }
+        if (options?.authors?.length && existing.authors.length === 0) {
+          existing.authors = options.authors;
+        }
         return existing.job;
       }
     }
 
-    const id = crypto.randomUUID();
+    const id = makeGrabJobId(normalizedAsins);
     const entry: InternalJob = {
       job: {
         id,
         title,
-        asins,
+        asins: normalizedAsins,
         status: 'searching',
         progress: 0,
         message: 'Searching for audiobook…',
@@ -71,44 +101,338 @@ export class GrabOrchestrator {
       },
       listeners: new Set(),
       notifiedFailure: false,
+      running: true,
+      absToken: options?.absToken,
+      authors: options?.authors ?? [],
+      triggeredIncrementalScan: false,
     };
 
     this.jobs.set(id, entry);
     this.keyToJobId.set(key, id);
 
-    void this.runJob(entry, requestedByUsername);
+    void this.runJob(entry, requestedByUsername, true);
     return entry.job;
+  }
+
+  /**
+   * Resolves an in-memory job or statelessly rehydrates it from Spokarr/ABS
+   * across server restarts using either a `grab-<ASIN>` ID or fallback `GrabJob`.
+   */
+  async resolveOrRehydrateJob(
+    jobId: string,
+    options?: {
+      absToken?: string;
+      fallbackGrab?: GrabJob | null;
+      authors?: string[];
+      requestedByUsername?: string;
+    }
+  ): Promise<GrabJob | null> {
+    const existing = this.jobs.get(jobId);
+    if (existing) {
+      if (options?.absToken && !existing.absToken) {
+        existing.absToken = options.absToken;
+      }
+      if (options?.authors?.length && existing.authors.length === 0) {
+        existing.authors = options.authors;
+      }
+      return existing.job;
+    }
+
+    const asins =
+      parseGrabJobAsins(jobId) ??
+      (options?.fallbackGrab?.asins?.length ? options.fallbackGrab.asins : null);
+    if (!asins || asins.length === 0) {
+      return null;
+    }
+
+    const snapshot = await this.inspectRemoteGrabState(
+      jobId,
+      options?.fallbackGrab?.title ?? 'Audiobook',
+      asins,
+      options?.authors ?? [],
+      options?.absToken
+    );
+    if (!snapshot) {
+      return null;
+    }
+
+    // Re-check map in case a concurrent caller populated it while awaiting
+    const concurrent = this.jobs.get(jobId);
+    if (concurrent) {
+      return concurrent.job;
+    }
+
+    const key = asins.map((a) => a.toUpperCase()).join(',');
+    const entry: InternalJob = {
+      job: snapshot.job,
+      listeners: new Set(),
+      notifiedFailure: snapshot.job.status === 'failed',
+      running: !isTerminalGrabStatus(snapshot.job.status),
+      absToken: options?.absToken,
+      authors: snapshot.authors,
+      triggeredIncrementalScan: snapshot.triggeredScan,
+    };
+
+    this.jobs.set(jobId, entry);
+    this.keyToJobId.set(key, jobId);
+
+    if (entry.running) {
+      void this.runJob(
+        entry,
+        options?.requestedByUsername ?? 'rehydrated',
+        false
+      );
+    }
+
+    return entry.job;
+  }
+
+  /**
+   * Reconciles any non-terminal `unstartedGrab` entries in a user's Saved list
+   * against Spokarr/ABS so completed imports flip to `ready` immediately.
+   */
+  async reconcileSavedItems(
+    items: SavedBook[],
+    onUpdate: (book: CatalogBook, job: GrabJob) => SavedBook,
+    absToken?: string
+  ): Promise<SavedBook[]> {
+    const hasPending = items.some(
+      (item) =>
+        item.unstartedGrab !== null &&
+        !isTerminalGrabStatus(item.unstartedGrab.status)
+    );
+    if (!hasPending) {
+      return items;
+    }
+
+    const next: SavedBook[] = [];
+    for (const item of items) {
+      const grab = item.unstartedGrab;
+      if (!grab || isTerminalGrabStatus(grab.status)) {
+        next.push(item);
+        continue;
+      }
+
+      try {
+        const resolved = await this.resolveOrRehydrateJob(grab.id, {
+          absToken,
+          fallbackGrab: grab,
+          authors: item.book.authors,
+        });
+        if (
+          resolved &&
+          (resolved.status !== grab.status ||
+            resolved.progress !== grab.progress ||
+            resolved.libraryItemId !== grab.libraryItemId)
+        ) {
+          next.push(onUpdate(item.book, resolved));
+        } else {
+          next.push(item);
+        }
+      } catch {
+        next.push(item);
+      }
+    }
+    return next;
+  }
+
+  private async inspectRemoteGrabState(
+    jobId: string,
+    fallbackTitle: string,
+    asins: string[],
+    fallbackAuthors: string[],
+    absToken?: string
+  ): Promise<{
+    job: GrabJob;
+    authors: string[];
+    triggeredScan: boolean;
+  } | null> {
+    const primaryAsin = asins[0];
+    const bookInfo = await this.spokarr.getBook(primaryAsin);
+    const req =
+      bookInfo.request ??
+      (await this.spokarr.getRequests()).find((r) => r.asin === primaryAsin);
+
+    const state = req?.status ?? bookInfo.status?.state;
+    if (!req && !state) {
+      return null;
+    }
+
+    const title = bookInfo.title?.trim() || fallbackTitle;
+    const authors =
+      bookInfo.authors && bookInfo.authors.length > 0
+        ? bookInfo.authors
+        : fallbackAuthors;
+
+    let absId = bookInfo.status?.absId ?? req?.absId ?? null;
+    let triggeredScan = false;
+
+    if (
+      !absId &&
+      absToken &&
+      (state === 'processing' ||
+        state === 'available' ||
+        bookInfo.status?.state === 'available')
+    ) {
+      if (state === 'processing' && this.abs?.triggerScan) {
+        triggeredScan = true;
+        await this.abs.triggerScan(absToken);
+      }
+      if (this.abs?.findItemByAsinOrTitle) {
+        absId = await this.abs.findItemByAsinOrTitle(
+          absToken,
+          primaryAsin,
+          title,
+          authors
+        );
+      }
+    }
+
+    if (
+      absId &&
+      (state === 'available' ||
+        bookInfo.status?.state === 'available' ||
+        state === 'processing')
+    ) {
+      return {
+        job: {
+          id: jobId,
+          title,
+          asins,
+          status: 'ready',
+          progress: 100,
+          message: 'Ready to play!',
+          libraryItemId: absId,
+        },
+        authors,
+        triggeredScan,
+      };
+    }
+
+    if (state === 'not_found' || state === 'failed' || state === 'declined') {
+      return {
+        job: {
+          id: jobId,
+          title,
+          asins,
+          status: 'failed',
+          progress: 0,
+          message: `Couldn't find a playable copy of "${title}" right now.`,
+          libraryItemId: null,
+        },
+        authors,
+        triggeredScan,
+      };
+    }
+
+    if (
+      state === 'processing' ||
+      state === 'available' ||
+      bookInfo.status?.state === 'available'
+    ) {
+      return {
+        job: {
+          id: jobId,
+          title,
+          asins,
+          status: 'processing',
+          progress: 100,
+          message: 'Importing into your library…',
+          libraryItemId: null,
+        },
+        authors,
+        triggeredScan,
+      };
+    }
+
+    if (state === 'downloading') {
+      const pct = Math.max(0, Math.min(100, Math.round(req?.progress ?? 0)));
+      return {
+        job: {
+          id: jobId,
+          title,
+          asins,
+          status: 'downloading',
+          progress: pct,
+          message: pct > 0 ? `Downloading (${pct}%)…` : 'Downloading…',
+          libraryItemId: null,
+        },
+        authors,
+        triggeredScan,
+      };
+    }
+
+    return {
+      job: {
+        id: jobId,
+        title,
+        asins,
+        status: 'searching',
+        progress: 0,
+        message: 'Searching for audiobook…',
+        libraryItemId: null,
+      },
+      authors,
+      triggeredScan,
+    };
   }
 
   private async runJob(
     entry: InternalJob,
-    requestedByUsername: string
+    requestedByUsername: string,
+    submitRequests: boolean
   ): Promise<void> {
     const primaryAsin = entry.job.asins[0];
     try {
-      // Submit & auto-approve all ASINs (Part 1 first, then remaining GA parts).
-      const requests: SpokarrRequest[] = [];
-      for (const asin of entry.job.asins) {
-        const req = await this.spokarr.createAndApproveRequest(asin);
-        requests.push(req);
+      let primaryReqId: string | undefined;
+      if (submitRequests) {
+        // Submit & auto-approve all ASINs (Part 1 first, then remaining GA parts).
+        const requests: SpokarrRequest[] = [];
+        for (const asin of entry.job.asins) {
+          const req = await this.spokarr.createAndApproveRequest(asin);
+          requests.push(req);
+        }
+        primaryReqId = requests[0]?.id;
       }
 
-      const primaryReqId = requests[0]?.id;
       const startedAt = Date.now();
       const maxWaitMs = 15 * 60 * 1000;
 
       while (Date.now() - startedAt < maxWaitMs) {
         const bookInfo = await this.spokarr.getBook(primaryAsin);
+        if (bookInfo.authors?.length && entry.authors.length === 0) {
+          entry.authors = bookInfo.authors;
+        }
         const req =
           bookInfo.request ??
           (await this.spokarr.getRequests()).find(
-            (r) => r.id === primaryReqId || r.asin === primaryAsin
+            (r) =>
+              (primaryReqId && r.id === primaryReqId) || r.asin === primaryAsin
           );
 
-        const absId = bookInfo.status?.absId ?? req?.absId ?? null;
+        let absId = bookInfo.status?.absId ?? req?.absId ?? null;
         const state = req?.status ?? bookInfo.status?.state;
+        const inImportStage =
+          state === 'processing' ||
+          state === 'available' ||
+          bookInfo.status?.state === 'available';
 
-        if ((state === 'available' || bookInfo.status?.state === 'available') && absId) {
+        if (!absId && inImportStage && entry.absToken) {
+          if (!entry.triggeredIncrementalScan && this.abs?.triggerScan) {
+            entry.triggeredIncrementalScan = true;
+            await this.abs.triggerScan(entry.absToken);
+          }
+          if (this.abs?.findItemByAsinOrTitle) {
+            absId = await this.abs.findItemByAsinOrTitle(
+              entry.absToken,
+              primaryAsin,
+              entry.job.title,
+              entry.authors
+            );
+          }
+        }
+
+        if (inImportStage && absId) {
           this.emit(entry, {
             status: 'ready',
             progress: 100,
@@ -118,7 +442,11 @@ export class GrabOrchestrator {
           return;
         }
 
-        if (state === 'not_found' || state === 'failed' || state === 'declined') {
+        if (
+          state === 'not_found' ||
+          state === 'failed' ||
+          state === 'declined'
+        ) {
           await this.failJob(
             entry,
             `Couldn't find a playable copy of "${entry.job.title}" right now.`,
@@ -128,14 +456,17 @@ export class GrabOrchestrator {
           return;
         }
 
-        if (state === 'processing') {
+        if (inImportStage) {
           this.emit(entry, {
             status: 'processing',
             progress: 100,
             message: 'Importing into your library…',
           });
         } else if (state === 'downloading') {
-          const pct = Math.max(0, Math.min(100, Math.round(req?.progress ?? 0)));
+          const pct = Math.max(
+            0,
+            Math.min(100, Math.round(req?.progress ?? 0))
+          );
           this.emit(entry, {
             status: 'downloading',
             progress: pct,
@@ -166,6 +497,8 @@ export class GrabOrchestrator {
         `AudioStream Grab Error: ${entry.job.title}`,
         `Error grabbing "${entry.job.title}" (ASIN: ${primaryAsin}) for "${requestedByUsername}": ${errMsg}`
       );
+    } finally {
+      entry.running = false;
     }
   }
 

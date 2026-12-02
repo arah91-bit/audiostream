@@ -373,4 +373,131 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       unstartedGrab: null,
     });
   });
+
+  it('reconciles stale processing unstartedGrab in GET /api/saved and POST /api/sync after BFF restart without regressing ready state', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const aliceCookie = authCookie(config, 'alice-id', 'alice');
+    const book = makeBook({
+      id: 'elizabeth moon::sheepfarmers daughter',
+      title: "Sheepfarmer's Daughter",
+      authors: ['Elizabeth Moon'],
+      defaultEdition: {
+        ...makeBook().defaultEdition,
+        asins: ['B003C26RG4'],
+        primaryAsin: 'B003C26RG4',
+        title: "Sheepfarmer's Daughter",
+      },
+      editions: [
+        {
+          ...makeBook().defaultEdition,
+          asins: ['B003C26RG4'],
+          primaryAsin: 'B003C26RG4',
+          title: "Sheepfarmer's Daughter",
+        },
+      ],
+    });
+
+    // Seed SQLite with a grab that was in 'processing' when the previous BFF container died
+    db.prepare(
+      `INSERT INTO saved_books (
+         user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
+       ) VALUES (?, ?, ?, 0, ?, ?, NULL, ?, ?)`
+    ).run(
+      'alice-id',
+      book.id,
+      JSON.stringify(book),
+      'grab-B003C26RG4',
+      JSON.stringify({
+        id: 'grab-B003C26RG4',
+        title: book.title,
+        asins: ['B003C26RG4'],
+        status: 'processing',
+        progress: 100,
+        message: 'Importing into your library…',
+        libraryItemId: null,
+      }),
+      1000,
+      1000
+    );
+
+    const spokarrStub = {
+      getBook: vi.fn(async (asin: string) => ({
+        asin,
+        title: book.title,
+        request: {
+          id: '11e2620ecd',
+          asin,
+          status: 'available' as const,
+          progress: 100,
+          absId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+        },
+        status: {
+          state: 'available',
+          absId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+        },
+      })),
+      getRequests: vi.fn(async () => []),
+    } as unknown as SpokarrClient;
+
+    const app = await buildApp({
+      config,
+      db,
+      spokarr: spokarrStub,
+      abs: {} as AbsClient,
+    });
+    apps.push(app);
+
+    const savedRes = await app.inject({
+      method: 'GET',
+      url: '/api/saved',
+      headers: { cookie: aliceCookie },
+    });
+    expect(savedRes.statusCode).toBe(200);
+    expect(savedRes.json().items[0]).toMatchObject({
+      id: book.id,
+      book: {
+        inLibrary: true,
+        libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+      },
+      unstartedGrab: {
+        status: 'ready',
+        libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+      },
+    });
+
+    // A stale client offline snapshot with newer updatedAt but status 'processing' must NOT regress 'ready' back to 'processing'
+    const syncRes = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers: { cookie: aliceCookie },
+      payload: {
+        saved: {
+          items: [
+            {
+              id: book.id,
+              book,
+              isBookmarked: false,
+              unstartedGrab: {
+                id: 'grab-B003C26RG4',
+                title: book.title,
+                asins: ['B003C26RG4'],
+                status: 'processing',
+                progress: 100,
+                message: 'Importing into your library…',
+                libraryItemId: null,
+              },
+              savedAt: 1000,
+              updatedAt: Date.now() + 60_000,
+            },
+          ],
+        },
+      },
+    });
+    expect(syncRes.statusCode).toBe(200);
+    expect(syncRes.json().saved[0]?.unstartedGrab).toMatchObject({
+      status: 'ready',
+      libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+    });
+  });
 });

@@ -1,9 +1,15 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
+import type { CatalogBook, SearchCatalogResponse } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import {
+  paginateItems,
+  parsePaginationParams,
+  TtlCache,
+} from '../lib/pagination.js';
 import {
   filterAuthorCatalogInputs,
   filterSeriesCatalogInputs,
@@ -19,26 +25,60 @@ export function registerLibraryRoutes(
   config: AppConfig
 ): void {
   const requireAuth = makeAuthGuard(config);
+  const searchCache = new TtlCache<CatalogBook[]>();
 
   app.get('/api/home', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
     return buildHomeFeed(abs, spokarr, token);
   });
 
-  app.get<{ Querystring: { q?: string } }>(
+  app.post('/api/debug/telemetry', async (request) => {
+    request.log.info({ tag: '[DEBUG-search-client]', body: request.body }, '[DEBUG-search-client]');
+    return { ok: true };
+  });
+
+  app.get<{ Querystring: { q?: string; offset?: string; limit?: string } }>(
     '/api/search',
     { preHandler: requireAuth },
-    async (request) => {
+    async (request): Promise<SearchCatalogResponse> => {
       const q = (request.query?.q ?? '').trim();
-      if (!q) return { items: [] };
+      if (!q) return { items: [], total: 0, hasMore: false, nextOffset: 0 };
 
       const token = request.session!.absToken;
-      const [absRaw, spokarrRaw] = await Promise.all([
-        abs.searchLibrary(token, q).catch(() => []),
-        spokarr.search(q, 50).catch(() => []),
-      ]);
+      const pagination = parsePaginationParams(request.query);
+      const allItems = await searchCache.getOrLoad(`${token}:${q}`, async () => {
+        const t0 = Date.now();
+        let absErr: string | null = null;
+        let spokarrErr: string | null = null;
+        const [absRaw, spokarrRaw] = await Promise.all([
+          abs.searchLibrary(token, q).catch((err) => {
+            absErr = err instanceof Error ? err.message : String(err);
+            return [];
+          }),
+          spokarr.search(q, 50).catch((err) => {
+            spokarrErr = err instanceof Error ? err.message : String(err);
+            return [];
+          }),
+        ]);
 
-      return { items: mergeAndAnnotateCatalog(spokarrRaw, absRaw, new Map()) };
+        const items = mergeAndAnnotateCatalog(spokarrRaw, absRaw, new Map());
+        request.log.info(
+          {
+            tag: '[DEBUG-search]',
+            q,
+            absCount: absRaw.length,
+            absErr,
+            spokarrCount: spokarrRaw.length,
+            spokarrErr,
+            mergedCount: items.length,
+            ms: Date.now() - t0,
+          },
+          '[DEBUG-search] /api/search'
+        );
+        return items;
+      });
+
+      return paginateItems(allItems, pagination);
     }
   );
 
