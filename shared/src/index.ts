@@ -147,6 +147,8 @@ export interface Chapter {
   title: string;
 }
 
+export const HLS_MIME_TYPE = 'application/vnd.apple.mpegurl';
+
 export interface AudioTrack {
   index: number;
   ino: string;

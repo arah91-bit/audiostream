@@ -28,6 +28,15 @@ import type {
 } from '@audiostream/shared';
 
 export const AUTH_EXPIRED_EVENT = 'audiostream:auth-expired';
+export const PLAYBACK_UNAVAILABLE = 'This audiobook could not be played. A compatible audio stream is unavailable.';
+
+function getSupportedAudioTypes() {
+  const audio = document.createElement('audio');
+  return [
+    'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/aac', 'audio/flac',
+    'audio/x-ms-wma', 'audio/x-aiff', 'audio/webm', 'audio/x-matroska', 'audio/amr-wb', 'audio/x-caf',
+  ].filter((type) => audio.canPlayType(type) !== '');
+}
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -121,9 +130,10 @@ export const api = {
       `/api/saved/${encodeURIComponent(bookId)}`,
       { method: 'DELETE' }
     ),
-  startPlay: (itemId: string) =>
-    jsonFetch<{ session: PlaybackSession }>(`/api/player/${itemId}/play`, {
+  startPlay: (itemId: string, forceTranscode = false) =>
+    jsonFetch<{ session: PlaybackSession }>(`/api/player/${encodeURIComponent(itemId)}/play`, {
       method: 'POST',
+      body: JSON.stringify({ supportedMimeTypes: getSupportedAudioTypes(), forceTranscode }),
     }),
   getDownloadSession: (itemId: string, signal?: AbortSignal) =>
     jsonFetch<{ session: PlaybackSession }>(
