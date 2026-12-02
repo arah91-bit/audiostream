@@ -229,7 +229,14 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
     );
   });
 
-  it('renders full book metadata (Series, Author, Narrator, Length, Edition, Released, Genre, Publisher, Rating, ASIN) below synopsis', () => {
+  it('renders full book metadata (Series, Author, Narrator, Length, Edition, Released, Genre, Publisher, Rating, ASIN) below synopsis with clickable links', async () => {
+    const user = userEvent.setup();
+    const onSelectSeries = vi.fn();
+    const onSelectAuthor = vi.fn();
+    const onSelectNarrator = vi.fn();
+    const onSelectGenre = vi.fn();
+    const onSelectPublisher = vi.fn();
+
     const edition = makeEdition({
       asins: ['B0HR78QRF1'],
       primaryAsin: 'B0HR78QRF1',
@@ -245,10 +252,7 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
       authors: ['David J. Gatward'],
       series: [{ title: 'DCI Harry Grimm', seq: '25' }],
       summary: '<p>A new DCI Harry Grimm thriller.</p>',
-      genres: [
-        'Mystery, Thriller & Suspense > Crime Fiction',
-        'Mystery, Thriller & Suspense > Mystery > Police Procedurals',
-      ],
+      genres: ['Science Fiction & Fantasy > Fantasy > Epic'],
       publisher: 'Weirdstone Publishing',
       rating: 5,
       defaultEdition: edition,
@@ -262,19 +266,16 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
         onClose={vi.fn()}
         onPlayLibraryItem={vi.fn()}
         onGrabEdition={vi.fn()}
+        onSelectSeries={onSelectSeries}
+        onSelectAuthor={onSelectAuthor}
+        onSelectNarrator={onSelectNarrator}
+        onSelectGenre={onSelectGenre}
+        onSelectPublisher={onSelectPublisher}
       />
     );
 
     expect(screen.getByText('DCI Harry Grimm Book 25')).toBeInTheDocument();
     expect(screen.getByText('11/30/2026')).toBeInTheDocument();
-    expect(
-      screen.getByText('Mystery, Thriller & Suspense > Crime Fiction')
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        'Mystery, Thriller & Suspense > Mystery > Police Procedurals'
-      )
-    ).toBeInTheDocument();
     expect(screen.getByText('Weirdstone Publishing')).toBeInTheDocument();
     expect(screen.getByText('5')).toBeInTheDocument();
     expect(screen.getByText('B0HR78QRF1')).toBeInTheDocument();
@@ -287,5 +288,70 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
     expect(screen.getByText('Publisher')).toBeInTheDocument();
     expect(screen.getByText('Rating')).toBeInTheDocument();
     expect(screen.getByText('ASIN')).toBeInTheDocument();
+
+    // Every browsable metadata item under synopsis is clickable
+    await user.click(
+      screen.getByRole('button', { name: 'Series: DCI Harry Grimm Book 25' })
+    );
+    expect(onSelectSeries).toHaveBeenCalledWith('DCI Harry Grimm');
+
+    await user.click(
+      screen.getByRole('button', { name: 'Author: David J. Gatward' })
+    );
+    expect(onSelectAuthor).toHaveBeenCalledWith('David J. Gatward');
+
+    await user.click(
+      screen.getByRole('button', { name: 'Narrator: Aubrey Parsons' })
+    );
+    expect(onSelectNarrator).toHaveBeenCalledWith('Aubrey Parsons');
+
+    await user.click(
+      screen.getByRole('button', { name: 'Genre: Science Fiction & Fantasy' })
+    );
+    expect(onSelectGenre).toHaveBeenCalledWith('Science Fiction & Fantasy');
+
+    await user.click(screen.getByRole('button', { name: 'Genre: Fantasy' }));
+    expect(onSelectGenre).toHaveBeenCalledWith('Fantasy');
+
+    await user.click(screen.getByRole('button', { name: 'Genre: Epic' }));
+    expect(onSelectGenre).toHaveBeenCalledWith('Epic');
+
+    await user.click(
+      screen.getByRole('button', { name: 'Publisher: Weirdstone Publishing' })
+    );
+    expect(onSelectPublisher).toHaveBeenCalledWith('Weirdstone Publishing');
+  });
+
+  it('shows Import & Save next to Queue and Save for unowned books and triggers onImportAndSave', async () => {
+    const user = userEvent.setup();
+    const book = makeCatalogBook();
+    const onImportAndSave = vi.fn();
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+        onImportAndSave={onImportAndSave}
+        onAddToQueue={vi.fn()}
+        onToggleSave={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.getByRole('button', { name: /Import & Play/i })
+    ).toBeInTheDocument();
+    const importSaveBtn = screen.getByRole('button', {
+      name: /Import & Save/i,
+    });
+    expect(importSaveBtn).toBeInTheDocument();
+
+    await user.click(importSaveBtn);
+    expect(onImportAndSave).toHaveBeenCalledWith(
+      book.title,
+      book.defaultEdition
+    );
   });
 });

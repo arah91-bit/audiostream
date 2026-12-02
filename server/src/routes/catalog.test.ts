@@ -272,4 +272,141 @@ describe('author and series catalog routes (app.inject)', () => {
     expect(body.items[4].inLibrary).toBe(true);
     expect(body.items[4].libraryItemId).toBe('abs-row');
   });
+
+  it('GET /api/narrators/:name, /api/publishers/:name, and /api/genres/:name aggregate owned + unowned catalog books', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+
+    const absItems = [
+      {
+        id: 'abs-phm',
+        media: {
+          duration: 58200,
+          metadata: {
+            title: 'Project Hail Mary',
+            authorName: 'Andy Weir',
+            narratorName: 'Ray Porter',
+            publisher: 'Audible Studios',
+            genres: ['Science Fiction & Fantasy > Science Fiction > Hard Science Fiction'],
+          },
+        },
+      },
+      {
+        id: 'abs-other',
+        media: {
+          duration: 36000,
+          metadata: {
+            title: 'Unrelated Book',
+            authorName: 'Other Author',
+            narratorName: 'Other Narrator',
+            publisher: 'Other Press',
+            genres: ['Romance'],
+          },
+        },
+      },
+    ];
+
+    const abs = {
+      searchLibrary: vi.fn(async () => absItems),
+      getLibraryItems: vi.fn(async () => absItems),
+      getMeProgress: vi.fn(async () => new Map()),
+    } as unknown as AbsClient;
+
+    const spokarrBooks: SpokarrBook[] = [
+      {
+        asin: 'B08G9PRS1K',
+        title: 'Project Hail Mary',
+        authors: ['Andy Weir'],
+        narrators: ['Ray Porter'],
+        publisher: 'Audible Studios',
+        genres: ['Science Fiction & Fantasy > Science Fiction > Hard Science Fiction'],
+        rating: 4.9,
+      },
+      {
+        asin: 'B01N1Z2K1A',
+        title: 'We Are Legion (We Are Bob)',
+        authors: ['Dennis E. Taylor'],
+        narrators: ['Ray Porter'],
+        publisher: 'Audible Studios',
+        genres: ['Science Fiction & Fantasy > Science Fiction > Adventure'],
+        rating: 4.8,
+      },
+      {
+        asin: 'B09NOISE99',
+        title: 'Not By Ray Porter',
+        authors: ['Someone Else'],
+        narrators: ['Different Narrator'],
+        publisher: 'Different Publisher',
+        genres: ['Mystery, Thriller & Suspense > Mystery'],
+      },
+    ];
+
+    const spokarr = {
+      search: vi.fn(async (_q: string, _limit?: number, opts?: { genre?: string }) => {
+        if (opts?.genre === 'Hard Science Fiction') {
+          return [spokarrBooks[0]];
+        }
+        if (opts?.genre) {
+          return [];
+        }
+        return spokarrBooks;
+      }),
+    } as unknown as SpokarrClient;
+
+    const app = await buildApp({ config, db, abs, spokarr });
+    apps.push(app);
+
+    const narratorRes = await app.inject({
+      method: 'GET',
+      url: '/api/narrators/Ray%20Porter',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(narratorRes.statusCode).toBe(200);
+    const narratorBody = narratorRes.json();
+    expect(narratorBody.narrator).toBe('Ray Porter');
+    expect(narratorBody.items.map((b: { title: string }) => b.title)).toEqual([
+      'Project Hail Mary',
+      'We Are Legion (We Are Bob)',
+    ]);
+    expect(narratorBody.items[0].inLibrary).toBe(true);
+    expect(narratorBody.items[1].inLibrary).toBe(false);
+
+    const pubRes = await app.inject({
+      method: 'GET',
+      url: '/api/publishers/Audible%20Studios',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(pubRes.statusCode).toBe(200);
+    const pubBody = pubRes.json();
+    expect(pubBody.publisher).toBe('Audible Studios');
+    expect(pubBody.items.map((b: { title: string }) => b.title)).toEqual([
+      'Project Hail Mary',
+      'We Are Legion (We Are Bob)',
+    ]);
+
+    // Genre hit directly via Spokarr ?genre=
+    const genreRes = await app.inject({
+      method: 'GET',
+      url: '/api/genres/Hard%20Science%20Fiction',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(genreRes.statusCode).toBe(200);
+    const genreBody = genreRes.json();
+    expect(genreBody.genre).toBe('Hard Science Fiction');
+    expect(genreBody.items.map((b: { title: string }) => b.title)).toEqual([
+      'Project Hail Mary',
+    ]);
+    expect(genreBody.items[0].inLibrary).toBe(true);
+
+    // Genre fallback when ?genre= returns empty -> filters search results by genre segment
+    const parentGenreRes = await app.inject({
+      method: 'GET',
+      url: `/api/genres/${encodeURIComponent('Science Fiction & Fantasy')}`,
+      headers: { cookie: authCookie(config) },
+    });
+    expect(parentGenreRes.statusCode).toBe(200);
+    expect(
+      parentGenreRes.json().items.map((b: { title: string }) => b.title)
+    ).toEqual(['Project Hail Mary', 'We Are Legion (We Are Bob)']);
+  });
 });

@@ -66,6 +66,7 @@ export interface OfflineSnapshot {
   queue: PlayQueueState;
   preferences: UserPreferences | null;
   downloads: OfflineDownloadRecord[];
+  lastPlayedItemId?: string | null;
 }
 
 const SNAPSHOT_KEY_PREFIX = 'audiostream:offline:snapshot:';
@@ -82,6 +83,7 @@ function emptySnapshot(): OfflineSnapshot {
     queue: { items: [], overridden: false, updatedAt: 0 },
     preferences: null,
     downloads: [],
+    lastPlayedItemId: null,
   };
 }
 
