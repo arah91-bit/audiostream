@@ -17,6 +17,7 @@ import {
   RotateCw,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import {
   parseSeriesLabel,
   shouldAdoptServerAtCachedStart,
   type AudioBookmark,
+  type AudioProcessingPreferences,
   type AudioTrack,
   type CatalogBook,
   type Edition,
@@ -34,6 +36,7 @@ import {
   type PlaybackSession,
   type PlayQueueItem,
   type UserPreferences,
+  type UserPreferencesPatch,
 } from '@audiostream/shared';
 import {
   applyAmbientAccent,
@@ -42,7 +45,10 @@ import {
   type AmbientAccent,
 } from '../ambientColor';
 import { api, formatTimestamp, PLAYBACK_UNAVAILABLE } from '../api';
+import { bookAudioOverride, DEFAULT_AUDIO_PROCESSING_PREFERENCES } from '../audioProcessing';
+import { getPlaybackAudioGraph } from '../playbackAudioGraph';
 import type { ResolvedTheme } from '../theme';
+import { AudioProcessingSettings as AudioProcessingSettingsPanel } from './AudioProcessingSettings';
 import type { ActivePlaybackState } from './BottomNav';
 import { useSleepTimer } from './useSleepTimer';
 import {
@@ -54,6 +60,7 @@ interface Props {
   session: PlaybackSession;
   onClose: () => void;
   preferences?: UserPreferences;
+  onUpdatePreferences?: (patch: UserPreferencesPatch) => void;
   theme?: ResolvedTheme;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
@@ -101,6 +108,7 @@ export function AudioPlayer({
   session: requestedSession,
   onClose,
   preferences,
+  onUpdatePreferences,
   theme = 'dark',
   expanded: controlledExpanded,
   onExpandedChange,
@@ -140,6 +148,19 @@ export function AudioPlayer({
   const skipBackSeconds = preferences?.skipBackSeconds ?? 15;
   const sleepPreferences = preferences?.sleepTimer ?? DEFAULT_SLEEP_TIMER_PREFERENCES;
   const skipForwardSeconds = preferences?.skipForwardSeconds ?? 30;
+  const audioPreferences = preferences?.audioProcessing ?? DEFAULT_AUDIO_PROCESSING_PREFERENCES;
+  const audioSettings = bookAudioOverride(audioPreferences, session.libraryItemId) ?? audioPreferences.defaults;
+  const [showAudioSettings, setShowAudioSettings] = useState(false);
+
+  function applyAudioSettings(next: AudioProcessingPreferences) {
+    // Resume the context from this input gesture, before the preference write.
+    if (audioRef.current && allowAudioGraph) {
+      const settings = bookAudioOverride(next, session.libraryItemId) ?? next.defaults;
+      void getPlaybackAudioGraph(audioRef.current).applyAudioProcessing(settings);
+    }
+    onUpdatePreferences?.({ audioProcessing: next });
+    setShowAudioSettings(false);
+  }
 
   const [showChapters, setShowChapters] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
@@ -286,6 +307,17 @@ export function AudioPlayer({
     [usingHls]
   );
   const hlsSource = usingHls ? activeTrack.streamUrl : undefined;
+  // Native HLS supplies no audio samples to Web Audio on WebKit.
+  const nativeWebKitHls = usingHls && !useHlsJs && (
+    navigator.vendor === 'Apple Computer, Inc.' || /iPhone|iPad|iPod/.test(navigator.userAgent)
+  );
+  const allowAudioGraph = !nativeWebKitHls;
+  useEffect(() => {
+    if (audioRef.current && allowAudioGraph) {
+      void getPlaybackAudioGraph(audioRef.current).applyAudioProcessing(audioSettings);
+    }
+  }, [audioSettings, allowAudioGraph]);
+
   const sourceRef = useRef(activeTrack?.streamUrl);
   sourceRef.current = activeTrack?.streamUrl;
   const hlsStartedRef = useRef(false);
@@ -349,6 +381,7 @@ export function AudioPlayer({
     speed,
     bedtime: sleepPreferences.bedtime,
     shakeToReset: sleepPreferences.shakeToReset,
+    allowAudioGraph,
     onExpire: pauseForSleep,
   });
 
@@ -494,6 +527,7 @@ export function AudioPlayer({
     const audio = audioRef.current;
     if (!audio || !audio.paused || resumeRequestRef.current || playAfterSeekRef.current) return;
     sleep.preparePlayback();
+    void getPlaybackAudioGraph(audio).applyAudioProcessing(audioSettings);
     const local = progress.getPosition();
     const checked = checkedPositionRef.current;
     if (navigator.onLine && !(checked?.revision === local.revision && Date.now() - checked.at < 5000)) {
@@ -728,7 +762,7 @@ export function AudioPlayer({
     }
   }
 
-  const chapterDuration = activeChapter ? activeChapter.end - activeChapter.start : 0;
+  const chapterDuration = activeChapter ? Math.max(0, activeChapter.end - activeChapter.start) : 0;
   const chapterElapsed = activeChapter
     ? Math.max(0, Math.min(chapterDuration, globalTime - activeChapter.start))
     : 0;
@@ -754,6 +788,7 @@ export function AudioPlayer({
   return (
     <>
       <audio
+        key={nativeWebKitHls ? 'native-hls' : 'audio'}
         ref={audioRef}
         src={useHlsJs ? undefined : activeTrack?.streamUrl}
         preload="metadata"
@@ -1326,7 +1361,7 @@ export function AudioPlayer({
               })}
             </div>
           ) : (
-            <div className="relative z-10 flex-1 flex flex-col justify-between px-6 pb-8 max-w-md w-full mx-auto">
+            <div className="relative z-10 flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-6 pb-8 max-w-md w-full mx-auto">
               <div className="flex-1 flex items-center justify-center py-3">
                 <img
                   src={session.coverUrl}
@@ -1654,11 +1689,24 @@ export function AudioPlayer({
                   </div>
                 )}
 
-                {/* Speed & Sleep */}
-                <div className="flex items-center justify-between px-4">
+                {showAudioSettings && (nativeWebKitHls ? (
+                  <p role="status" className="px-4 pb-3 text-sm text-[var(--text-secondary)]">
+                    Audio effects are unavailable for this stream in Safari.
+                  </p>
+                ) : (
+                  <AudioProcessingSettingsPanel
+                    key={session.libraryItemId}
+                    preferences={audioPreferences}
+                    libraryItemId={session.libraryItemId}
+                    onApply={applyAudioSettings}
+                  />
+                ))}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                   <button
                     type="button"
                     onClick={() => {
+                      setShowAudioSettings(false);
                       setShowSleepPicker(false);
                       setShowSpeedPicker((v) => !v);
                     }}
@@ -1667,9 +1715,27 @@ export function AudioPlayer({
                     {speed}x Speed
                   </button>
 
+                  {onUpdatePreferences && (
+                    <button
+                      type="button"
+                      aria-label="Audio settings"
+                      aria-expanded={showAudioSettings}
+                      onClick={() => {
+                        setShowSpeedPicker(false);
+                        setShowSleepPicker(false);
+                        setShowAudioSettings((visible) => !visible);
+                      }}
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <SlidersHorizontal aria-hidden="true" className="w-3.5 h-3.5" />
+                      Audio
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
+                      setShowAudioSettings(false);
                       setShowSpeedPicker(false);
                       setShowSleepPicker((v) => !v);
                     }}

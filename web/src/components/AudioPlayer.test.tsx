@@ -51,6 +51,27 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
 }
 
 describe('AudioPlayer HLS fallback', () => {
+  it('shows that audio effects are unavailable for native WebKit HLS', async () => {
+    const direct = makeSession();
+    const session = { ...direct, tracks: [{ ...direct.tracks[0], mimeType: 'application/vnd.apple.mpegurl' }] };
+    const readApi = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ ok: true }));
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const vendor = vi.spyOn(window.navigator, 'vendor', 'get').mockReturnValue('Apple Computer, Inc.');
+    const nativeHls = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    const player = render(<AudioPlayer session={session} onClose={vi.fn()} onUpdatePreferences={vi.fn()} expanded />);
+
+    try {
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Audio settings' })));
+      expect(screen.getByRole('status')).toHaveTextContent('Audio effects are unavailable for this stream in Safari.');
+    } finally {
+      player.unmount();
+      nativeHls.mockRestore();
+      vendor.mockRestore();
+      play.mockRestore();
+      readApi.mockRestore();
+    }
+  });
+
   it.each([false, true])('replaces an unsupported direct stream or shows a playback error: %s', async (transcodeFails) => {
     const direct = makeSession();
     const hlsUrl = '/api/player/hls/sess-hls/signature/output.m3u8';
@@ -90,10 +111,11 @@ describe('AudioPlayer HLS fallback', () => {
       if (transcodeFails) {
         expect(await screen.findByRole('alert')).toHaveTextContent('This audiobook could not be played');
       } else {
-        await waitFor(() => expect(audio).toHaveAttribute('src', hlsUrl));
-        Object.defineProperty(audio, 'error', { value: null });
-        fireEvent.loadedMetadata(audio);
-        expect(audio.currentTime).toBe(1300.25);
+        await waitFor(() => expect(player.container.querySelector('audio')).toHaveAttribute('src', hlsUrl));
+        const hlsAudio = player.container.querySelector('audio')!;
+        Object.defineProperty(hlsAudio, 'error', { value: null });
+        fireEvent.loadedMetadata(hlsAudio);
+        expect(hlsAudio.currentTime).toBe(1300.25);
       }
       expect(requests.slice(0, 2)).toEqual(['/api/player/session/sess-1/close', '/api/player/item-1/play']);
     } finally {
@@ -534,13 +556,13 @@ describe('AudioPlayer sleep timer', () => {
       setValueAtTime: vi.fn(),
       linearRampToValueAtTime: vi.fn(),
     };
-    const createMediaElementSource = vi.fn(() => ({ connect: vi.fn() }));
+    const createMediaElementSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
     class AudioContextStub {
       readonly state = 'running';
       readonly currentTime = 0;
       readonly destination = {};
       createMediaElementSource = createMediaElementSource;
-      createGain = () => ({ gain, connect: vi.fn() });
+      createGain = () => ({ gain, connect: vi.fn(), disconnect: vi.fn() });
       close = vi.fn(async () => {});
     }
     vi.stubGlobal('AudioContext', AudioContextStub);
@@ -571,6 +593,52 @@ describe('AudioPlayer sleep timer', () => {
 });
 
 describe('AudioPlayer Now Playing sheet', () => {
+  it('saves audio settings globally or overrides them for the current LibraryItem', async () => {
+    const user = userEvent.setup();
+    const onUpdatePreferences = vi.fn();
+    const session = makeSession();
+    const globalSettings = { volumeBoost: true, loudnessLeveling: true, voiceEq: 'voice-clarity' } as const;
+    const bookSettings = { volumeBoost: false, loudnessLeveling: true, voiceEq: 'reduce-bass' } as const;
+    const { rerender } = render(
+      <AudioPlayer session={session} preferences={makePreferences()} onClose={vi.fn()} expanded
+        onUpdatePreferences={onUpdatePreferences} />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Audio settings' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Volume Boost' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Loudness Leveling' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Voice EQ' }), 'voice-clarity');
+    await user.click(screen.getByRole('button', { name: 'Apply audio settings' }));
+    expect(onUpdatePreferences).toHaveBeenLastCalledWith({
+      audioProcessing: { defaults: globalSettings, overrides: {} },
+    });
+
+    rerender(<AudioPlayer session={session}
+      preferences={makePreferences({ audioProcessing: { defaults: globalSettings, overrides: {} } })}
+      onClose={vi.fn()} expanded onUpdatePreferences={onUpdatePreferences} />);
+
+    await user.click(screen.getByRole('button', { name: 'Audio settings' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Apply to' }), 'book');
+    expect(screen.getByRole('checkbox', { name: 'Volume Boost' })).toBeChecked();
+    await user.click(screen.getByRole('checkbox', { name: 'Volume Boost' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Voice EQ' }), 'reduce-bass');
+    await user.click(screen.getByRole('button', { name: 'Apply audio settings' }));
+    expect(onUpdatePreferences).toHaveBeenLastCalledWith({
+      audioProcessing: { defaults: globalSettings, overrides: { 'item-1': bookSettings } },
+    });
+
+    rerender(<AudioPlayer session={session}
+      preferences={makePreferences({ audioProcessing: { defaults: globalSettings, overrides: { 'item-1': bookSettings } } })}
+      onClose={vi.fn()} expanded onUpdatePreferences={onUpdatePreferences} />);
+
+    await user.click(screen.getByRole('button', { name: 'Audio settings' }));
+    expect(screen.getByRole('combobox', { name: 'Voice EQ' })).toHaveValue('reduce-bass');
+    await user.click(screen.getByRole('button', { name: 'Use defaults for this book' }));
+    expect(onUpdatePreferences).toHaveBeenLastCalledWith({
+      audioProcessing: { defaults: globalSettings, overrides: {} },
+    });
+  });
+
   it('applies cover-art ambient accents and supports chapter + book scrubbing, configured skips, and chapter stepping', async () => {
     vi.stubGlobal(
       'fetch',

@@ -8,6 +8,7 @@ import type { PreferencesStore } from '../db/preferences-store.js';
 import type { QueueStore } from '../db/queue-store.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import { parseAudioProcessingPreferences } from '../lib/audio-processing-preferences.js';
 import { parseSleepTimerPreferences } from '../lib/sleep-timer-preferences.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
@@ -49,6 +50,7 @@ export function registerSyncRoutes(
             skipForwardSeconds: body.preferences.skipForwardSeconds,
             skipBackSeconds: body.preferences.skipBackSeconds,
             sleepTimer: parseSleepTimerPreferences(body.preferences.sleepTimer),
+            audioProcessing: parseAudioProcessingPreferences(body.preferences.audioProcessing),
             autoFinishNearEnd:
               typeof body.preferences.autoFinishNearEnd === 'boolean'
                 ? body.preferences.autoFinishNearEnd

@@ -1918,6 +1918,7 @@ export function App() {
           key={session.sessionId.startsWith('offline-') ? offlineSessionLaunch : session.sessionId}
           session={session}
           preferences={preferences}
+          onUpdatePreferences={handleUpdatePreferences}
           theme={resolvedTheme}
           expanded={playerExpanded}
           onExpandedChange={setPlayerExpanded}
