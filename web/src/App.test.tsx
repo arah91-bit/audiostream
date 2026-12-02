@@ -460,6 +460,32 @@ describe('Finished audiobook playback', () => {
 });
 
 describe('App phone-first shell, navigation, and themes', () => {
+  it('saves bedtime and quick durations from Settings', async () => {
+    const { fetchMock } = stubApiFetch();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Continue Listening' });
+    await user.click(screen.getByRole('button', { name: /^settings$/i }));
+    const presets = screen.getByLabelText('Quick durations (minutes)');
+    await user.clear(presets);
+    await user.type(presets, '8, 25, 50');
+    await user.click(screen.getByLabelText('Automatic bedtime timer'));
+    fireEvent.change(screen.getByLabelText('Timer duration (minutes)'), { target: { value: '25' } });
+    fireEvent.change(screen.getByLabelText('Rewind when the timer ends'), { target: { value: '30' } });
+    await user.click(screen.getByRole('button', { name: 'Save sleep timer settings' }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/preferences', expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ sleepTimer: {
+          presetsMinutes: [8, 25, 50],
+          rewindSeconds: 30,
+          shakeToReset: false,
+          bedtime: { start: '22:00', end: '06:00', durationMinutes: 25 },
+        } }),
+      }));
+    });
+  });
+
   it('renders a 5-slot bottom navigation bar and switches between Home, Browse, Saved, and Settings', async () => {
     stubApiFetch();
     const user = userEvent.setup();

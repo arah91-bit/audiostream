@@ -9,6 +9,7 @@ import {
   User,
   WifiOff,
 } from 'lucide-react';
+import { DEFAULT_SLEEP_TIMER_PREFERENCES } from '@audiostream/shared';
 import type {
   AuthUser,
   OfflineDownloadRecord,
@@ -18,6 +19,7 @@ import type {
 } from '@audiostream/shared';
 import { formatBytes } from '../offline/downloadManager';
 import { AuthSessions } from './AuthSessions';
+import { SleepTimerSettings } from './SleepTimerSettings';
 
 interface SettingsViewProps {
   user: AuthUser;
@@ -247,6 +249,12 @@ export function SettingsView({
           />
         </label>
       </section>
+
+      <SleepTimerSettings
+        key={JSON.stringify(preferences.sleepTimer)}
+        settings={preferences.sleepTimer ?? DEFAULT_SLEEP_TIMER_PREFERENCES}
+        onSave={(sleepTimer) => onUpdatePreferences({ sleepTimer })}
+      />
 
       {/* Offline Storage */}
       <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">

@@ -3,6 +3,7 @@ import type { UserPreferencesPatch } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import { parseSleepTimerPreferences } from '../lib/sleep-timer-preferences.js';
 
 function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: string } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -60,6 +61,12 @@ function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: stri
       return { error: 'autoFinishNearEnd must be a boolean' };
     }
     patch.autoFinishNearEnd = raw.autoFinishNearEnd;
+  }
+
+  if (raw.sleepTimer !== undefined) {
+    const sleepTimer = parseSleepTimerPreferences(raw.sleepTimer);
+    if (!sleepTimer) return { error: 'Invalid sleep timer settings' };
+    patch.sleepTimer = sleepTimer;
   }
 
   return { patch };

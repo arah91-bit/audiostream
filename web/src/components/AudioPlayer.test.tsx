@@ -233,6 +233,191 @@ describe('AudioPlayer session sync', () => {
 
 });
 
+describe('AudioPlayer sleep timer', () => {
+  it('latches a two-chapter timer across backward and forward skips', () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const player = render(
+      <AudioPlayer session={makeSession({ currentTime: 10 })} expanded onClose={vi.fn()} />
+    );
+    const audio = player.container.querySelector('audio')!;
+    const pause = vi.spyOn(audio, 'pause');
+    fireEvent.loadedMetadata(audio);
+    audio.currentTime = 1190;
+    fireEvent.timeUpdate(audio);
+    fireEvent.click(screen.getByRole('button', { name: /sleep/i }));
+    fireEvent.click(screen.getByRole('button', { name: '2 chapters' }));
+    fireEvent.click(screen.getByRole('button', { name: /back 15 seconds/i }));
+    fireEvent.click(screen.getByRole('button', { name: /forward 30 seconds/i }));
+    fireEvent.timeUpdate(audio);
+    expect(audio.currentTime).toBe(1205);
+    expect(pause).not.toHaveBeenCalled();
+
+    audio.currentTime = 2399.75;
+    fireEvent.timeUpdate(audio);
+    expect(pause).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: /sleep/i })).toBeInTheDocument();
+  });
+
+  it('rewinds and syncs the new position when the sleep timer fires', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const player = render(
+      <AudioPlayer
+        session={makeSession()}
+        preferences={makePreferences({ sleepTimer: {
+          presetsMinutes: [15, 30, 45, 60], rewindSeconds: 30, shakeToReset: false, bedtime: null,
+        } })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+    const audio = player.container.querySelector('audio')!;
+    const pause = vi.spyOn(audio, 'pause');
+    fireEvent.loadedMetadata(audio);
+    fireEvent.click(screen.getByRole('button', { name: /sleep/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'End of Chapter' }));
+    audio.currentTime = 2399.75;
+    fireEvent.timeUpdate(audio);
+    expect(pause).toHaveBeenCalledOnce();
+    expect(audio.currentTime).toBe(2369.75);
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/player/session/sess-1/sync',
+      expect.objectContaining({ body: JSON.stringify({
+        currentTime: 2369.75, timeListened: 0, duration: 3600,
+      }) })
+    );
+  });
+
+  it.each([
+    [21, 59, false],
+    [22, 0, true],
+    [1, 30, true],
+    [6, 0, false],
+  ])('arms a 25-minute bedtime timer at %i:%i only within 22:00–06:00', (hour, minute, armed) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 2, hour, minute));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const player = render(
+      <AudioPlayer
+        session={makeSession()}
+        preferences={makePreferences({ sleepTimer: {
+          presetsMinutes: [15, 30, 45, 60], rewindSeconds: 0, shakeToReset: false,
+          bedtime: { start: '22:00', end: '06:00', durationMinutes: 25 },
+        } })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+    try {
+      const audio = player.container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      fireEvent.play(audio);
+      expect(screen.getByRole('button', { name: armed ? '25m' : 'Sleep' })).toBeInTheDocument();
+    } finally {
+      player.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows a customized countdown and extends it by five and fifteen minutes', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const player = render(
+      <AudioPlayer
+        session={makeSession()}
+        preferences={makePreferences({ sleepTimer: {
+          presetsMinutes: [12, 24], rewindSeconds: 0, shakeToReset: false, bedtime: null,
+        } })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Sleep' }));
+      fireEvent.click(screen.getByRole('button', { name: '12m' }));
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(screen.getByText('11:58 remaining')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '12m' }));
+      fireEvent.click(screen.getByRole('button', { name: '+5m' }));
+      fireEvent.click(screen.getByRole('button', { name: '+15m' }));
+      expect(screen.getByText('31:58 remaining')).toBeInTheDocument();
+    } finally {
+      player.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('resets the countdown on a strong shake only with opt-in %s', async (shakeToReset) => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    vi.stubGlobal('DeviceMotionEvent', Event);
+    const player = render(
+      <AudioPlayer
+        session={makeSession()}
+        preferences={makePreferences({ sleepTimer: {
+          presetsMinutes: [15], rewindSeconds: 0, shakeToReset, bedtime: null,
+        } })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Sleep' }));
+      fireEvent.click(screen.getByRole('button', { name: '15m' }));
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      const shake = Object.assign(new Event('devicemotion'), { acceleration: { x: 20, y: 0, z: 0 } });
+      fireEvent(window, shake);
+      expect(screen.getByText(shakeToReset ? '15:00 remaining' : '14:55 remaining')).toBeInTheDocument();
+    } finally {
+      player.unmount();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('ramps down Web Audio before pausing and restores gain for playback', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const gain = {
+      cancelScheduledValues: vi.fn(),
+      setValueAtTime: vi.fn(),
+      linearRampToValueAtTime: vi.fn(),
+    };
+    const createMediaElementSource = vi.fn(() => ({ connect: vi.fn() }));
+    class AudioContextStub {
+      readonly state = 'running';
+      readonly currentTime = 0;
+      readonly destination = {};
+      createMediaElementSource = createMediaElementSource;
+      createGain = () => ({ gain, connect: vi.fn() });
+      close = vi.fn(async () => {});
+    }
+    vi.stubGlobal('AudioContext', AudioContextStub);
+    const player = render(<AudioPlayer session={makeSession()} expanded onClose={vi.fn()} />);
+    const audio = player.container.querySelector('audio')!;
+    const pause = vi.spyOn(audio, 'pause');
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+      });
+      fireEvent.click(screen.getByRole('button', { name: /sleep/i }));
+      fireEvent.click(screen.getByRole('button', { name: '15m' }));
+      await act(async () => vi.advanceTimersByTimeAsync(14 * 60_000 + 45_000));
+      expect(gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, 15);
+      expect(pause).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(15_000));
+      expect(pause).toHaveBeenCalledOnce();
+      expect(gain.setValueAtTime).toHaveBeenLastCalledWith(1, 0);
+      await act(async () => { fireEvent.play(audio); });
+      expect(createMediaElementSource).toHaveBeenCalledExactlyOnceWith(audio);
+    } finally {
+      player.unmount();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('AudioPlayer Now Playing sheet', () => {
   it('applies cover-art ambient accents and supports chapter + book scrubbing, configured skips, and chapter stepping', async () => {
     vi.stubGlobal(
@@ -334,6 +519,7 @@ describe('AudioPlayer Now Playing sheet', () => {
     expect(screen.getByRole('button', { name: /ch\. end/i })).toBeInTheDocument();
 
     // Simulate playback reaching end of Chapter 1 (2400s) -> pauses & clears sleep timer
+    fireEvent.loadedMetadata(audio);
     audio.currentTime = 2399.6;
     fireEvent.timeUpdate(audio);
     expect(pauseSpy).toHaveBeenCalled();
