@@ -1,17 +1,22 @@
-const SHELL_CACHE = 'audiostream-shell-v1';
+const { cacheName: SHELL_CACHE, assets: SHELL_ASSETS } = __AUDIOSTREAM_SHELL__;
 const LEGACY_AUDIO_CACHE = 'audiostream-audio-v1';
 const AUDIO_CACHE_PREFIX = 'audiostream-audio-v2:';
 const IDB_NAME = 'audiostream-offline-v1';
 const IDB_STORE = 'kv';
 const LAST_USER_KEY = 'audiostream:offline:last-user';
 const SNAPSHOT_KEY_PREFIX = 'audiostream:offline:snapshot:';
-const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL_ASSETS).catch(() => {}))
+      .then((cache) =>
+        cache.addAll(
+          Object.entries(SHELL_ASSETS).map(
+            ([path, integrity]) => new Request(path, { integrity, cache: 'reload' })
+          )
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -25,13 +30,28 @@ self.addEventListener('activate', (event) => {
           keys
             .filter(
               (key) =>
-                (/^audiostream-shell-v[0-9]+$/.test(key) && key !== SHELL_CACHE) ||
+                (/^audiostream-shell-v[0-9]+(?::[a-f0-9]{64})?$/.test(key) && key !== SHELL_CACHE) ||
                 (/^audiostream-audio-v[0-9]+$/.test(key) && key !== LEGACY_AUDIO_CACHE)
             )
             .map((k) => caches.delete(k))
         )
       )
       .then(() => self.clients.claim())
+  );
+});
+
+async function matchShell(path) {
+  return caches.match(path, { cacheName: SHELL_CACHE });
+}
+
+self.addEventListener('message', (event) => {
+  const port = event.ports[0];
+  if (event.data !== 'audiostream:shell-ready' || !port) return;
+  event.waitUntil(
+    Promise.all(Object.keys(SHELL_ASSETS).map(matchShell)).then(
+      (responses) => port.postMessage(responses.every(Boolean)),
+      () => port.postMessage(false)
+    )
   );
 });
 
@@ -202,37 +222,18 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       (async () => {
         try {
-          const networkRes = await fetch(request);
-          if (networkRes.ok) {
-            const cache = await caches.open(SHELL_CACHE);
-            cache.put('/', networkRes.clone()).catch(() => {});
-          }
-          return networkRes;
+          return await fetch(request);
         } catch {
-          const cache = await caches.open(SHELL_CACHE);
-          return (await cache.match('/')) || Response.error();
+          return (await matchShell('/')) || Response.error();
         }
       })()
     );
     return;
   }
 
-  // Static assets: cache-first with network fallback & update
-  if (
-    url.pathname.startsWith('/assets/') ||
-    SHELL_ASSETS.includes(url.pathname)
-  ) {
+  if (Object.hasOwn(SHELL_ASSETS, url.pathname)) {
     event.respondWith(
-      (async () => {
-        const cache = await caches.open(SHELL_CACHE);
-        const cached = await cache.match(request);
-        if (cached) return cached;
-        const networkRes = await fetch(request);
-        if (networkRes.ok) {
-          cache.put(request, networkRes.clone()).catch(() => {});
-        }
-        return networkRes;
-      })()
+      (async () => (await matchShell(request)) || fetch(request))()
     );
   }
 });
