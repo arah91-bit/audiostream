@@ -199,7 +199,7 @@ export function writeOfflineDownloads(
   return updateOfflineSnapshot(userId, ({ downloads }) => ({ downloads: update(downloads) }), true);
 }
 
-function updateOfflineSnapshot(
+async function updateOfflineSnapshot(
   userId: string,
   patch: (previous: OfflineSnapshot) => Partial<OfflineSnapshot>,
   durable = false
@@ -225,7 +225,7 @@ function updateOfflineSnapshot(
 
   // Ordinary snapshot writes also preserve the latest durable download list.
   if (typeof navigator !== 'undefined' && navigator.locks) {
-    return navigator.locks.request(key, write);
+    return await navigator.locks.request(key, write);
   }
   const previous = pendingSnapshotWrites.get(key);
   const next = previous ? previous.catch(() => {}).then(write) : write();
