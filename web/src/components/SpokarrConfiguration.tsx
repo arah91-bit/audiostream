@@ -22,7 +22,7 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
   const [password, setPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const connection = configuration.connections?.spokarr;
+  const connection = configuration.connections.spokarr;
   const currentUrl = configuration.settings.spokarrUrl ?? '';
   const { spokarrAdminUser, spokarrAdminPass } = configuration.secretsConfigured;
 
@@ -73,11 +73,10 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
           />
         </label>
         <label className="block space-y-1 text-sm font-semibold">
-          <span>Service username</span>
+          <span>Service username {spokarrAdminUser && '(configured)'}</span>
           <input
             value={username}
             onChange={(event) => setUsername(event.currentTarget.value)}
-            placeholder={spokarrAdminUser ? 'Configured' : 'Not configured'}
             autoComplete="off"
             maxLength={2048}
             disabled={saving}
@@ -85,12 +84,11 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
           />
         </label>
         <label className="block space-y-1 text-sm font-semibold">
-          <span>Service password</span>
+          <span>Service password {spokarrAdminPass && '(configured)'}</span>
           <input
             type="password"
             value={password}
             onChange={(event) => setPassword(event.currentTarget.value)}
-            placeholder={spokarrAdminPass ? 'Configured' : 'Not configured'}
             autoComplete="new-password"
             maxLength={2048}
             disabled={saving}

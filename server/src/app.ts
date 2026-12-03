@@ -16,6 +16,7 @@ import { openDatabase } from './db/sqlite.js';
 import { audiobookshelfConnection, audiobookshelfSettings } from './lib/audiobookshelf-connection.js';
 import { InstallationConfiguration, listenerUrlSetting } from './lib/installation-configuration.js';
 import { OwnerAccess } from './lib/owner-access.js';
+import { spokarrConnection, spokarrSettings } from './lib/spokarr-connection.js';
 import { registerOwnerConfigurationRoutes } from './routes/owner-configuration.js';
 import { registerOwnerRoutes } from './routes/owner.js';
 import { registerAuthRoutes } from './routes/auth.js';
@@ -62,10 +63,14 @@ export async function buildApp(
 
   const configuration = new InstallationConfiguration(
     config.dbPath,
-    [listenerUrlSetting, ...audiobookshelfSettings(config.absUrl, config.absLibraryId)],
+    [
+      listenerUrlSetting,
+      ...audiobookshelfSettings(config.absUrl, config.absLibraryId),
+      ...spokarrSettings(config.spokarrUrl, config.spokarrAdminUser, config.spokarrAdminPass),
+    ],
     (diagnostic) => app.log.warn(diagnostic, 'Rejected installation configuration'),
     undefined,
-    [audiobookshelfConnection],
+    [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection])],
   );
   config.listenerUrl = configuration.snapshot().listenerUrl;
   configuration.subscribe((settings) => {
@@ -82,13 +87,16 @@ export async function buildApp(
     });
   }
   const abs = options.abs ?? new AbsClient(config.absUrl, config.absLibraryId, absSettings);
-  const spokarr =
-    options.spokarr ??
-    new SpokarrClient(
-      config.spokarrUrl,
-      config.spokarrAdminUser,
-      config.spokarrAdminPass
-    );
+  const spokarr = options.spokarr ?? new SpokarrClient(
+    configuration.snapshot().spokarrUrl,
+    configuration.snapshot().spokarrAdminUser,
+    configuration.snapshot().spokarrAdminPass,
+  );
+  if (!options.spokarr) {
+    configuration.subscribe(({ spokarrUrl, spokarrAdminUser, spokarrAdminPass }) => {
+      spokarr.setConnection(spokarrUrl, spokarrAdminUser, spokarrAdminPass);
+    });
+  }
   const alerts = new PushbulletAlerts(config.pushbulletApiKey, db);
   const orchestrator = new GrabOrchestrator(
     spokarr,

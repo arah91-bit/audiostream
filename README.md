@@ -71,6 +71,14 @@ From the Docker host, add `absUrl` and `absLibraryId` to `/app/data/config.json`
 
 The selected library must contain audiobooks. If verification fails, check the file and setting reported in the dashboard or in `docker compose logs audiostream`.
 
+## Connect Spokarr
+
+In the owner dashboard, enter the Spokarr URL as seen by the AudioStream container and a Spokarr account with permission to submit and approve requests. To replace the service credentials, enter the new values and save. The dashboard shows which credentials are configured.
+
+From the Docker host, set `spokarrUrl` in `/app/data/config.json` in the mounted data directory. Set `spokarrAdminUser` and `spokarrAdminPass` in `/app/data/secrets.json` and keep its permissions at `0600`. Keep the other entries in both JSON objects.
+
+The dashboard and `docker compose logs audiostream` report failed connection checks. During a Spokarr outage, listeners can still play audiobooks from Audiobookshelf. AudioStream resumes polling existing requests when Spokarr returns, and listeners can retry GrabJobs that failed to start using their current sign-in.
+
 ## Upgrade when you choose
 
 The setup dashboard shows the version served by the running container. To upgrade, change the `image` tag in your Compose file to the version you want and run:
