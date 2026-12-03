@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AuthUser, CatalogBook, OfflineDownloadRecord } from '@audiostream/shared';
 import { downloadLibraryItem, removeDownloadedItem } from './downloadManager';
-import { setLastKnownUser, writeOfflineSnapshot } from './offlineStore';
+import { readOfflineSnapshot, setLastKnownUser, writeOfflineSnapshot } from './offlineStore';
 
 const alice: AuthUser = { id: 'u1', username: 'alice', type: 'user' };
 const bob: AuthUser = { id: 'u2', username: 'bob', type: 'user' };
@@ -142,6 +142,7 @@ function startWorker(fetch: typeof globalThis.fetch) {
     URL,
     Response,
     Headers,
+    ReadableStream,
   });
   return {
     ready: () => activation,
@@ -251,4 +252,133 @@ it('serves previously cached media only while the active listener still has its 
   await setLastKnownUser(bob);
   expect(await (await worker.fetch(trackUrl)).text()).toBe('legacy-audio');
   expect(await (await worker.fetch(coverUrl)).text()).toBe('legacy-cover');
+});
+
+it('fails a download without Cache Storage and publishes no completed record', async () => {
+  vi.stubGlobal('caches', undefined);
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  vi.stubGlobal('fetch', async (url: string) =>
+    url.endsWith('/download-session')
+      ? Response.json({ session: legacyDownload.session })
+      : new Response('audio')
+  );
+  await setLastKnownUser(alice);
+  await writeOfflineSnapshot(alice.id, { downloads: [] });
+
+  await expect(downloadLibraryItem(alice.id, book, 'item-1')).rejects.toThrow(/Cache Storage/);
+  expect(readOfflineSnapshot(alice.id).downloads).toEqual([]);
+});
+
+it.each([
+  ['returns an HTTP error', () => new Response(null, { status: 503 }), '503'],
+  ['ends early', () => new Response('short', { headers: { 'Content-Length': '6' } }), 'size'],
+])('rolls back the first track when the second %s and makes both playable on retry', async (_description, failedResponse, error) => {
+  vi.stubGlobal('Blob', Blob);
+  vi.stubGlobal('caches', createCacheStorage());
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  const secondTrackUrl = '/api/player/stream/item-1/ino-2';
+  const session = {
+    ...legacyDownload.session,
+    tracks: [
+      ...legacyDownload.session.tracks,
+      { ...legacyDownload.session.tracks[0], index: 1, ino: 'ino-2', streamUrl: secondTrackUrl },
+    ],
+  };
+  let secondTrackFails = true;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/download-session')) return Response.json({ session });
+    if (url.endsWith('/ino-2')) {
+      return secondTrackFails ? failedResponse() : new Response('second');
+    }
+    return new Response('first');
+  });
+  await setLastKnownUser(alice);
+  await writeOfflineSnapshot(alice.id, { downloads: [] });
+  const worker = startWorker(async () => new Response(null, { status: 503 }));
+  await worker.ready();
+
+  await expect(downloadLibraryItem(alice.id, book, 'item-1')).rejects.toThrow(error);
+  expect(readOfflineSnapshot(alice.id).downloads).toEqual([]);
+  const cache = await caches.open('audiostream-audio-v2:u1');
+  expect(await cache.match(trackUrl)).toBeUndefined();
+  expect(await cache.match(secondTrackUrl)).toBeUndefined();
+
+  secondTrackFails = false;
+  await downloadLibraryItem(alice.id, book, 'item-1');
+  expect(readOfflineSnapshot(alice.id).downloads[0].trackUrls).toEqual([trackUrl, secondTrackUrl]);
+  expect(await (await worker.fetch(trackUrl)).text()).toBe('first');
+  expect(await (await worker.fetch(secondTrackUrl)).text()).toBe('second');
+});
+
+it('serves a small late range from a large cached track and stops reading at the range end', async () => {
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  await setLastKnownUser(alice);
+  await writeOfflineSnapshot(alice.id, { downloads: [legacyDownload] });
+
+  const chunkSize = 64 * 1024;
+  const chunkCount = 4096;
+  const requestedChunk = chunkCount - 2;
+  const start = requestedChunk * chunkSize + 10;
+  const end = start + 3;
+  const total = chunkCount * chunkSize;
+  const padding = new Uint8Array(chunkSize);
+  let chunksRead = 0;
+  let canceled = false;
+
+  vi.stubGlobal('caches', {
+    keys: async () => [],
+    open: async () => ({
+      match: async () =>
+        new Response(new ReadableStream({
+          pull(controller) {
+            if (chunksRead > requestedChunk) {
+              controller.error(new Error('Read beyond the end of the requested range'));
+              return;
+            }
+            const chunk = chunksRead === requestedChunk ? new Uint8Array(chunkSize) : padding;
+            if (chunksRead === requestedChunk) chunk.set([11, 22, 33, 44], 10);
+            chunksRead++;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            canceled = true;
+          },
+        }, { highWaterMark: 0 }), {
+          headers: { 'Content-Type': 'audio/mp4', 'Content-Length': String(total) },
+        }),
+    }),
+  });
+  const worker = startWorker(async () => new Response(null, { status: 503 }));
+  await worker.ready();
+
+  const response = await worker.fetch(trackUrl, { Range: `bytes=${start}-${end}` });
+  expect(response.status).toBe(206);
+  expect(response.headers.get('Content-Range')).toBe('bytes 268304394-268304397/268435456');
+  expect(response.headers.get('Content-Length')).toBe('4');
+  expect(response.headers.get('Content-Type')).toBe('audio/mp4');
+  expect(response.headers.get('Accept-Ranges')).toBe('bytes');
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(Uint8Array.of(11, 22, 33, 44));
+  expect(chunksRead).toBe(4095);
+  expect(canceled).toBe(true);
+});
+
+it('serves suffix ranges and rejects unsatisfiable ranges on an older entry without a track length', async () => {
+  vi.stubGlobal('caches', createCacheStorage());
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  await setLastKnownUser(alice);
+  await writeOfflineSnapshot(alice.id, { downloads: [legacyDownload] });
+  const cache = await caches.open('audiostream-audio-v1');
+  await cache.put(trackUrl, new Response('legacy-audio'));
+
+  const worker = startWorker(async () => new Response(null, { status: 503 }));
+  await worker.ready();
+  const suffix = await worker.fetch(trackUrl, { Range: 'bytes=-5' });
+  expect(suffix.status).toBe(206);
+  expect(suffix.headers.get('Content-Range')).toBe('bytes 7-11/12');
+  expect(suffix.headers.get('Content-Length')).toBe('5');
+  expect(await suffix.text()).toBe('audio');
+
+  const unsatisfiable = await worker.fetch(trackUrl, { Range: 'bytes=12-' });
+  expect(unsatisfiable.status).toBe(416);
+  expect(unsatisfiable.headers.get('Content-Range')).toBe('bytes */12');
 });

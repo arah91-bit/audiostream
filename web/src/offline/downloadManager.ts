@@ -50,82 +50,100 @@ export async function downloadLibraryItem(
   requireActiveListener(userId);
   const { session } = await api.getDownloadSession(libraryItemId);
   const tracks = session.tracks ?? [];
-  const trackUrls: string[] = [];
-  let totalBytes = 0;
-
-  const cache =
-    typeof caches !== 'undefined' ? await caches.open(audioCacheName(userId)) : null;
-
-  for (let i = 0; i < tracks.length; i += 1) {
-    const track = tracks[i];
-    const downloadUrl = `/api/player/download/${encodeURIComponent(libraryItemId)}/${encodeURIComponent(track.ino)}`;
-    requireActiveListener(userId);
-    const res = await fetch(downloadUrl, {
-      credentials: 'include',
-      cache: 'no-store',
-    });
-    requireActiveListener(userId);
-    if (!res.ok) {
-      throw new Error(`Download failed (${res.status})`);
-    }
-    const contentLengthHeader = res.headers.get('content-length');
-    const parsedLen = contentLengthHeader ? Number(contentLengthHeader) : 0;
-    const blob = await res.blob();
-    const byteSize =
-      blob.size > 0
-        ? blob.size
-        : Number.isFinite(parsedLen) && parsedLen > 0
-          ? parsedLen
-          : Math.round((track.duration || 0) * 16000);
-    totalBytes += byteSize;
-
-    if (cache) {
-      const headers = new Headers();
-      headers.set('Content-Type', track.mimeType || 'audio/mp4');
-      headers.set('Content-Length', String(blob.size));
-      await cache.put(
-        track.streamUrl,
-        new Response(blob, { status: 200, headers })
-      );
-    }
-    trackUrls.push(track.streamUrl);
-    onProgress?.(Math.round(((i + 1) / Math.max(1, tracks.length)) * 90) + 5);
+  if (tracks.length === 0) {
+    throw new Error('No audio tracks to download');
   }
 
-  // Best-effort cover caching
-  requireActiveListener(userId);
-  if (cache && session.coverUrl) {
-    try {
-      const coverRes = await fetch(session.coverUrl, {
+  const trackUrls: string[] = [];
+  let totalBytes = 0;
+  if (typeof caches === 'undefined') {
+    throw new Error('Cache Storage is unavailable');
+  }
+  const cache = await caches.open(audioCacheName(userId));
+  const priorDownload = readOfflineSnapshot(userId).downloads.find(
+    (record) => record.libraryItemId === libraryItemId && record.mediaCacheVersion === 2
+  );
+  const previousEntries = new Map<string, Response | undefined>();
+  async function putMedia(url: string, response: Response): Promise<void> {
+    if (!previousEntries.has(url)) {
+      const published = priorDownload?.trackUrls.includes(url) || priorDownload?.session.coverUrl === url;
+      previousEntries.set(url, published ? await cache.match(url) : undefined);
+    }
+    await cache.put(url, response);
+  }
+
+  let record: StoredDownload;
+  try {
+    for (const [i, track] of tracks.entries()) {
+      const downloadUrl = `/api/player/download/${encodeURIComponent(libraryItemId)}/${encodeURIComponent(track.ino)}`;
+      requireActiveListener(userId);
+      const res = await fetch(downloadUrl, {
         credentials: 'include',
         cache: 'no-store',
       });
       requireActiveListener(userId);
-      if (coverRes.ok) {
-        await cache.put(session.coverUrl, coverRes);
+      if (res.status !== 200) {
+        throw new Error(`Download failed (${res.status})`);
       }
-    } catch {
-      // Cover caching is best-effort
+
+      const contentLength = res.headers.get('content-length');
+      const blob = await res.blob();
+      if (blob.size === 0 || (contentLength !== null && Number(contentLength) !== blob.size)) {
+        throw new Error('Download size did not match the expected audio size');
+      }
+      totalBytes += blob.size;
+
+      const headers = new Headers({
+        'Content-Type': track.mimeType || res.headers.get('Content-Type') || 'audio/mp4',
+        'Content-Length': String(blob.size),
+      });
+      requireActiveListener(userId);
+      await putMedia(track.streamUrl, new Response(blob, { status: 200, headers }));
+      trackUrls.push(track.streamUrl);
+      onProgress?.(Math.round(((i + 1) / tracks.length) * 90) + 5);
     }
+
+    requireActiveListener(userId);
+    if (session.coverUrl) {
+      try {
+        const coverRes = await fetch(session.coverUrl, {
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        requireActiveListener(userId);
+        if (coverRes.ok) {
+          await putMedia(session.coverUrl, coverRes);
+        }
+      } catch {
+        // Cover caching is best-effort.
+      }
+    }
+
+    requireActiveListener(userId);
+    record = {
+      mediaCacheVersion: 2,
+      libraryItemId,
+      book: { ...book, inLibrary: true, libraryItemId },
+      session,
+      trackUrls,
+      totalBytes,
+      downloadedAt: Date.now(),
+    };
+
+    const snap = readOfflineSnapshot(userId);
+    const nextDownloads = [
+      record,
+      ...snap.downloads.filter((d) => d.libraryItemId !== libraryItemId),
+    ];
+    await writeOfflineSnapshot(userId, { downloads: nextDownloads });
+  } catch (error) {
+    await Promise.allSettled(
+      Array.from(previousEntries, ([url, previous]) =>
+        previous ? cache.put(url, previous) : cache.delete(url)
+      )
+    );
+    throw error;
   }
-
-  requireActiveListener(userId);
-  const record: StoredDownload = {
-    mediaCacheVersion: 2,
-    libraryItemId,
-    book: { ...book, inLibrary: true, libraryItemId },
-    session,
-    trackUrls,
-    totalBytes,
-    downloadedAt: Date.now(),
-  };
-
-  const snap = readOfflineSnapshot(userId);
-  const nextDownloads = [
-    record,
-    ...snap.downloads.filter((d) => d.libraryItemId !== libraryItemId),
-  ];
-  await writeOfflineSnapshot(userId, { downloads: nextDownloads });
   onProgress?.(100);
   return record;
 }
