@@ -2,9 +2,11 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type Hls from 'hls.js';
 import {
   Bookmark,
+  BookmarkPlus,
   CheckCircle2,
   ChevronDown,
   Download,
+  FileText,
   ListMusic,
   ListOrdered,
   Loader2,
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_SLEEP_TIMER_PREFERENCES,
+  catalogBookKey,
   isAtPlaybackEnd,
   HLS_MIME_TYPE,
   parseSeriesLabel,
@@ -48,8 +51,11 @@ import { bookAudioOverride, DEFAULT_AUDIO_PROCESSING_PREFERENCES } from '../audi
 import { getPlaybackAudioGraph } from '../playbackAudioGraph';
 import type { ResolvedTheme } from '../theme';
 import { AudioProcessingSettings as AudioProcessingSettingsPanel } from './AudioProcessingSettings';
+import { AudioBookmarkRow } from './AudioBookmarkRow';
+import { BookNotes, bookNoteId } from './BookNotes';
 import type { ActivePlaybackState } from './BottomNav';
 import { PlayQueueList } from './PlayQueueList';
+import { useBookmarkPreview } from './useBookmarkPreview';
 import { useSleepTimer } from './useSleepTimer';
 import {
   usePlaybackSessionSync,
@@ -58,6 +64,7 @@ import {
 
 interface Props {
   session: PlaybackSession;
+  book?: CatalogBook | null;
   liveUpdate?: Extract<ListeningEvent, { type: 'progress' | 'resync' }>;
   onClose: () => void;
   autoPlay?: boolean;
@@ -88,6 +95,11 @@ interface Props {
   onRemotePosition?: (position: PlaybackPosition) => void;
 }
 
+const STREAM_STALL_MS = 10_000;
+const STREAM_RETRY_TIMEOUT_MS = 12_000;
+const STREAM_RETRY_DELAYS_MS = [1000, 2000, 4000];
+const STREAM_INTERRUPTED = 'The audio stream stopped responding. Check your connection and try again.';
+
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const CLOSING_CHAPTER = /^(?:chapter \d+\s*[:.-]\s*)?(?:(?:closing|end(?:ing)?|final)\s+)?(?:credits?|outro)\b/i;
 
@@ -108,6 +120,7 @@ function shouldAutoFinish(session: PlaybackSession, time: number) {
 
 export function AudioPlayer({
   session: requestedSession,
+  book,
   liveUpdate,
   onClose,
   autoPlay = true,
@@ -141,7 +154,17 @@ export function AudioPlayer({
   const session = replacement?.originalId === requestedSession.sessionId ? replacement.session : requestedSession;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fallbackRequestRef = useRef<symbol | null>(null);
-  const [playbackError, setPlaybackError] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string>();
+  const [reconnecting, setReconnecting] = useState(false);
+  const [hlsReload, setHlsReload] = useState(0);
+  const recoveryRef = useRef({
+    intended: false,
+    active: false,
+    attempt: 0,
+    stall: 0,
+    retry: 0,
+    deadline: 0,
+  });
   const [internalExpanded, setInternalExpanded] = useState(false);
   const expanded = controlledExpanded ?? internalExpanded;
   const setExpanded = (next: boolean) => {
@@ -168,6 +191,8 @@ export function AudioPlayer({
 
   const [showChapters, setShowChapters] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
+  const [showNotes, setShowNotes] = useState(false);
+  const bookmarkPreview = useBookmarkPreview(session.tracks, expanded && showBookmarks);
   const [showQueue, setShowQueue] = useState(false);
   const [queueSearchQuery, setQueueSearchQuery] = useState('');
   const [queueSearchResults, setQueueSearchResults] = useState<CatalogBook[] | null>(null);
@@ -177,6 +202,9 @@ export function AudioPlayer({
   const [bookmarkError, setBookmarkError] = useState<string | null>(null);
   const [bookmarkTitle, setBookmarkTitle] = useState('');
   const [bookmarkSaving, setBookmarkSaving] = useState(false);
+  const [quickBookmarkNotice, setQuickBookmarkNotice] = useState<string | null>(null);
+  const creatingBookmarkRef = useRef(false);
+  const loadingBookmarkChangesRef = useRef<Map<number, AudioBookmark | null> | null>(null);
   const [showSpeedPicker, setShowSpeedPicker] = useState(false);
   const [showSleepPicker, setShowSleepPicker] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -221,14 +249,24 @@ export function AudioPlayer({
 
   useEffect(() => {
     setShowBookmarks(false);
+    setShowNotes(false);
     setBookmarks([]);
     setBookmarkTitle('');
     setBookmarkError(null);
+    setQuickBookmarkNotice(null);
   }, [session.libraryItemId]);
+
+  useEffect(() => {
+    if (!quickBookmarkNotice) return;
+    const timeout = window.setTimeout(() => setQuickBookmarkNotice(null), 2800);
+    return () => window.clearTimeout(timeout);
+  }, [quickBookmarkNotice]);
 
   useEffect(() => {
     if (!showBookmarks) return;
     let cancelled = false;
+    const changes = new Map<number, AudioBookmark | null>();
+    loadingBookmarkChangesRef.current = changes;
     setBookmarksLoading(true);
     setBookmarkError(null);
 
@@ -236,7 +274,12 @@ export function AudioPlayer({
       .listBookmarks(session.libraryItemId)
       .then((data) => {
         if (!cancelled) {
-          setBookmarks(data.bookmarks);
+          const byTime = new Map(data.bookmarks.map((bookmark) => [bookmark.time, bookmark]));
+          for (const [time, bookmark] of changes) {
+            if (bookmark) byTime.set(time, bookmark);
+            else byTime.delete(time);
+          }
+          setBookmarks([...byTime.values()].sort((a, b) => a.time - b.time));
         }
       })
       .catch((err) => {
@@ -247,54 +290,91 @@ export function AudioPlayer({
         }
       })
       .finally(() => {
-        if (!cancelled) setBookmarksLoading(false);
+        if (!cancelled) {
+          loadingBookmarkChangesRef.current = null;
+          setBookmarksLoading(false);
+        }
       });
 
     return () => {
       cancelled = true;
+      loadingBookmarkChangesRef.current = null;
     };
   }, [showBookmarks, session.libraryItemId]);
 
-  const handleCreateBookmark = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (bookmarkSaving) return;
-    const time = Math.max(0, globalTime);
-    const title =
-      bookmarkTitle.trim() || `Bookmark at ${formatTimestamp(time)}`;
+  function recordBookmarkChange(time: number, bookmark: AudioBookmark | null) {
+    loadingBookmarkChangesRef.current?.set(time, bookmark);
+    setBookmarks((previous) => {
+      const others = previous.filter((entry) => entry.time !== time);
+      return bookmark ? [...others, bookmark].sort((a, b) => a.time - b.time) : others;
+    });
+  }
+
+  async function createBookmark(title: string, time: number): Promise<boolean> {
+    if (creatingBookmarkRef.current) return false;
+    creatingBookmarkRef.current = true;
     setBookmarkSaving(true);
     setBookmarkError(null);
     try {
       const { bookmark } = await api.createBookmark(
         session.libraryItemId,
-        title,
+        title.trim() || `Bookmark at ${formatTimestamp(time)}`,
         time
       );
-      setBookmarks((prev) =>
-        [...prev.filter((b) => b.time !== bookmark.time), bookmark].sort(
-          (a, b) => a.time - b.time
-        )
-      );
-      setBookmarkTitle('');
+      recordBookmarkChange(bookmark.time, bookmark);
+      return true;
     } catch (err) {
       setBookmarkError(
         err instanceof Error ? err.message : 'Failed to create bookmark'
       );
+      return false;
     } finally {
+      creatingBookmarkRef.current = false;
       setBookmarkSaving(false);
     }
+  }
+
+  async function createQuickBookmark(): Promise<boolean> {
+    if (creatingBookmarkRef.current) return false;
+    const audio = audioRef.current;
+    const liveTime = audio && activeTrack && audio.readyState >= audio.HAVE_METADATA &&
+      pendingSeekRef.current === null && !audio.seeking
+      ? activeTrack.startOffset + audio.currentTime
+      : globalTime;
+    setQuickBookmarkNotice(null);
+    const saved = await createBookmark('', Math.max(0, liveTime));
+    setQuickBookmarkNotice(saved ? 'Bookmark saved' : 'Could not save bookmark');
+    return saved;
+  }
+
+  const handleCreateBookmark = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (await createBookmark(bookmarkTitle, Math.max(0, globalTime))) setBookmarkTitle('');
   };
 
   const handleDeleteBookmark = async (time: number) => {
     setBookmarkError(null);
     try {
       await api.deleteBookmark(session.libraryItemId, time);
-      setBookmarks((prev) => prev.filter((b) => b.time !== time));
+      recordBookmarkChange(time, null);
     } catch (err) {
       setBookmarkError(
         err instanceof Error ? err.message : 'Failed to delete bookmark'
       );
     }
   };
+
+  async function handleRenameBookmark(time: number, title: string): Promise<boolean> {
+    setBookmarkError(null);
+    try {
+      const { bookmark } = await api.renameBookmark(session.libraryItemId, time, title);
+      recordBookmarkChange(time, bookmark);
+      return true;
+    } catch (err) {
+      setBookmarkError(err instanceof Error ? err.message : 'Failed to rename bookmark');
+      return false;
+    }
+  }
 
   const activeTrackIndex = useMemo(() => {
     const idx = session.tracks.findIndex(
@@ -382,7 +462,7 @@ export function AudioPlayer({
     session: requestedSession,
     position: globalTime,
     chapterIndex: activeChapterIndex,
-    playing,
+    playing: playing || reconnecting,
     speed,
     bedtime: sleepPreferences.bedtime,
     shakeToReset: sleepPreferences.shakeToReset,
@@ -393,6 +473,8 @@ export function AudioPlayer({
   function pauseForSleep() {
     const audio = audioRef.current;
     if (!audio) return;
+    cancelStreamRecovery();
+    recoveryRef.current.intended = false;
     const rewind = sleepPreferences.rewindSeconds;
     if (rewind > 0 && activeTrack && pendingSeekRef.current === null) {
       const destination = activeTrack.startOffset + audio.currentTime - rewind;
@@ -407,7 +489,7 @@ export function AudioPlayer({
 
   function refreshPosition() {
     const audio = audioRef.current;
-    if (audio && activeTrack && !fallbackRequestRef.current && pendingSeekRef.current === null && !audio.seeking) {
+    if (audio && activeTrack && !audio.error && !fallbackRequestRef.current && !recoveryRef.current.active && pendingSeekRef.current === null && !audio.seeking) {
       progress.recordPosition(activeTrack.startOffset + audio.currentTime, audio.playbackRate);
     }
   }
@@ -437,7 +519,7 @@ export function AudioPlayer({
 
   function adoptRemotePosition(remote: PlaybackPosition & { isFinished?: boolean }) {
     const audio = audioRef.current;
-    if (!audio?.paused || audio.seeking || fallbackRequestRef.current || progress.isFinished() ||
+    if (!audio?.paused || audio.seeking || fallbackRequestRef.current || recoveryRef.current.active || progress.isFinished() ||
       !shouldAdoptServerAtCachedStart(progress.getPosition(), remote) ||
       isAtPlaybackEnd(remote.currentTime, session.duration)) return false;
 
@@ -460,7 +542,8 @@ export function AudioPlayer({
   async function playAudio() {
     const audio = audioRef.current;
     const source = sourceRef.current;
-    if (!audio || playbackError || fallbackRequestRef.current || (useHlsJs && !hlsStartedRef.current)) return;
+    if (!audio || fallbackRequestRef.current || (useHlsJs && !hlsStartedRef.current)) return;
+    recoveryRef.current.intended = true;
     try {
       await audio.play();
       if (audioRef.current === audio && sourceRef.current === source && !fallbackRequestRef.current) setNeedsTapToPlay(false);
@@ -469,26 +552,91 @@ export function AudioPlayer({
       if (audio.error || (error instanceof DOMException && error.name === 'NotSupportedError')) {
         void handleMediaError(audio.error?.code);
       } else if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        recoveryRef.current.intended = false;
+        cancelStreamRecovery();
         setNeedsTapToPlay(true);
       }
     }
   }
 
-  function showPlaybackError() {
+  function cancelStreamRecovery() {
+    const recovery = recoveryRef.current;
+    window.clearTimeout(recovery.stall);
+    window.clearTimeout(recovery.retry);
+    window.clearTimeout(recovery.deadline);
+    recovery.stall = recovery.retry = recovery.deadline = 0;
+    recovery.active = false;
+    recovery.attempt = 0;
+    setReconnecting(false);
+  }
+
+  function retryStream() {
+    const recovery = recoveryRef.current;
+    if (!recovery.intended || recovery.retry || fallbackRequestRef.current) return;
+    window.clearTimeout(recovery.stall);
+    window.clearTimeout(recovery.deadline);
+    recovery.stall = recovery.deadline = 0;
+    const delay = STREAM_RETRY_DELAYS_MS[recovery.attempt];
+    if (delay === undefined || !activeTrack) {
+      showPlaybackError(STREAM_INTERRUPTED);
+      return;
+    }
+
+    refreshPosition();
+    const position = progress.getPosition().currentTime;
+    progress.stop();
+    recovery.active = true;
+    recovery.attempt++;
+    setPlaying(false);
+    setReconnecting(true);
+    recovery.retry = window.setTimeout(() => {
+      recovery.retry = 0;
+      const audio = audioRef.current;
+      if (!audio) return;
+      pendingSeekRef.current = Math.max(0, position - activeTrack.startOffset);
+      recovery.deadline = window.setTimeout(retryStream, STREAM_RETRY_TIMEOUT_MS);
+      if (useHlsJs) {
+        setHlsReload((reload) => reload + 1);
+      } else {
+        audio.load();
+        void playAudio();
+      }
+    }, delay);
+  }
+
+  function monitorStall() {
+    const recovery = recoveryRef.current;
+    if (!recovery.intended || recovery.active || recovery.stall || fallbackRequestRef.current) return;
+    recovery.stall = window.setTimeout(retryStream, STREAM_STALL_MS);
+  }
+
+  function showPlaybackError(reason = PLAYBACK_UNAVAILABLE) {
+    cancelStreamRecovery();
+    recoveryRef.current.intended = false;
     progress.stop();
     if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
     setPlaying(false);
     setNeedsTapToPlay(false);
-    setPlaybackError(true);
+    setPlaybackError(reason);
   }
 
   async function handleMediaError(code?: number) {
     if (code === 1 || fallbackRequestRef.current || playbackError) return;
-    if (usingHls || session.sessionId.startsWith('offline-') || !navigator.onLine) {
+    if (code === 2 || !navigator.onLine) {
+      retryStream();
+      return;
+    }
+    if (usingHls || session.sessionId.startsWith('offline-')) {
       showPlaybackError();
       return;
     }
 
+    await requestTranscodedStream();
+  }
+
+  async function requestTranscodedStream() {
+    refreshPosition();
+    cancelStreamRecovery();
     const request = Symbol();
     const position = progress.getPosition();
     fallbackRequestRef.current = request;
@@ -497,11 +645,13 @@ export function AudioPlayer({
     progress.stop();
     setPlaying(false);
     setNeedsTapToPlay(false);
-    const deadline = window.setTimeout(() => {
+    setReconnecting(true);
+    const fail = () => {
       if (fallbackRequestRef.current !== request) return;
       fallbackRequestRef.current = null;
       showPlaybackError();
-    }, 25_000);
+    };
+    const deadline = window.setTimeout(fail, 25_000);
     try {
       // The upstream closes the old session when a new session starts on this device.
       await progress.close();
@@ -509,7 +659,7 @@ export function AudioPlayer({
       const { session: transcoded } = await api.startPlay(session.libraryItemId, true);
       if (fallbackRequestRef.current !== request || transcoded.tracks[0]?.mimeType !== HLS_MIME_TYPE) {
         void api.closeSession(transcoded.sessionId, { preserveProgress: true }).catch(() => {});
-        if (fallbackRequestRef.current === request) showPlaybackError();
+        fail();
         return;
       }
       // Keep a newer upstream resume position if another device updated it meanwhile.
@@ -523,14 +673,25 @@ export function AudioPlayer({
         } : transcoded,
       });
     } catch {
-      if (fallbackRequestRef.current === request) showPlaybackError();
+      fail();
     } finally {
       window.clearTimeout(deadline);
     }
   }
 
+  function tryAgain() {
+    setPlaybackError(undefined);
+    recoveryRef.current.intended = true;
+    const local = session.sessionId.startsWith('offline-');
+    if (navigator.onLine && !local && (usingHls || playbackError === PLAYBACK_UNAVAILABLE)) {
+      void requestTranscodedStream();
+    } else {
+      retryStream();
+    }
+  }
+
   async function resumePlayback() {
-    if (playbackError || fallbackRequestRef.current) return;
+    if (playbackError || fallbackRequestRef.current || recoveryRef.current.active) return;
     if (onRestart && (progress.isFinished() || isAtPlaybackEnd(globalTime, session.duration))) {
       if (restartingRef.current) return;
       restartingRef.current = true;
@@ -575,7 +736,11 @@ export function AudioPlayer({
   function togglePlay() {
     const audio = audioRef.current;
     if (!audio) return;
-    if (audio.paused) {
+    if (recoveryRef.current.active || fallbackRequestRef.current) {
+      recoveryRef.current.intended = false;
+      cancelStreamRecovery();
+      audio.pause();
+    } else if (audio.paused) {
       void resumePlayback();
     } else {
       audio.pause();
@@ -585,7 +750,7 @@ export function AudioPlayer({
   // Initialize playback when session changes
   useEffect(() => {
     setGlobalTime(session.currentTime);
-    setPlaybackError(false);
+    setPlaybackError(undefined);
     const audio = audioRef.current;
     const initialTrack = session.tracks.find((track) =>
       session.currentTime >= track.startOffset && session.currentTime < track.startOffset + track.duration
@@ -600,6 +765,7 @@ export function AudioPlayer({
       session.currentTime - initialTrack.startOffset
     );
     pendingSeekRef.current = initialLocal;
+    recoveryRef.current.intended = autoPlay !== false;
     continuingTrackRef.current = false;
     audio.playbackRate = speed;
 
@@ -613,10 +779,16 @@ export function AudioPlayer({
       } else {
         void playAudio();
       }
+    } else if (autoPlay === false) {
+      audio.pause();
+      setPlaying(false);
+      setNeedsTapToPlay(false);
     }
 
     return () => {
       fallbackRequestRef.current = null;
+      recoveryRef.current.intended = false;
+      cancelStreamRecovery();
       resumeRequestRef.current?.abort();
       resumeRequestRef.current = null;
       playAfterSeekRef.current = false;
@@ -625,22 +797,27 @@ export function AudioPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.sessionId]);
 
-  const startHlsPlayback = useEffectEvent(() => void playAudio());
-  const failHlsPlayback = useEffectEvent(showPlaybackError);
+  const startHlsPlayback = useEffectEvent(() => {
+    if (recoveryRef.current.intended) void playAudio();
+  });
+  const failHlsPlayback = useEffectEvent((transient: boolean) => {
+    if (transient) retryStream();
+    else showPlaybackError();
+  });
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !hlsSource) return;
     let disposed = false;
     let hls: Hls | undefined;
-    function fail() {
+    function fail(transient = false) {
       if (disposed) return;
       ready();
       hls?.destroy();
       hls = undefined;
       hlsStartedRef.current = false;
-      failHlsPlayback();
+      failHlsPlayback(transient);
     }
-    const timeout = window.setTimeout(fail, 25_000);
+    const timeout = window.setTimeout(() => fail(true), 25_000);
     const ready = () => window.clearTimeout(timeout);
     audio.addEventListener('loadedmetadata', ready, { once: true });
     if (useHlsJs) {
@@ -652,7 +829,7 @@ export function AudioPlayer({
         }
         hls = new Hls({ startPosition: pendingSeekRef.current ?? -1 });
         hls.on(Hls.Events.ERROR, (_, error) => {
-          if (error.fatal) fail();
+          if (error.fatal) fail(error.type === Hls.ErrorTypes.NETWORK_ERROR);
         });
         hls.on(Hls.Events.MEDIA_ATTACHED, () => {
           hlsStartedRef.current = true;
@@ -660,7 +837,7 @@ export function AudioPlayer({
           startHlsPlayback();
         });
         hls.attachMedia(audio);
-      }).catch(fail);
+      }).catch(() => fail());
     } else {
       // Native HLS can start loading at the restored position before metadata arrives.
       audio.currentTime = pendingSeekRef.current ?? 0;
@@ -673,7 +850,7 @@ export function AudioPlayer({
       audio.removeEventListener('loadedmetadata', ready);
       hls?.destroy();
     };
-  }, [hlsSource, useHlsJs]);
+  }, [hlsSource, useHlsJs, hlsReload]);
 
   useEffect(() => {
     if (!liveUpdate || !audioRef.current?.paused || fallbackRequestRef.current) return;
@@ -768,6 +945,8 @@ export function AudioPlayer({
       resumeRequestRef.current?.abort();
       resumeRequestRef.current = null;
       playAfterSeekRef.current = false;
+      recoveryRef.current.intended = false;
+      cancelStreamRecovery();
       audioRef.current?.pause();
     });
     safeSetHandler('seekbackward', (details) => {
@@ -859,7 +1038,11 @@ export function AudioPlayer({
         }}
         onTimeUpdate={() => {
           const audio = audioRef.current;
-          if (!audio || !activeTrack || fallbackRequestRef.current || remoteTrackChangeRef.current) return;
+          if (!audio || !activeTrack || fallbackRequestRef.current || recoveryRef.current.active || remoteTrackChangeRef.current) return;
+          if (recoveryRef.current.stall && activeTrack.startOffset + audio.currentTime > progress.getPosition().currentTime) {
+            window.clearTimeout(recoveryRef.current.stall);
+            recoveryRef.current.stall = 0;
+          }
           if (sleepRewoundRef.current && pendingSeekRef.current !== null) return;
           refreshPosition();
           const nextGlobal = activeTrack.startOffset + audio.currentTime;
@@ -879,22 +1062,27 @@ export function AudioPlayer({
         }}
         onPlay={() => {
           if (fallbackRequestRef.current) return;
+          recoveryRef.current.intended = true;
           sleepRewoundRef.current = false;
-          if (!continuingTrackRef.current) sleep.beginPlayback();
+          if (!continuingTrackRef.current && !recoveryRef.current.active) sleep.beginPlayback();
           continuingTrackRef.current = false;
           checkedPositionRef.current = null;
-          setPlaying(true);
+          if (!recoveryRef.current.active) setPlaying(true);
           setNeedsTapToPlay(false);
         }}
         onPlaying={({ currentTarget: audio }) => {
           if (activeTrack && pendingSeekRef.current === null) {
+            cancelStreamRecovery();
+            setPlaying(true);
             progress.start(activeTrack.startOffset + audio.currentTime, audio.playbackRate);
           }
         }}
         onWaiting={() => {
           refreshPosition();
           progress.stop();
+          monitorStall();
         }}
+        onStalled={monitorStall}
         onSeeking={() => progress.stop()}
         onSeeked={({ currentTarget: audio }) => {
           if (activeTrack && !audio.paused && audio.readyState >= audio.HAVE_FUTURE_DATA) {
@@ -903,13 +1091,17 @@ export function AudioPlayer({
         }}
         onRateChange={refreshPosition}
         onPause={({ currentTarget: audio }) => {
+          if (recoveryRef.current.active || fallbackRequestRef.current) return;
+          recoveryRef.current.intended = false;
+          cancelStreamRecovery();
           refreshPosition();
           progress.stop();
           setPlaying(false);
           if (!audio.ended && !sleepRewoundRef.current) void progress.pause();
         }}
         onEnded={() => {
-          if (fallbackRequestRef.current) return;
+          if (fallbackRequestRef.current || recoveryRef.current.active) return;
+          cancelStreamRecovery();
           refreshPosition();
           progress.stop();
           const next = session.tracks[activeTrackIndex + 1];
@@ -929,6 +1121,7 @@ export function AudioPlayer({
               });
             }, 50);
           } else {
+            recoveryRef.current.intended = false;
             setPlaying(false);
             void progress.finish();
             onBookEnded?.();
@@ -936,12 +1129,24 @@ export function AudioPlayer({
         }}
       />
 
+      {reconnecting && (
+        <div
+          role="status"
+          className="fixed inset-x-4 bottom-24 z-[55] mx-auto w-fit rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-1 text-sm text-[var(--text-secondary)] shadow-lg"
+        >
+          Reconnecting…
+        </div>
+      )}
+
       {playbackError && (
         <div
           role="alert"
           className="fixed inset-x-4 bottom-24 z-[55] mx-auto max-w-md rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-4 py-3 text-sm text-[var(--text-primary)] shadow-lg"
         >
-          {PLAYBACK_UNAVAILABLE}
+          <p>{playbackError}</p>
+          <button type="button" className="mt-2 cursor-pointer font-semibold underline" onClick={tryAgain}>
+            Try Again
+          </button>
         </div>
       )}
 
@@ -961,6 +1166,12 @@ export function AudioPlayer({
             }}
           />
 
+          {quickBookmarkNotice && (
+            <div role="status" aria-label="Quick Bookmark" className="absolute bottom-8 left-1/2 z-30 -translate-x-1/2 rounded-full bg-[var(--bg-surface-elevated)] px-4 py-2 text-center text-xs shadow-lg">
+              {quickBookmarkNotice}
+            </div>
+          )}
+
           <div className="relative z-10 flex items-center justify-between px-5 py-4">
             <button
               onClick={() => setExpanded(false)}
@@ -969,7 +1180,7 @@ export function AudioPlayer({
             >
               <ChevronDown className="w-6 h-6" />
             </button>
-            <span className="text-xs font-medium uppercase tracking-widest text-[var(--text-secondary)]">
+            <span className="text-center text-[10px] sm:text-xs font-medium uppercase tracking-widest text-[var(--text-secondary)]">
               Now Playing
             </span>
             <div className="flex items-center gap-1 -mr-2">
@@ -1016,6 +1227,7 @@ export function AudioPlayer({
                 onClick={() => {
                   setShowChapters(false);
                   setShowBookmarks(false);
+                  setShowNotes(false);
                   setShowQueue((s) => !s);
                 }}
                 className="relative p-2 cursor-pointer"
@@ -1042,6 +1254,7 @@ export function AudioPlayer({
                 onClick={() => {
                   setShowChapters(false);
                   setShowQueue(false);
+                  setShowNotes(false);
                   setShowBookmarks((s) => !s);
                 }}
                 className="p-2 cursor-pointer"
@@ -1053,9 +1266,26 @@ export function AudioPlayer({
                 <Bookmark className="w-5 h-5" />
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setShowBookmarks(false);
                   setShowQueue(false);
+                  setShowChapters(false);
+                  setShowNotes((show) => !show);
+                }}
+                style={{ color: showNotes ? ambient.primary : 'var(--text-secondary)' }}
+                className="p-2 cursor-pointer"
+                aria-label="Notes"
+                aria-expanded={showNotes}
+                title="Notes"
+              >
+                <FileText aria-hidden="true" className="w-5 h-5" />
+              </button>
+              <button
+                onClick={() => {
+                  setShowBookmarks(false);
+                  setShowQueue(false);
+                  setShowNotes(false);
                   setShowChapters((s) => !s);
                 }}
                 className="p-2 cursor-pointer"
@@ -1208,6 +1438,13 @@ export function AudioPlayer({
             </div>
           ) : showBookmarks ? (
             <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
+              <audio
+                ref={bookmarkPreview.audioRef}
+                preload="none"
+                onTimeUpdate={bookmarkPreview.onTimeUpdate}
+                onEnded={bookmarkPreview.onEnded}
+                onError={bookmarkPreview.onError}
+              />
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
                   Bookmarks ({bookmarks.length})
@@ -1243,6 +1480,7 @@ export function AudioPlayer({
               {bookmarkError && (
                 <p className="text-xs text-red-400">{bookmarkError}</p>
               )}
+              {bookmarkPreview.error && <p role="alert" className="text-xs text-red-400">{bookmarkPreview.error}</p>}
 
               {bookmarksLoading ? (
                 <p className="text-xs text-[var(--text-secondary)] py-4 text-center">
@@ -1254,41 +1492,39 @@ export function AudioPlayer({
                 </p>
               ) : (
                 <div className="space-y-1.5">
-                  {bookmarks.map((bm) => (
-                    <div
-                      key={`${bm.libraryItemId}-${bm.time}`}
-                      className="rounded-xl bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] flex items-center gap-2 pr-2"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          seekToGlobal(bm.time);
-                          setShowBookmarks(false);
-                        }}
-                        className="flex-1 text-left px-4 py-3 flex items-center justify-between gap-3 cursor-pointer min-w-0"
-                      >
-                        <span className="text-sm font-medium truncate text-[var(--text-primary)]">
-                          {bm.title}
-                        </span>
-                        <span
-                          className="text-xs font-medium shrink-0"
-                          style={{ color: ambient.primary }}
-                        >
-                          {formatTimestamp(bm.time)}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteBookmark(bm.time)}
-                        aria-label={`Delete bookmark ${bm.title}`}
-                        className="p-2 text-[var(--text-secondary)] hover:text-red-400 cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                  {bookmarks.map((bookmark) => (
+                    <AudioBookmarkRow
+                      key={bookmark.time}
+                      bookmark={bookmark}
+                      chapter={session.chapters.find((chapter) => bookmark.time >= chapter.start && bookmark.time < chapter.end)}
+                      previewing={bookmarkPreview.time === bookmark.time}
+                      onPreview={() => bookmarkPreview.toggle(bookmark.time)}
+                      onJump={() => {
+                        bookmarkPreview.stop();
+                        seekToGlobal(bookmark.time);
+                        setShowBookmarks(false);
+                      }}
+                      onRename={(title) => handleRenameBookmark(bookmark.time, title)}
+                      onDelete={() => {
+                        if (bookmarkPreview.time === bookmark.time) bookmarkPreview.stop();
+                        void handleDeleteBookmark(bookmark.time);
+                      }}
+                    />
                   ))}
                 </div>
               )}
+            </div>
+          ) : showNotes ? (
+            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
+              <h3 className="text-sm font-semibold text-[var(--text-secondary)]">Notes</h3>
+              <BookNotes
+                key={session.libraryItemId}
+                bookId={book ? bookNoteId(book) : catalogBookKey(
+                  session.title,
+                  session.authors?.[0] ?? (session.authorName === 'Unknown Author' ? '' : session.authorName.split(',')[0]),
+                  `abs::${session.libraryItemId}`,
+                )}
+              />
             </div>
           ) : showChapters ? (
             <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-1.5">
@@ -1498,9 +1734,9 @@ export function AudioPlayer({
                       color: 'var(--accent-contrast)',
                     }}
                     className="w-16 h-16 rounded-full flex items-center justify-center shadow-xl cursor-pointer"
-                    aria-label={playing ? 'Pause' : 'Play'}
+                    aria-label={playing || reconnecting ? 'Pause' : 'Play'}
                   >
-                    {playing ? (
+                    {playing || reconnecting ? (
                       <Pause className="w-7 h-7 fill-current" />
                     ) : (
                       <Play className="w-7 h-7 fill-current ml-0.5" />
@@ -1699,6 +1935,17 @@ export function AudioPlayer({
                       Audio
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => void createQuickBookmark()}
+                    disabled={bookmarkSaving}
+                    aria-label="Quick Bookmark"
+                    title="Quick Bookmark"
+                    className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3 py-2 text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                  >
+                    <BookmarkPlus aria-hidden="true" className="w-4 h-4" />
+                  </button>
 
                   <button
                     type="button"

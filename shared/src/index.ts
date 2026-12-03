@@ -1,3 +1,5 @@
+export { catalogBookKey, normalizeKey, stripReleaseNoise } from './catalog-identity.js';
+
 export interface AuthSession {
   id: string;
   device: string;
@@ -434,6 +436,12 @@ export interface SavedBook {
   isBookmarked: boolean;
   unstartedGrab: GrabJob | null;
   savedAt: number;
+  updatedAt: number;
+}
+
+export interface BookNote {
+  bookId: string;
+  text: string;
   updatedAt: number;
 }
 

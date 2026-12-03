@@ -21,6 +21,7 @@ import {
 } from '@audiostream/shared';
 import { api, formatDuration } from '../api';
 import { BookSynopsis } from './BookSynopsis';
+import { BookNotes, bookNoteId } from './BookNotes';
 import { ListeningSessionHistory } from './ListeningSessionHistory';
 
 function formatReleaseDate(value: string): string {
@@ -91,6 +92,7 @@ export function BookDetailModal({
   onProgressUpdated,
 }: Props) {
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [showNotes, setShowNotes] = useState(false);
   const [progressBusy, setProgressBusy] = useState<'finish' | 'reset' | null>(
     null
   );
@@ -491,6 +493,11 @@ export function BookDetailModal({
           )}
 
           {book.summary && <BookSynopsis summary={book.summary} />}
+
+          <section className="mt-6 space-y-2">
+            <button type="button" aria-expanded={showNotes} onClick={() => setShowNotes((show) => !show)} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm font-semibold cursor-pointer">Notes</button>
+            {showNotes && <BookNotes key={book.id} bookId={bookNoteId(book)} />}
+          </section>
 
           <dl className="mt-6 pt-5 border-t border-[var(--border-subtle)] grid grid-cols-2 gap-x-4 gap-y-3.5">
             {book.series.length > 0 && (

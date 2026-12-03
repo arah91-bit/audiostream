@@ -471,6 +471,108 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     expect(synced.preferences.theme).toBe('light');
     expect(reconnectWrites).toBe(2);
   });
+
+  it('does not flip into offline mode on a single transient failure when health confirmation succeeds, and flips offline only when confirmation fails', async () => {
+    const user = userEvent.setup();
+    setNavigatorOnline(true);
+
+    const prefs: UserPreferences = {
+      theme: 'dark',
+      defaultSpeed: 1,
+      skipForwardSeconds: 30,
+      skipBackSeconds: 15,
+      updatedAt: 1000,
+    };
+
+    let syncShouldFail = true;
+    let healthShouldFail = false;
+    let healthCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/me') {
+        return Response.json({
+          user: { id: 'u1', username: 'alice', type: 'user' },
+        });
+      }
+      if (url === '/api/preferences') {
+        return Response.json({ preferences: prefs });
+      }
+      if (url === '/api/saved') {
+        return Response.json({ items: [] });
+      }
+      if (url === '/api/queue') {
+        return Response.json({
+          items: [],
+          overridden: false,
+          updatedAt: 0,
+        } satisfies PlayQueueState);
+      }
+      if (url === '/api/home') {
+        return Response.json(makeHomeFeed());
+      }
+      if (url === '/api/auth/sessions') {
+        return Response.json({ supported: true, sessions: [] });
+      }
+      if (url === '/api/health') {
+        healthCalls += 1;
+        if (healthShouldFail) {
+          throw new TypeError('Failed to fetch');
+        }
+        return Response.json({ ok: true });
+      }
+      if (url === '/api/sync') {
+        if (syncShouldFail) {
+          throw new TypeError('Failed to fetch');
+        }
+        return Response.json({
+          preferences: prefs,
+          queue: { items: [], overridden: false, updatedAt: 0 },
+          saved: [],
+          syncedAt: Date.now(),
+        } satisfies SyncReconcileResponse);
+      }
+      return Response.json({});
+    });
+
+    render(<App />);
+    await screen.findByText('Mistborn: The Final Empire');
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(await screen.findByText('Profile Sync')).toBeInTheDocument();
+    expect(screen.queryByText('Offline')).toBeNull();
+
+    // 1. Single transient fetch failure (/api/sync fails) while /api/health succeeds -> stays online
+    await user.click(screen.getByRole('button', { name: /Sync Now/i }));
+    await waitFor(() => {
+      expect(healthCalls).toBe(1);
+    });
+    expect(screen.queryByText('Offline')).toBeNull();
+
+    // 2. Spurious browser 'offline' event while /api/health succeeds -> stays online
+    await act(async () => {
+      window.dispatchEvent(new Event('offline'));
+    });
+    await waitFor(() => {
+      expect(healthCalls).toBe(2);
+    });
+    expect(screen.queryByText('Offline')).toBeNull();
+
+    // 3. Confirmed failure (/api/sync AND /api/health both fail) -> flips to offline mode
+    healthShouldFail = true;
+    await user.click(screen.getByRole('button', { name: /Sync Now/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Offline')).toBeInTheDocument();
+    });
+
+    // 4. Subsequent successful request recovers online state
+    healthShouldFail = false;
+    syncShouldFail = false;
+    await user.click(screen.getByRole('button', { name: /Sync Now/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('Offline')).toBeNull();
+    });
+  });
 });
 
 describe('Queue Auto-Download on Wi-Fi & Smart Finished Cleanup', () => {

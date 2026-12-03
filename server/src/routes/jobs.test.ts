@@ -425,4 +425,81 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     );
     expect(itemId).toBe('ed745720-17bc-442c-af0d-c8b3243dce8c');
   });
+
+  it('emits periodic heartbeat events on /api/jobs/:id/events while processing', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const config = makeTestConfig();
+      const db = openDatabase(':memory:');
+      let ready = false;
+
+      const spokarrStub = {
+        createAndApproveRequest: vi.fn(async (asin: string) => ({
+          id: 'req-hb',
+          asin,
+          status: 'processing' as const,
+          progress: 100,
+          absId: null,
+        })),
+        getBook: vi.fn(async (asin: string) => ({
+          asin,
+          title: 'Heartbeat Book',
+          request: {
+            id: 'req-hb',
+            asin,
+            status: ready ? ('available' as const) : ('processing' as const),
+            progress: 100,
+            absId: ready ? 'abs-hb-1' : null,
+          },
+          status: {
+            state: ready ? 'available' : 'processing',
+            absId: ready ? 'abs-hb-1' : null,
+          },
+        })),
+        getRequests: vi.fn(async () => []),
+      } as unknown as SpokarrClient;
+
+      const app = await buildApp({
+        config,
+        db,
+        spokarr: spokarrStub,
+        abs: {} as AbsClient,
+        grabPollIntervalMs: 25,
+      });
+      apps.push(app);
+
+      const cookie = authCookie(config);
+      const grabRes = await app.inject({
+        method: 'POST',
+        url: '/api/jobs/grab',
+        headers: { cookie },
+        payload: {
+          title: 'Heartbeat Book',
+          asins: ['B003ZWFO7E'],
+        },
+      });
+      expect(grabRes.statusCode).toBe(200);
+      const { job } = grabRes.json();
+
+      const ssePromise = app.inject({
+        method: 'GET',
+        url: `/api/jobs/${job.id}/events`,
+        headers: { cookie },
+      });
+
+      await vi.waitFor(() => {
+        expect(spokarrStub.getBook).toHaveBeenCalled();
+      });
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      ready = true;
+
+      const sseRes = await ssePromise;
+      expect(sseRes.statusCode).toBe(200);
+      expect(sseRes.body).toContain('event: heartbeat\ndata: {}\n\n');
+      expect(sseRes.body).toContain('"status":"ready"');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
