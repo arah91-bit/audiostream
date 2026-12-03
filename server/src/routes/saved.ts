@@ -18,16 +18,14 @@ export function registerSavedRoutes(
 
   app.get('/api/saved', { preHandler: requireAuth }, async (request) => {
     const userId = request.session!.user.id;
-    const rawItems = store.list(userId);
-    if (!orchestrator) {
-      return { items: rawItems };
+    if (orchestrator) {
+      await orchestrator.reconcileSavedItems(
+        store.list(userId),
+        (book, job) => store.updateGrab(userId, book, job),
+        request.session!.absToken
+      );
     }
-    const items = await orchestrator.reconcileSavedItems(
-      rawItems,
-      (book, job) => store.upsertGrab(userId, book, job),
-      request.session!.absToken
-    );
-    return { items };
+    return { items: store.list(userId) };
   });
 
   app.post<{ Body: { book?: unknown } }>(
@@ -54,6 +52,16 @@ export function registerSavedRoutes(
       const userId = request.session!.user.id;
       const item = store.unbookmark(userId, bookId);
       return { ok: true, item };
+    }
+  );
+
+  app.delete<{ Params: { bookId: string; jobId: string } }>(
+    '/api/saved/:bookId/imports/:jobId',
+    { preHandler: requireAuth },
+    async (request) => {
+      const { bookId, jobId } = request.params;
+      store.dismissGrab(request.session!.user.id, bookId, jobId);
+      return { ok: true };
     }
   );
 }

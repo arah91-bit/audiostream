@@ -18,6 +18,7 @@ import type {
 } from '@audiostream/shared';
 import { formatBytes } from '../offline/downloadManager';
 import { PlayQueueList } from './PlayQueueList';
+import { SwipeToRemove } from './SwipeToRemove';
 
 interface SavedViewProps {
   items: SavedBook[];
@@ -26,7 +27,8 @@ interface SavedViewProps {
   onSelectBook: (book: CatalogBook) => void;
   onPlayLibraryItem: (itemId: string) => void;
   onToggleSave: (book: CatalogBook) => void;
-  onPlayQueueItem?: (item: PlayQueueItem) => void;
+  onDismissGrab: (item: SavedBook, job: GrabJob) => void;
+  onSelectQueueItem?: (item: PlayQueueItem) => void;
   onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
   onRemoveFromQueue?: (bookId: string) => void;
   onClearQueue?: () => void;
@@ -78,7 +80,8 @@ export function SavedView({
   onSelectBook,
   onPlayLibraryItem,
   onToggleSave,
-  onPlayQueueItem,
+  onDismissGrab,
+  onSelectQueueItem,
   onReorderQueue,
   onRemoveFromQueue,
   onClearQueue,
@@ -106,9 +109,10 @@ export function SavedView({
                 grab.status === 'downloading' ||
                 grab.status === 'processing';
               return (
-                <div
+                <SwipeToRemove
                   key={`grab-${item.id}`}
                   className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3.5 space-y-2.5"
+                  onRemove={() => onDismissGrab(item, grab)}
                 >
                   <div className="flex items-center gap-3">
                     <button
@@ -150,6 +154,14 @@ export function SavedView({
                         Play
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => onDismissGrab(item, grab)}
+                      aria-label={`Remove ${item.book.title} from Imports & Ready to Play`}
+                      className="w-9 h-9 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-red-400 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
 
                   {inProgress && (
@@ -168,7 +180,7 @@ export function SavedView({
                       />
                     </div>
                   )}
-                </div>
+                </SwipeToRemove>
               );
             })}
           </div>
@@ -205,7 +217,7 @@ export function SavedView({
         ) : (
           <PlayQueueList
             queue={queue}
-            onPlayQueueItem={onPlayQueueItem}
+            onSelectQueueItem={onSelectQueueItem}
             onReorderQueue={onReorderQueue}
             onRemoveFromQueue={onRemoveFromQueue}
             itemSurfaceClassName="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 flex items-center gap-2.5"
@@ -230,9 +242,10 @@ export function SavedView({
         ) : (
           <div className="space-y-2.5">
             {bookmarkedItems.map((item) => (
-              <div
+              <SwipeToRemove
                 key={`bm-${item.id}`}
                 className="flex items-center gap-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3"
+                onRemove={() => onToggleSave(item.book)}
               >
                 <button
                   type="button"
@@ -273,7 +286,7 @@ export function SavedView({
                 >
                   <Bookmark className="w-4 h-4 fill-current" />
                 </button>
-              </div>
+              </SwipeToRemove>
             ))}
           </div>
         )}

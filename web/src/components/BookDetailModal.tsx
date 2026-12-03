@@ -36,6 +36,7 @@ function formatReleaseDate(value: string): string {
 
 interface Props {
   book: CatalogBook;
+  initialEdition?: Edition;
   activeGrab: GrabJob | null;
   onClose: () => void;
   onPlayLibraryItem: (itemId: string) => void;
@@ -63,6 +64,7 @@ interface Props {
 
 export function BookDetailModal({
   book,
+  initialEdition,
   activeGrab,
   onClose,
   onPlayLibraryItem,
@@ -84,15 +86,20 @@ export function BookDetailModal({
   downloadProgress = 0,
   onProgressUpdated,
 }: Props) {
-  const [selectedIdx, setSelectedIdx] = useState(0);
+  const bookEditions = book.editions.length > 0 ? book.editions : [book.defaultEdition];
+  const initialEditionIndex = initialEdition
+    ? bookEditions.findIndex((edition) => edition.primaryAsin === initialEdition.primaryAsin)
+    : 0;
+  const editions = initialEdition && initialEditionIndex === -1
+    ? [initialEdition, ...bookEditions]
+    : bookEditions;
+  const [selectedIdx, setSelectedIdx] = useState(Math.max(0, initialEditionIndex));
   const [progressBusy, setProgressBusy] = useState<'finish' | 'reset' | null>(
     null
   );
   const [progressNotice, setProgressNotice] = useState<string | null>(null);
   const [progressError, setProgressError] = useState<string | null>(null);
 
-  const editions =
-    book.editions.length > 0 ? book.editions : [book.defaultEdition];
   const selected = editions[selectedIdx] ?? book.defaultEdition;
 
   const resolvedItemId = selected.libraryItemId ?? book.libraryItemId;

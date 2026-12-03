@@ -46,7 +46,11 @@ function bindSavedGrabUpdates(
   let unsubscribe: (() => void) | null = null;
   unsubscribe = orchestrator.subscribe(jobId, (updated) => {
     try {
-      savedStore.upsertGrab(userId, targetBook, updated);
+      if (!savedStore.updateGrab(userId, targetBook, updated)) {
+        finished = true;
+        unsubscribe?.();
+        return;
+      }
     } catch {
       finished = true;
       unsubscribe?.();
@@ -99,7 +103,7 @@ export function registerJobRoutes(
 
       if (savedStore) {
         const userId = request.session!.user.id;
-        savedStore.upsertGrab(userId, targetBook, job);
+        savedStore.startGrab(userId, targetBook, job);
         bindSavedGrabUpdates(
           orchestrator,
           savedStore,

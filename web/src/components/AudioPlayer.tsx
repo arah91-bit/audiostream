@@ -64,7 +64,7 @@ interface Props {
   onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
   onRemoveFromQueue?: (bookId: string) => void;
   onClearQueue?: () => void;
-  onPlayQueueItem?: (item: PlayQueueItem) => void;
+  onSelectQueueItem?: (item: PlayQueueItem) => void;
   onNearEnd?: (info: { globalTime: number; duration: number }) => void;
   onBookEnded?: () => void;
   onSelectAuthor?: (author: string) => void;
@@ -157,7 +157,7 @@ export function AudioPlayer({
   onReorderQueue,
   onRemoveFromQueue,
   onClearQueue,
-  onPlayQueueItem,
+  onSelectQueueItem,
   onNearEnd,
   onBookEnded,
   onSelectAuthor,
@@ -993,9 +993,9 @@ export function AudioPlayer({
                 ) : (
                   <PlayQueueList
                     queue={queue}
-                    onPlayQueueItem={(item) => {
-                      onPlayQueueItem?.(item);
+                    onSelectQueueItem={(item) => {
                       setShowQueue(false);
+                      onSelectQueueItem?.(item);
                     }}
                     onReorderQueue={onReorderQueue}
                     onRemoveFromQueue={onRemoveFromQueue}

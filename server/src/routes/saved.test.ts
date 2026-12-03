@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { CatalogBook, PlaybackSession } from '@audiostream/shared';
+import type { CatalogBook, GrabJob, PlaybackSession } from '@audiostream/shared';
 import { buildApp } from '../app.js';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
+import { SavedStore } from '../db/saved-store.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
 
 function makeTestConfig(): AppConfig {
@@ -372,6 +373,60 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       isBookmarked: true,
       unstartedGrab: null,
     });
+  });
+
+  it('dismisses imports without dropping bookmarks or restoring dismissed jobs from stale updates', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+
+    const store = new SavedStore(db);
+    const headers = { cookie: authCookie(config, 'alice') };
+    const book = makeBook();
+    const job: GrabJob = {
+      id: 'grab-B003ZWFO7E',
+      title: book.title,
+      asins: book.defaultEdition.asins,
+      status: 'ready',
+      progress: 100,
+      message: null,
+      libraryItemId: 'abs-item-88',
+    };
+    store.bookmark('alice', book);
+    const stale = store.upsertGrab('alice', book, job);
+    store.upsertGrab('bob', book, job);
+
+    const url = `/api/saved/${encodeURIComponent(book.id)}/imports/${job.id}`;
+    expect((await app.inject({ method: 'DELETE', url })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'DELETE', url, headers })).statusCode).toBe(200);
+    expect(store.updateGrab('alice', book, job)).toBe(false);
+    expect(store.get('bob', book.id)?.unstartedGrab).toEqual(job);
+
+    const sync = (saved: object) => app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers,
+      payload: { saved },
+    });
+    const synced = await sync({
+      items: [{ ...stale, updatedAt: Date.now() + 1000 }],
+    });
+    expect(synced.statusCode).toBe(200);
+    expect(synced.json().saved).toMatchObject([
+      { id: book.id, isBookmarked: true, unstartedGrab: null },
+    ]);
+
+    store.startGrab('alice', book, job);
+    expect(store.updateGrab('alice', book, job)).toBe(true);
+    store.unbookmark('alice', book.id);
+    const offlineDismissal = await sync({
+      items: [],
+      dismissedGrabs: [{ bookId: book.id, jobId: job.id }],
+    });
+    expect(offlineDismissal.statusCode).toBe(200);
+    expect(offlineDismissal.json().saved).toEqual([]);
+    expect(store.updateGrab('alice', book, job)).toBe(false);
   });
 
   it('reconciles stale processing unstartedGrab in GET /api/saved and POST /api/sync after BFF restart without regressing ready state', async () => {

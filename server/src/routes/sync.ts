@@ -85,21 +85,28 @@ export function registerSyncRoutes(
             stores.savedStore.unbookmark(userId, del.bookId, del.deletedAt);
           }
         }
+
+        for (const dismissal of body.saved.dismissedGrabs ?? []) {
+          if (
+            typeof dismissal?.bookId !== 'string' ||
+            typeof dismissal.jobId !== 'string'
+          ) continue;
+          stores.savedStore.dismissGrab(userId, dismissal.bookId, dismissal.jobId);
+        }
       }
 
-      const rawSaved = stores.savedStore.list(userId);
-      const saved = orchestrator
-        ? await orchestrator.reconcileSavedItems(
-            rawSaved,
-            (book, job) => stores.savedStore.upsertGrab(userId, book, job),
-            request.session!.absToken
-          )
-        : rawSaved;
+      if (orchestrator) {
+        await orchestrator.reconcileSavedItems(
+          stores.savedStore.list(userId),
+          (book, job) => stores.savedStore.updateGrab(userId, book, job),
+          request.session!.absToken
+        );
+      }
 
       return {
         preferences,
         queue,
-        saved,
+        saved: stores.savedStore.list(userId),
         syncedAt: Date.now(),
       };
     }

@@ -109,6 +109,11 @@ export const api = {
       `/api/saved/${encodeURIComponent(bookId)}`,
       { method: 'DELETE' }
     ),
+  dismissSavedGrab: (bookId: string, jobId: string) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/saved/${encodeURIComponent(bookId)}/imports/${encodeURIComponent(jobId)}`,
+      { method: 'DELETE' }
+    ),
   startPlay: (itemId: string) =>
     jsonFetch<{ session: PlaybackSession }>(`/api/player/${itemId}/play`, {
       method: 'POST',

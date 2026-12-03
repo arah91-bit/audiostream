@@ -1,6 +1,7 @@
 import type {
   PlayQueueState,
   SavedBook,
+  SavedGrabDismissal,
   SavedSyncDeletion,
   SyncReconcileResponse,
   UserPreferences,
@@ -30,6 +31,7 @@ export async function flushOfflineSync({
   const mutations = readOfflineMutations(userId);
   const remaining: OfflineMutation[] = [];
   const deleted: SavedSyncDeletion[] = [];
+  const dismissedGrabs: SavedGrabDismissal[] = [];
 
   for (const mutation of mutations) {
     if (mutation.type === 'playback_progress') {
@@ -77,6 +79,8 @@ export async function flushOfflineSync({
         bookId: mutation.bookId,
         deletedAt: mutation.timestamp,
       });
+    } else if (mutation.type === 'dismiss_grab') {
+      dismissedGrabs.push({ bookId: mutation.bookId, jobId: mutation.jobId });
     }
   }
 
@@ -86,6 +90,7 @@ export async function flushOfflineSync({
     saved: {
       items: saved,
       ...(deleted.length > 0 ? { deleted } : {}),
+      ...(dismissedGrabs.length > 0 ? { dismissedGrabs } : {}),
     },
   });
 

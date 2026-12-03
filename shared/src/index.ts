@@ -383,12 +383,18 @@ export interface SavedSyncDeletion {
   deletedAt: number;
 }
 
+export interface SavedGrabDismissal {
+  bookId: string;
+  jobId: string;
+}
+
 export interface SyncReconcileRequest {
   preferences?: UserPreferences;
   queue?: PlayQueueState;
   saved?: {
     items: SavedBook[];
     deleted?: SavedSyncDeletion[];
+    dismissedGrabs?: SavedGrabDismissal[];
   };
 }
 

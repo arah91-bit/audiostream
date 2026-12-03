@@ -172,9 +172,19 @@ export function App() {
   const searchRequestIdRef = useRef(0);
   const prevSearchQueryRef = useRef('');
 
-  const [selectedBook, setSelectedBook] = useState<CatalogBook | null>(null);
+  const [bookDetail, setBookDetail] = useState<{
+    book: CatalogBook;
+    queuedEdition?: Edition;
+  } | null>(null);
+  const selectedBook = bookDetail?.book ?? null;
+  function setSelectedBook(book: CatalogBook | null) {
+    setBookDetail(book ? { book } : null);
+  }
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
   const [queue, setQueue] = useState<PlayQueueItem[]>([]);
+  const selectedQueueItem = bookDetail?.queuedEdition
+    ? queue.find((item) => item.book.id === bookDetail.book.id)
+    : undefined;
   const [queueOverridden, setQueueOverridden] = useState(false);
   const [queueUpdatedAt, setQueueUpdatedAt] = useState(0);
   const [downloads, setDownloads] = useState<OfflineDownloadRecord[]>([]);
@@ -239,6 +249,17 @@ export function App() {
   queueRef.current = queue;
   const savedItemsRef = useRef<SavedBook[]>(savedItems);
   savedItemsRef.current = savedItems;
+  const dismissedGrabsRef = useRef(new Map<string, string>());
+  const withoutDismissedGrabs = useCallback(
+    (items: SavedBook[]) => items.flatMap((item) => {
+      if (
+        !item.unstartedGrab ||
+        dismissedGrabsRef.current.get(item.id) !== item.unstartedGrab.id
+      ) return [item];
+      return item.isBookmarked ? [{ ...item, unstartedGrab: null }] : [];
+    }),
+    []
+  );
   const queueOverriddenRef = useRef<boolean>(queueOverridden);
   queueOverriddenRef.current = queueOverridden;
   const preGrabbedBookIdsRef = useRef<Set<string>>(new Set());
@@ -287,14 +308,14 @@ export function App() {
       setQueue(reconciled.queue.items);
       setQueueOverridden(reconciled.queue.overridden);
       setQueueUpdatedAt(reconciled.queue.updatedAt);
-      setSavedItems(reconciled.saved);
+      setSavedItems(withoutDismissedGrabs(reconciled.saved));
       setPendingSyncCount(readOfflineMutations(user.id).length);
     } catch {
       // Will retry on next reconnect or manual sync
     } finally {
       setSyncingPrefs(false);
     }
-  }, [user, preferences, queueUpdatedAt, savedItems]);
+  }, [user, preferences, queueUpdatedAt, savedItems, withoutDismissedGrabs]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -335,12 +356,19 @@ export function App() {
   useEffect(() => {
     if (!user) return;
     const snap = readOfflineSnapshot(user.id);
+    const pending = readOfflineMutations(user.id);
+    for (const mutation of pending) {
+      if (mutation.type === 'dismiss_grab') {
+        dismissedGrabsRef.current.set(mutation.bookId, mutation.jobId);
+      }
+    }
+    const cachedSaved = withoutDismissedGrabs(snap.saved);
     if (snap.preferences) {
       setPreferences(snap.preferences);
       applyTheme(snap.preferences.theme);
     }
     if (snap.home) setHome(snap.home);
-    if (snap.saved.length > 0) setSavedItems(snap.saved);
+    if (snap.saved.length > 0) setSavedItems(cachedSaved);
     if (snap.queue.items.length > 0 || snap.queue.updatedAt > 0) {
       setQueue(snap.queue.items);
       setQueueOverridden(snap.queue.overridden);
@@ -350,7 +378,6 @@ export function App() {
     setDownloads(snap.downloads);
     void refreshStorageUsage(snap.downloads);
 
-    const pending = readOfflineMutations(user.id);
     setPendingSyncCount(pending.length);
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -364,7 +391,7 @@ export function App() {
         userId: user.id,
         preferences: snap.preferences ?? preferences,
         queue: snap.queue,
-        saved: snap.saved,
+        saved: cachedSaved,
       })
         .then((reconciled) => {
           setPreferences(reconciled.preferences);
@@ -372,8 +399,9 @@ export function App() {
           setQueue(reconciled.queue.items);
           setQueueOverridden(reconciled.queue.overridden);
           setQueueUpdatedAt(reconciled.queue.updatedAt);
-          setSavedItems(reconciled.saved);
-          resumePendingSavedGrab(reconciled.saved);
+          const items = withoutDismissedGrabs(reconciled.saved);
+          setSavedItems(items);
+          resumePendingSavedGrab(items);
           setPendingSyncCount(readOfflineMutations(user.id).length);
         })
         .catch(() => {});
@@ -382,7 +410,7 @@ export function App() {
       api
         .getSaved()
         .then((res) => {
-          const items = res.items ?? [];
+          const items = withoutDismissedGrabs(res.items ?? []);
           setSavedItems(items);
           resumePendingSavedGrab(items);
         })
@@ -405,7 +433,7 @@ export function App() {
       .catch(() => {})
       .finally(() => setLoadingHome(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, loadPreferencesFromServer, refreshStorageUsage]);
+  }, [user, loadPreferencesFromServer, refreshStorageUsage, withoutDismissedGrabs]);
 
   useEffect(() => {
     if (!user) return;
@@ -983,14 +1011,19 @@ export function App() {
     }
   }
 
+  function handleSelectQueueItem(item: PlayQueueItem) {
+    setPlayerExpanded(false);
+    setBookDetail({ book: item.book, queuedEdition: item.edition });
+  }
+
   function handlePlayQueueItem(
     item: PlayQueueItem,
-    options?: { expandPlayer?: boolean }
+    options?: { expandPlayer?: boolean; libraryItemId?: string }
   ) {
     setQueue((prev) => prev.filter((q) => q.book.id !== item.book.id));
     void api.removeFromQueue(item.book.id, true).catch(() => {});
 
-    const resolvedId = item.book.libraryItemId ?? item.edition.libraryItemId;
+    const resolvedId = options?.libraryItemId ?? item.book.libraryItemId ?? item.edition.libraryItemId;
     if (resolvedId) {
       void playLibraryItem(resolvedId, item.book, {
         skipAutoSeries: true,
@@ -1000,7 +1033,7 @@ export function App() {
     }
 
     const existingGrab = savedItemsRef.current.find(
-      (s) => s.id === item.book.id
+      (s) => s.id === item.book.id && s.unstartedGrab?.asins[0] === item.edition.primaryAsin
     )?.unstartedGrab;
     if (existingGrab && existingGrab.status !== 'failed') {
       if (existingGrab.status === 'ready' && existingGrab.libraryItemId) {
@@ -1071,9 +1104,10 @@ export function App() {
       }
       try {
         const res = await api.unsaveBook(book.id);
+        const items = withoutDismissedGrabs(res.item ? [res.item] : []);
         setSavedItems((prev) => {
           const rest = prev.filter((item) => item.id !== book.id);
-          return res.item ? [res.item, ...rest] : rest;
+          return [...items, ...rest];
         });
       } catch (err) {
         if (user && isOfflineOrNetworkError(err)) {
@@ -1126,8 +1160,9 @@ export function App() {
 
     try {
       const res = await api.saveBook(book);
+      const items = withoutDismissedGrabs([res.item]);
       setSavedItems((prev) => [
-        res.item,
+        ...items,
         ...prev.filter((item) => item.id !== book.id),
       ]);
     } catch (err) {
@@ -1140,6 +1175,42 @@ export function App() {
         });
         setPendingSyncCount(next.length);
       }
+    }
+  }
+
+  async function handleDismissSavedGrab(item: SavedBook, job: GrabJob) {
+    const { id: bookId } = item;
+    if (dismissedGrabsRef.current.get(bookId) === job.id) return;
+    dismissedGrabsRef.current.set(bookId, job.id);
+    setSavedItems((prev) => withoutDismissedGrabs(prev));
+
+    try {
+      await api.dismissSavedGrab(bookId, job.id);
+    } catch (err) {
+      if (user && isOfflineOrNetworkError(err)) {
+        const timestamp = Date.now();
+        const next = enqueueOfflineMutation(user.id, {
+          id: `dismiss-grab-${bookId}-${timestamp}`,
+          type: 'dismiss_grab',
+          bookId,
+          jobId: job.id,
+          timestamp,
+        });
+        setPendingSyncCount(next.length);
+        return;
+      }
+      if (dismissedGrabsRef.current.get(bookId) !== job.id) return;
+      dismissedGrabsRef.current.delete(bookId);
+      setSavedItems((prev) => {
+        const existing = prev.find((saved) => saved.id === bookId);
+        if (!existing) return [{ ...item, unstartedGrab: job }, ...prev];
+        if (existing.unstartedGrab) return prev;
+        return prev.map((saved) =>
+          saved.id === bookId ? { ...saved, unstartedGrab: job } : saved
+        );
+      });
+      setNotice('Could not remove the import. Try again.');
+      setTimeout(() => setNotice(null), 2500);
     }
   }
 
@@ -1261,6 +1332,7 @@ export function App() {
   }
 
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
+    if (dismissedGrabsRef.current.get(book.id) === job.id) return;
     const now = Date.now();
     const enrichedBook: CatalogBook =
       job.libraryItemId && !book.libraryItemId
@@ -1384,22 +1456,24 @@ export function App() {
         if (!background) {
           setActiveGrab(null);
         }
-        setSelectedBook((prev) =>
-          prev && prev.id === targetBook.id
+        setBookDetail((prev) =>
+          prev?.book.id === targetBook.id
             ? {
                 ...prev,
-                inLibrary: true,
-                libraryItemId: resolvedId,
-                defaultEdition: {
-                  ...prev.defaultEdition,
-                  libraryItemId:
-                    prev.defaultEdition.libraryItemId ?? resolvedId,
+                book: {
+                  ...prev.book,
+                  inLibrary: true,
+                  libraryItemId: resolvedId,
+                  defaultEdition: {
+                    ...prev.book.defaultEdition,
+                    libraryItemId: prev.book.defaultEdition.libraryItemId ?? resolvedId,
+                  },
+                  editions: prev.book.editions.map((ed) =>
+                    ed.primaryAsin === updated.asins[0]
+                      ? { ...ed, libraryItemId: resolvedId }
+                      : ed
+                  ),
                 },
-                editions: prev.editions.map((ed) =>
-                  ed.primaryAsin === updated.asins[0]
-                    ? { ...ed, libraryItemId: resolvedId }
-                    : ed
-                ),
               }
             : prev
         );
@@ -1522,6 +1596,7 @@ export function App() {
 
     try {
       const { job } = await api.startGrab(title, edition.asins, targetBook);
+      dismissedGrabsRef.current.delete(targetBook.id);
       if (!background) {
         setActiveGrab(job);
       }
@@ -1551,6 +1626,7 @@ export function App() {
       cleanup();
     }
     preGrabCleanupsRef.current.clear();
+    dismissedGrabsRef.current.clear();
     await api.logout().catch(() => {});
     setUser(null);
     setHome(null);
@@ -1866,7 +1942,8 @@ export function App() {
             onSelectBook={setSelectedBook}
             onPlayLibraryItem={(id) => void playLibraryItem(id)}
             onToggleSave={(b) => void handleToggleSave(b)}
-            onPlayQueueItem={(item) => handlePlayQueueItem(item)}
+            onDismissGrab={(item, job) => void handleDismissSavedGrab(item, job)}
+            onSelectQueueItem={handleSelectQueueItem}
             onReorderQueue={(next) => void handleReorderQueue(next)}
             onRemoveFromQueue={(id) => void handleRemoveFromQueue(id)}
             onClearQueue={() => void handleClearQueue()}
@@ -1905,13 +1982,25 @@ export function App() {
 
       {selectedBook && (
         <BookDetailModal
+          key={selectedBook.id}
           book={selectedBook}
+          initialEdition={bookDetail?.queuedEdition}
           activeGrab={activeGrab}
           onClose={() => setSelectedBook(null)}
-          onPlayLibraryItem={(id) => void playLibraryItem(id, selectedBook)}
-          onGrabEdition={(title, ed) =>
-            void handleGrabEdition(title, ed, selectedBook)
-          }
+          onPlayLibraryItem={(id) => {
+            if (selectedQueueItem) {
+              handlePlayQueueItem(selectedQueueItem, { libraryItemId: id });
+            } else {
+              void playLibraryItem(id, selectedBook);
+            }
+          }}
+          onGrabEdition={(title, ed) => {
+            if (selectedQueueItem) {
+              handlePlayQueueItem({ ...selectedQueueItem, edition: ed });
+            } else {
+              void handleGrabEdition(title, ed, selectedBook);
+            }
+          }}
           onImportAndSave={(title, ed) => {
             if (
               !savedItems.some(
@@ -1972,7 +2061,7 @@ export function App() {
           onReorderQueue={(next) => void handleReorderQueue(next)}
           onRemoveFromQueue={(id) => void handleRemoveFromQueue(id)}
           onClearQueue={() => void handleClearQueue()}
-          onPlayQueueItem={handlePlayQueueItem}
+          onSelectQueueItem={handleSelectQueueItem}
           onNearEnd={handleNearEnd}
           onBookEnded={handleBookEnded}
           onSelectAuthor={(author) => {

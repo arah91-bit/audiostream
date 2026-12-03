@@ -1832,6 +1832,70 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     pushStateSpy.mockRestore();
   });
 
+  it('opens a queued book’s details in Saved and waits for Play before advancing the queue', async () => {
+    const book = makeSeriesBook('cat-1', 'The Way of Kings', '1', 'item-99');
+    const { fetchMock, getQueueState } = stubQueueFetch({
+      items: [{ book, edition: book.defaultEdition, addedAt: 1000, source: 'manual' }],
+      overridden: true,
+      updatedAt: 1000,
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText('Mistborn: The Final Empire');
+    await user.click(screen.getByRole('button', { name: /^Saved$/i }));
+    const queueSection = await screen.findByRole('region', { name: /Play Queue/i });
+    await user.click(within(queueSection).getByRole('button', { name: /The Way of Kings.*In Library/i }));
+
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/player/item-99/play', expect.anything());
+    expect(getQueueState().items).toHaveLength(1);
+    const details = screen.getByRole('dialog', { name: book.title });
+    expect(within(details).getByRole('heading', { name: 'Synopsis' })).toBeInTheDocument();
+
+    await user.click(within(details).getByRole('button', { name: 'Play' }));
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    expect(getQueueState().items).toHaveLength(0);
+  });
+
+  it('opens the queued edition from Now Playing without interrupting the current book', async () => {
+    const book = makeSeriesBook('cat-2', 'Words of Radiance', '2', null);
+    const edition = {
+      ...book.defaultEdition,
+      primaryAsin: 'ASIN-QUEUED-EDITION',
+      asins: ['ASIN-QUEUED-EDITION'],
+      isGraphicAudio: true,
+    };
+    book.editions.push(edition);
+    const { grabCalls, getQueueState } = stubQueueFetch({
+      items: [{ book, edition, addedAt: 1000, source: 'manual' }],
+      overridden: true,
+      updatedAt: 1000,
+    });
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /The Way of Kings/i }));
+    const currentBook = screen.getByRole('dialog', { name: 'The Way of Kings' });
+    await user.click(within(currentBook).getByRole('button', { name: 'Play' }));
+    const player = await screen.findByRole('dialog', { name: 'Now Playing' });
+    const audio = container.querySelector('audio');
+    expect(audio).toBeInTheDocument();
+
+    await user.click(within(player).getByRole('button', { name: /^queue/i }));
+    const queueSheet = screen.getByRole('dialog', { name: 'Play Queue' });
+    await user.click(within(queueSheet).getByRole('button', { name: /Words of Radiance.*On Demand/i }));
+
+    expect(grabCalls).toHaveLength(0);
+    expect(getQueueState().items).toHaveLength(1);
+    expect(container.querySelector('audio')).toBe(audio);
+    const details = screen.getByRole('dialog', { name: book.title });
+    expect(within(details).getByText('ASIN-QUEUED-EDITION')).toBeInTheDocument();
+
+    await user.click(within(details).getByRole('button', { name: 'Import & Play' }));
+    expect(grabCalls).toEqual([{ title: book.title, asins: edition.asins }]);
+    expect(getQueueState().items).toHaveLength(0);
+  });
+
   it('displays Play Queue in the Saved section and allows reordering, removing, and clearing', async () => {
     const wayOfKings = makeSeriesBook('cat-1', 'The Way of Kings', '1', 'item-99');
     const wordsOfRadiance = makeSeriesBook('cat-2', 'Words of Radiance', '2', null);

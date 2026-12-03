@@ -193,25 +193,12 @@ export class GrabOrchestrator {
    */
   async reconcileSavedItems(
     items: SavedBook[],
-    onUpdate: (book: CatalogBook, job: GrabJob) => SavedBook,
+    onUpdate: (book: CatalogBook, job: GrabJob) => void,
     absToken?: string
-  ): Promise<SavedBook[]> {
-    const hasPending = items.some(
-      (item) =>
-        item.unstartedGrab !== null &&
-        !isTerminalGrabStatus(item.unstartedGrab.status)
-    );
-    if (!hasPending) {
-      return items;
-    }
-
-    const next: SavedBook[] = [];
+  ): Promise<void> {
     for (const item of items) {
       const grab = item.unstartedGrab;
-      if (!grab || isTerminalGrabStatus(grab.status)) {
-        next.push(item);
-        continue;
-      }
+      if (!grab || isTerminalGrabStatus(grab.status)) continue;
 
       try {
         const resolved = await this.resolveOrRehydrateJob(grab.id, {
@@ -225,15 +212,12 @@ export class GrabOrchestrator {
             resolved.progress !== grab.progress ||
             resolved.libraryItemId !== grab.libraryItemId)
         ) {
-          next.push(onUpdate(item.book, resolved));
-        } else {
-          next.push(item);
+          onUpdate(item.book, resolved);
         }
       } catch {
-        next.push(item);
+        // Keep the saved status when the import cannot be checked.
       }
     }
-    return next;
   }
 
   private async inspectRemoteGrabState(

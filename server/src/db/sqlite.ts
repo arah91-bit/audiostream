@@ -43,6 +43,13 @@ export function openDatabase(dbPath: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_saved_books_user_grab_item
       ON saved_books (user_id, grab_library_item_id);
 
+    CREATE TABLE IF NOT EXISTS dismissed_grabs (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      job_id TEXT NOT NULL,
+      PRIMARY KEY (user_id, book_id, job_id)
+    );
+
     CREATE TABLE IF NOT EXISTS play_queue (
       user_id TEXT NOT NULL,
       book_id TEXT NOT NULL,

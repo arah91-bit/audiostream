@@ -31,6 +31,13 @@ export type OfflineMutation =
     }
   | {
       id: string;
+      type: 'dismiss_grab';
+      bookId: string;
+      jobId: string;
+      timestamp: number;
+    }
+  | {
+      id: string;
       type: 'queue_replace';
       items: PlayQueueItem[];
       overridden: boolean;

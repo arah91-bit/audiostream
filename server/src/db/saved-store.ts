@@ -84,10 +84,19 @@ export class SavedStore {
     return this.get(userId, book.id)!;
   }
 
-  reconcileUpsert(userId: string, item: SavedBook): SavedBook {
+  reconcileUpsert(userId: string, item: SavedBook): void {
     const existing = this.get(userId, item.id);
     const existingGrab = existing?.unstartedGrab ?? null;
-    const incomingGrab = item.unstartedGrab;
+    let incomingGrab = item.unstartedGrab;
+    if (incomingGrab) {
+      const dismissed = this.db.prepare(
+        'SELECT 1 FROM dismissed_grabs WHERE user_id = ? AND book_id = ? AND job_id = ?'
+      ).get(userId, item.id, incomingGrab.id);
+      if (dismissed) {
+        if (!item.isBookmarked) return;
+        incomingGrab = null;
+      }
+    }
 
     // Never regress a server-resolved 'ready' grab back to a non-terminal client snapshot
     const preserveReadyGrab =
@@ -132,7 +141,6 @@ export class SavedStore {
         item.savedAt,
         item.updatedAt
       );
-    return this.get(userId, item.id)!;
   }
 
   unbookmark(
@@ -193,6 +201,52 @@ export class SavedStore {
     return this.get(userId, book.id)!;
   }
 
+  startGrab(userId: string, book: CatalogBook, job: GrabJob): void {
+    this.upsertGrab(userId, book, job);
+    this.db.prepare(
+      'DELETE FROM dismissed_grabs WHERE user_id = ? AND book_id = ? AND job_id = ?'
+    ).run(userId, book.id, job.id);
+  }
+
+  updateGrab(userId: string, book: CatalogBook, job: GrabJob): boolean {
+    if (this.get(userId, book.id)?.unstartedGrab?.id !== job.id) return false;
+    this.upsertGrab(userId, book, job);
+    return true;
+  }
+
+  dismissGrab(userId: string, bookId: string, jobId: string): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.get(userId, bookId);
+      if (existing?.unstartedGrab?.id === jobId) {
+        this.db.prepare(
+          'INSERT OR IGNORE INTO dismissed_grabs (user_id, book_id, job_id) VALUES (?, ?, ?)'
+        ).run(userId, bookId, jobId);
+        this.clearUnstartedGrab(userId, bookId, existing.isBookmarked);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  private clearUnstartedGrab(userId: string, bookId: string, bookmarked: boolean): void {
+    if (bookmarked) {
+      this.db
+        .prepare(
+          `UPDATE saved_books
+           SET grab_job_id = NULL, grab_job_json = NULL, grab_library_item_id = NULL, updated_at = ?
+           WHERE user_id = ? AND book_id = ?`
+        )
+        .run(Date.now(), userId, bookId);
+    } else {
+      this.db
+        .prepare('DELETE FROM saved_books WHERE user_id = ? AND book_id = ?')
+        .run(userId, bookId);
+    }
+  }
+
   clearUnstartedGrabByLibraryItemId(
     userId: string,
     libraryItemId: string
@@ -208,23 +262,8 @@ export class SavedStore {
       'user_id' | 'book_id' | 'is_bookmarked'
     >[];
 
-    if (rows.length === 0) return;
-
-    const now = Date.now();
     for (const row of rows) {
-      if (row.is_bookmarked === 1) {
-        this.db
-          .prepare(
-            `UPDATE saved_books
-             SET grab_job_id = NULL, grab_job_json = NULL, grab_library_item_id = NULL, updated_at = ?
-             WHERE user_id = ? AND book_id = ?`
-          )
-          .run(now, userId, row.book_id);
-      } else {
-        this.db
-          .prepare(`DELETE FROM saved_books WHERE user_id = ? AND book_id = ?`)
-          .run(userId, row.book_id);
-      }
+      this.clearUnstartedGrab(userId, row.book_id, row.is_bookmarked === 1);
     }
   }
 }
