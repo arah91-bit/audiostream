@@ -28,6 +28,7 @@ function authCookie(config: AppConfig, userId: string, username = 'alice'): stri
   const sealed = sealSession(
     {
       absToken: `token-${userId}`,
+      absServer: config.absUrl,
       user: { id: userId, username, type: 'user' },
     },
     config.sessionSecret

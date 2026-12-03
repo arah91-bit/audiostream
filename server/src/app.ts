@@ -42,6 +42,7 @@ const { version } = JSON.parse(
 
 export interface BuildAppOptions {
   config?: AppConfig;
+  initialInstallationSettings?: Readonly<Record<string, string>>;
   db?: DatabaseSync;
   abs?: AbsClient;
   spokarr?: SpokarrClient;
@@ -85,11 +86,12 @@ export async function buildApp(
     (diagnostic) => app.log.warn(diagnostic, 'Rejected installation configuration'),
     undefined,
     [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection],
-    undefined,
+    options.initialInstallationSettings,
     (settings) => app.log.info({ settings }, 'Restart AudioStream to apply these settings'),
   );
   await configuration.initialize();
   config.sessionSecret = configuration.snapshot().sessionSecret;
+  config.legacyAbsSessionServer = configuration.legacyAbsUrl();
   config.listenerUrl = configuration.snapshot().listenerUrl;
   configuration.subscribe((settings) => {
     config.listenerUrl = settings.listenerUrl;

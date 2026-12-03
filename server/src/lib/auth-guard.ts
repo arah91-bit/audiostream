@@ -19,7 +19,9 @@ declare module 'fastify' {
 }
 
 export function matchesSessionServer(session: SessionPayload, config: AppConfig): boolean {
-  return !config.absSessionServer || (session.absServer ?? config.absUrl) === config.absSessionServer();
+  if (!config.absSessionServer) return true;
+  const server = session.absServer ?? config.legacyAbsSessionServer;
+  return Boolean(server) && server === config.absSessionServer();
 }
 
 export function setSessionCookie(

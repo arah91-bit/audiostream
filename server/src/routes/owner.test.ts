@@ -16,7 +16,7 @@ let config: ReturnType<typeof loadConfig>;
 
 beforeEach(async () => {
   directory = mkdtempSync(join(tmpdir(), 'audiostream-owner-'));
-  config = { ...loadConfig(), dbPath: join(directory, 'audiostream.db') };
+  config = { ...loadConfig(), absUrl: 'http://books.test', dbPath: join(directory, 'audiostream.db') };
   app = await buildApp({ config });
 });
 
@@ -56,6 +56,7 @@ it('claims access once through the browser using a host-issued code', async () =
 it('establishes access locally while Audiobookshelf listener sessions stay unauthorized', async () => {
   const listener = sealSession({
     absToken: 'listener-token',
+    absServer: config.absUrl,
     user: { id: 'listener-1', username: 'listener', type: 'user' },
   }, config.sessionSecret);
   const cookie = SESSION_COOKIE_NAME + '=' + listener;
@@ -68,6 +69,7 @@ it('recovers owner access on a running server and preserves listener preferences
   const owner = 'Bearer ' + host('establish');
   const listener = sealSession({
     absToken: 'listener-token',
+    absServer: config.absUrl,
     user: { id: 'listener-1', username: 'listener', type: 'user' },
   }, config.sessionSecret);
   const listenerHeaders = { cookie: SESSION_COOKIE_NAME + '=' + listener };
@@ -367,6 +369,46 @@ it('persists listener sessions with the generated secret and reports when a repl
     user: { id: 'listener', username: 'listener', type: 'user' },
   }, fileReplacement);
   expect((await app.inject({ url: prefs.url, headers: { cookie: SESSION_COOKIE_NAME + '=' + rotated } })).statusCode).toBe(200);
+});
+
+it('keeps migrated listener cookies bound to the imported Audiobookshelf server across restarts', async () => {
+  const firstUrl = 'http://legacy-shelf.test';
+  const replacementUrl = 'http://replacement-shelf.test';
+  const secret = 'the-legacy-installation-session-secret';
+  const initialInstallationSettings = { absUrl: firstUrl, absLibraryId: 'library-one', sessionSecret: secret };
+  await app.close();
+  config = { ...loadConfig(), dbPath: join(directory, 'legacy', 'audiostream.db') };
+  app = await buildApp({ config, initialInstallationSettings });
+  const owner = { authorization: 'Bearer ' + host('establish') };
+  const listener = sealSession({
+    absToken: 'listener-token',
+    user: { id: 'listener', username: 'listener', type: 'user' },
+  }, secret);
+  const preferences = {
+    url: '/api/preferences',
+    headers: { cookie: SESSION_COOKIE_NAME + '=' + listener },
+  };
+  expect((await app.inject(preferences)).statusCode).toBe(200);
+
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    if (String(input) === replacementUrl + '/api/libraries/library-two') {
+      return Response.json({ id: 'library-two', mediaType: 'book' });
+    }
+    throw new Error('Unexpected upstream request');
+  });
+  const url = '/api/owner/configuration';
+  const changed = await app.inject({
+    method: 'PATCH', url, headers: owner,
+    payload: { absUrl: replacementUrl, absLibraryId: 'library-two', absApiKey: 'replacement-key' },
+  });
+  expect(changed.statusCode).toBe(200);
+
+  await app.close();
+  app = await buildApp({ config, initialInstallationSettings });
+  expect((await app.inject({ url, headers: owner })).json().settings).toMatchObject({
+    absUrl: replacementUrl, absLibraryId: 'library-two',
+  });
+  expect((await app.inject(preferences)).statusCode).toBe(401);
 });
 
 it('checks Pushbullet key replacements from both lanes and lets the owner disable alerts', async () => {

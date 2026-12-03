@@ -112,6 +112,7 @@ export class InstallationConfiguration {
   private readonly settings: Map<string, ConfigurationSetting>;
   private readonly defaults: Values;
   private active: Values;
+  private importedAbsUrl: string | undefined;
   private startup: Values | undefined;
   private persisted: Values = {};
   private diagnostic: ConfigurationView['diagnostic'] = null;
@@ -194,8 +195,8 @@ export class InstallationConfiguration {
     return resolve(this.directory!, '.installation.last-valid.json');
   }
 
-  private writeCheckpoint(values: Values, pending?: DocumentChange[]): void {
-    const raw = JSON.stringify({ values, pending }, null, 2) + '\n';
+  private writeCheckpoint(values: Values, pending?: DocumentChange[], bootstrap?: true): void {
+    const raw = JSON.stringify({ values, pending, bootstrap, importedAbsUrl: this.importedAbsUrl }, null, 2) + '\n';
     writeDocument(this.checkpoint, raw, 0o600);
   }
 
@@ -212,42 +213,61 @@ export class InstallationConfiguration {
     }
   }
 
+  private finishBootstrap(changes: DocumentChange[]): void {
+    for (const { file, before, after } of changes) {
+      if (readFile(this.filename(file)) === before) this.writeSource(file, after);
+    }
+  }
+
   private restoreCheckpoint(initialSettings: Readonly<Values>): void {
     try {
       const raw = readFile(this.checkpoint);
       if (raw !== undefined) {
-        let envelope: { values: unknown; pending?: DocumentChange[] };
+        let envelope: { values: unknown; pending?: DocumentChange[]; bootstrap?: true; importedAbsUrl?: unknown };
         try {
           envelope = JSON.parse(raw);
           if (!isObject(envelope) || (envelope.pending !== undefined &&
-            (!Array.isArray(envelope.pending) || !envelope.pending.every(isDocumentChange)))) {
+            (!Array.isArray(envelope.pending) || !envelope.pending.every(isDocumentChange))) ||
+            (envelope.bootstrap !== undefined && (envelope.bootstrap !== true || !envelope.pending))) {
             throw new Error();
           }
         } catch {
           throw new ConfigurationError(this.checkpoint, '(document)', 'The last valid configuration checkpoint could not be read.');
         }
         const saved = this.parseEntries(envelope.values, undefined, this.checkpoint);
+        if (envelope.importedAbsUrl !== undefined) {
+          this.importedAbsUrl = this.parseEntries({ absUrl: envelope.importedAbsUrl }, undefined, this.checkpoint).absUrl;
+        }
         this.apply(saved);
         if (envelope.pending) {
-          this.rollbackDocuments(envelope.pending);
+          if (envelope.bootstrap) this.finishBootstrap(envelope.pending);
+          else this.rollbackDocuments(envelope.pending);
           this.writeCheckpoint(saved);
         }
         return;
       }
 
       // Earlier releases stored independent per-file checkpoints.
-      const saved = this.parseEntries(initialSettings);
+      const saved: Values = {};
+      const sources = this.sources();
+      let hasSavedConfiguration = sources.some(({ raw }) => raw !== undefined);
       for (const file of this.files) {
         const path = resolve(this.directory!, `.${file}.last-valid`);
         const legacy = readFile(path);
-        if (legacy !== undefined) Object.assign(saved, this.parseDocument(legacy, file, path));
+        if (legacy !== undefined) {
+          hasSavedConfiguration = true;
+          Object.assign(saved, this.parseDocument(legacy, file, path));
+        }
+      }
+      if (!hasSavedConfiguration) {
+        Object.assign(saved, this.parseEntries(initialSettings));
+        this.importedAbsUrl = saved.absUrl;
       }
       const bootstrapSecret = this.defaults.sessionSecret;
       if (bootstrapSecret) saved.sessionSecret ??= bootstrapSecret;
       this.apply(saved);
       const changes: DocumentChange[] = [];
-      for (const file of this.files) {
-        const before = readFile(this.filename(file));
+      for (const { file, raw: before } of sources) {
         const values = this.valuesFor(file, saved);
         if (!Object.keys(values).length) continue;
         let supplied: Values;
@@ -260,7 +280,13 @@ export class InstallationConfiguration {
         if (Object.keys(values).every((name) => Object.hasOwn(supplied, name))) continue;
         changes.push({ file, before, after: documentFor({ ...values, ...supplied }) });
       }
-      this.commitDocuments(saved, changes);
+      if (changes.length) {
+        // A restart must complete the first import from the captured values even
+        // if the old environment has already been removed.
+        this.writeCheckpoint(saved, changes, true);
+        this.finishBootstrap(changes);
+      }
+      this.writeCheckpoint(saved);
     } catch (error) {
       this.reject(error);
     }
@@ -465,6 +491,10 @@ export class InstallationConfiguration {
 
   snapshot(): Readonly<Values> {
     return this.active;
+  }
+
+  legacyAbsUrl(): string | undefined {
+    return this.importedAbsUrl;
   }
 
   subscribe(listener: (settings: Readonly<Values>) => void): () => void {
