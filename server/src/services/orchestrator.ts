@@ -267,7 +267,8 @@ export class GrabOrchestrator {
           absToken,
           primaryAsin,
           title,
-          authors
+          authors,
+          asins.length > 1
         );
       }
     }
@@ -410,8 +411,9 @@ export class GrabOrchestrator {
             absId = await this.abs.findItemByAsinOrTitle(
               entry.absToken,
               primaryAsin,
-              entry.job.title,
-              entry.authors
+              bookInfo.title?.trim() || entry.job.title,
+              entry.authors,
+              entry.job.asins.length > 1
             );
           }
         }
