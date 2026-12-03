@@ -54,9 +54,17 @@ function sameMutation(left: OfflineMutation, right: OfflineMutation): boolean {
   return left.id === right.id && JSON.stringify(left) === JSON.stringify(right);
 }
 
+function isItemMutation(mutation: OfflineMutation): mutation is ItemMutation {
+  return (
+    mutation.type === 'playback_progress' ||
+    mutation.type === 'mark_finished' ||
+    mutation.type === 'reset_progress'
+  );
+}
+
 function latestItemMutation(mutations: OfflineMutation[], itemId: string): ItemMutation | undefined {
   return mutations.reduce<ItemMutation | undefined>((latest, mutation) =>
-    'libraryItemId' in mutation && mutation.libraryItemId === itemId &&
+    isItemMutation(mutation) && mutation.libraryItemId === itemId &&
       (!latest || mutation.timestamp >= latest.timestamp) ? mutation : latest, undefined);
 }
 
@@ -70,7 +78,7 @@ async function reconcileOfflineSync({
   for (const mutation of mutations) {
     if (mutation.type === 'book_speed') {
       bookSpeedMutations.push(mutation);
-    } else if ('libraryItemId' in mutation) {
+    } else if (isItemMutation(mutation)) {
       const itemMutations = byItem.get(mutation.libraryItemId) ?? [];
       itemMutations.push(mutation);
       byItem.set(mutation.libraryItemId, itemMutations);
