@@ -31,6 +31,11 @@ final class ListenerLibrary {
         generation = client.generation();
     }
 
+    boolean sameScope(ListenerLibrary other) {
+        return other != null && client == other.client && listener.equals(other.listener)
+                && generation == other.generation;
+    }
+
     String pendingPosition(String itemId) {
         return progress.getString("pending:" + itemId, null);
     }
@@ -39,15 +44,17 @@ final class ListenerLibrary {
         return progress.getString("position:" + itemId, null);
     }
 
-    synchronized void record(String itemId, double position, double duration, boolean finished) throws Exception {
-        long changedAt = System.currentTimeMillis();
-        String previous = localPosition(itemId);
-        if (previous != null) changedAt = Math.max(changedAt, new JSONObject(previous).getLong("changedAt") + 1);
-        JSONObject event = new JSONObject().put("currentTime", position).put("duration", duration)
-                .put("changedAt", changedAt).put("isFinished", finished);
-        if (!progress.edit().putString("pending:" + itemId, event.toString())
-                .putString("position:" + itemId, event.toString()).commit()) {
-            throw new IOException("Could not save listening progress");
+    void record(String itemId, double position, double duration, boolean finished) throws Exception {
+        synchronized (progress) {
+            long changedAt = System.currentTimeMillis();
+            String previous = localPosition(itemId);
+            if (previous != null) changedAt = Math.max(changedAt, new JSONObject(previous).getLong("changedAt") + 1);
+            JSONObject event = new JSONObject().put("currentTime", position).put("duration", duration)
+                    .put("changedAt", changedAt).put("isFinished", finished);
+            if (!progress.edit().putString("pending:" + itemId, event.toString())
+                    .putString("position:" + itemId, event.toString()).commit()) {
+                throw new IOException("Could not save listening progress");
+            }
         }
     }
 
@@ -60,7 +67,7 @@ final class ListenerLibrary {
             JSONObject response = request("POST", "/api/items/" + Uri.encode(item) + "/progress",
                     new JSONObject(event));
             if (!response.optBoolean("ok")) continue;
-            synchronized (this) {
+            synchronized (progress) {
                 if (!event.equals(pendingPosition(item))) continue;
                 SharedPreferences.Editor update = progress.edit().remove(key);
                 JSONObject winning = response.optJSONObject("position");

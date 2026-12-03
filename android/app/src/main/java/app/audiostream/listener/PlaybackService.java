@@ -1,0 +1,466 @@
+package app.audiostream.listener;
+
+import android.annotation.SuppressLint;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.MediaPlayer;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.net.Uri;
+import android.os.Binder;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class PlaybackService extends Service {
+    static final String SHOW_PLAYER = "app.audiostream.listener.SHOW_PLAYER";
+    private static final String CHANNEL = "audiobook-playback";
+    private static final String TOGGLE = "app.audiostream.listener.TOGGLE_PLAYBACK";
+    private static final int NOTIFICATION = 1;
+    // A briefly paused audiobook can resume from a headset without restarting the service.
+    private static final long PAUSE_GRACE_MS = 10 * 60 * 1000L;
+    private static final AudioAttributes AUDIO = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+
+    final class Connection extends Binder {
+        PlaybackService service() { return PlaybackService.this; }
+    }
+
+    private final Handler clock = new Handler(Looper.getMainLooper());
+    private final ExecutorService requests = Executors.newSingleThreadExecutor();
+    private final Connection binder = new Connection();
+    private final Runnable leaveForeground = () -> stopForeground(STOP_FOREGROUND_DETACH);
+    private final BroadcastReceiver noisy = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) pause();
+        }
+    };
+    private NotificationManager notifications;
+    private AudioManager audio;
+    private AudioFocusRequest focus;
+    private MediaSession media;
+    private PendingIntent openPlayer;
+    private Runnable listener;
+    private ListenerLibrary account;
+    private String item;
+    private String title;
+    private JSONObject session;
+    private boolean online;
+    private boolean local;
+    private int opening;
+    private boolean loading;
+    private String error;
+    private boolean authenticationFailed;
+    private MediaPlayer player;
+    private boolean ready;
+    private boolean playing;
+    private boolean playWhenReady;
+    private boolean finished;
+    private int trackIndex;
+    private double trackOffset;
+    private double requestedPosition;
+    private double lastCheckpoint;
+
+    @Override public void onCreate() {
+        super.onCreate();
+        notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "Audiobook playback",
+                NotificationManager.IMPORTANCE_LOW));
+        audio = getSystemService(AudioManager.class);
+        focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(AUDIO).setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(change -> {
+                    if (change < 0) pause();
+                }, clock).build();
+        openPlayer = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class)
+                .setAction(SHOW_PLAYER).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE);
+        media = new MediaSession(this, "AudioStream");
+        media.setSessionActivity(openPlayer);
+        media.setCallback(new MediaSession.Callback() {
+            @Override public void onPlay() { resume(); }
+            @Override public void onPause() { pause(); }
+            @Override public void onStop() { stopPlayback(); }
+            @Override public void onSeekTo(long position) { seek(position / 1000.0, playWhenReady); }
+        }, clock);
+        IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, filter, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(noisy, filter);
+    }
+
+    @Override public IBinder onBind(Intent intent) { return binder; }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && TOGGLE.equals(intent.getAction())) {
+            if (account == null) stopSelf(startId);
+            else toggle();
+        }
+        return START_NOT_STICKY;
+    }
+
+    void setListener(Runnable listener) { this.listener = listener; }
+
+    void removeListener(Runnable listener) {
+        if (this.listener == listener) this.listener = null;
+    }
+
+    boolean belongsTo(ListenerLibrary candidate) { return account != null && account.sameScope(candidate); }
+    JSONObject session() { return session; }
+    String title() { return title; }
+    String error() { return error; }
+    boolean authenticationFailed() { return authenticationFailed; }
+    boolean ready() { return ready; }
+    boolean wantsPlayback() { return playWhenReady; }
+
+    void open(ListenerLibrary selected, String item, String title, boolean connected) {
+        clearPlayback();
+        account = selected;
+        this.item = item;
+        this.title = title;
+        online = connected;
+        playWhenReady = true;
+        loading = true;
+        try {
+            startService(new Intent(this, PlaybackService.class));
+            promote();
+        } catch (IllegalStateException failure) {
+            fail("Open AudioStream to start playback.");
+            return;
+        }
+        publish();
+        int request = opening;
+        requests.execute(() -> {
+            try {
+                JSONObject downloaded = selected.localSession(item);
+                JSONObject next = downloaded;
+                if (connected) {
+                    try {
+                        next = selected.request("POST", "/api/player/" + Uri.encode(item)
+                                + "/play", null).getJSONObject("session");
+                    } catch (IOException failure) {
+                        if (downloaded == null) throw failure;
+                    }
+                }
+                if (next == null) throw new IOException("Download this audiobook to play offline.");
+                boolean offline = next == downloaded;
+                String saved = offline ? selected.localPosition(item) : selected.pendingPosition(item);
+                if (saved != null) next.put("currentTime", new JSONObject(saved).getDouble("currentTime"));
+                JSONObject opened = next;
+                clock.post(() -> {
+                    if (request != opening) return;
+                    session = opened;
+                    local = offline;
+                    this.title = opened.optString("title", title);
+                    media.setMetadata(new MediaMetadata.Builder()
+                            .putString(MediaMetadata.METADATA_KEY_TITLE, this.title)
+                            .putString(MediaMetadata.METADATA_KEY_ARTIST, opened.optString("authorName"))
+                            .putLong(MediaMetadata.METADATA_KEY_DURATION, Math.round(opened.optDouble("duration", 0) * 1000))
+                            .build());
+                    loadTrack(opened.optDouble("currentTime", 0), false);
+                });
+            } catch (Exception failure) {
+                clock.post(() -> {
+                    if (request != opening) return;
+                    authenticationFailed = failure instanceof ServerClient.ResponseException response
+                            && response.status == 401;
+                    fail(failure.getMessage() == null ? "Audio could not play." : failure.getMessage());
+                });
+            }
+        });
+    }
+
+    double position() {
+        return ready && !finished ? trackOffset + player.getCurrentPosition() / 1000.0 : requestedPosition;
+    }
+
+    void toggle() {
+        if (playWhenReady) pause();
+        else resume();
+    }
+
+    void seek(double position, boolean play) {
+        if (session == null || error != null) return;
+        if (play && !prepareToPlay()) return;
+        playWhenReady = play;
+        loadTrack(position, true);
+    }
+
+    private void resume() {
+        if (account == null || error != null || playWhenReady || !prepareToPlay()) return;
+        playWhenReady = true;
+        if (finished) loadTrack(0, true);
+        else {
+            startIfReady();
+            publish();
+        }
+    }
+
+    private boolean prepareToPlay() {
+        try {
+            promote();
+            return true;
+        } catch (IllegalStateException failure) {
+            return false;
+        }
+    }
+
+    private void pause() {
+        if (!playWhenReady) return;
+        playWhenReady = false;
+        if (playing) {
+            player.pause();
+            playing = false;
+            checkpoint(false);
+        }
+        audio.abandonAudioFocusRequest(focus);
+        clock.removeCallbacks(tick);
+        clock.postDelayed(leaveForeground, PAUSE_GRACE_MS);
+        publish();
+    }
+
+    private void loadTrack(double position, boolean changed) {
+        try {
+            JSONArray tracks = session.getJSONArray("tracks");
+            if (tracks.length() == 0) throw new IOException("Book has no audio tracks");
+            double duration = session.optDouble("duration", 0);
+            if (duration > 0 && position >= duration) position = changed ? Math.max(0, duration - 0.25) : 0;
+            int next = 0;
+            while (next + 1 < tracks.length() && tracks.getJSONObject(next + 1).getDouble("startOffset") <= position) next++;
+            JSONObject track = tracks.getJSONObject(next);
+            releasePlayer();
+            trackIndex = next;
+            trackOffset = track.getDouble("startOffset");
+            requestedPosition = position;
+            lastCheckpoint = position;
+            finished = false;
+            loading = true;
+            if (changed) recordPosition(position, false);
+
+            MediaPlayer current = new MediaPlayer();
+            player = current;
+            current.setAudioAttributes(AUDIO);
+            current.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
+            if (local) current.setDataSource(account.track(item, trackIndex).getAbsolutePath());
+            else current.setDataSource(new TrackSource(account, track.getString("streamUrl")));
+            long relative = Math.max(0, Math.round((position - trackOffset) * 1000));
+            current.setOnPreparedListener(prepared -> {
+                if (player != prepared) return;
+                if (relative == 0) trackReady();
+                else {
+                    prepared.setOnSeekCompleteListener(seeked -> {
+                        if (player == seeked) trackReady();
+                    });
+                    prepared.seekTo(relative, MediaPlayer.SEEK_CLOSEST);
+                }
+            });
+            current.setOnCompletionListener(completed -> {
+                if (player != completed) return;
+                if (trackIndex + 1 < tracks.length()) {
+                    loadTrack(tracks.optJSONObject(trackIndex + 1).optDouble("startOffset"), true);
+                } else {
+                    checkpoint(true);
+                    requestedPosition = session.optDouble("duration", position());
+                    finished = true;
+                    playing = false;
+                    pause();
+                    stopForeground(STOP_FOREGROUND_DETACH);
+                    clock.removeCallbacks(leaveForeground);
+                }
+            });
+            current.setOnErrorListener((failed, type, detail) -> {
+                if (player == failed) fail("Audio could not play. Return to the audiobook and try again.");
+                return true;
+            });
+            current.prepareAsync();
+            publish();
+        } catch (Exception failure) {
+            fail(failure.getMessage() == null ? "Audio could not play." : failure.getMessage());
+        }
+    }
+
+    private void trackReady() {
+        loading = false;
+        ready = true;
+        startIfReady();
+        publish();
+    }
+
+    private void startIfReady() {
+        if (!ready || !playWhenReady || playing) return;
+        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            pause();
+            return;
+        }
+        player.start();
+        playing = true;
+        clock.postDelayed(tick, 1000);
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (!playing) return;
+            if (position() - lastCheckpoint >= 5) checkpoint(false);
+            notifyListener();
+            clock.postDelayed(this, 1000);
+        }
+    };
+
+    private void checkpoint(boolean completed) {
+        if (!ready || finished) return;
+        double position = completed ? session.optDouble("duration", position()) : position();
+        if (!completed && Math.abs(position - lastCheckpoint) < 0.1) return;
+        recordPosition(position, completed);
+    }
+
+    private void recordPosition(double position, boolean completed) {
+        ListenerLibrary selected = account;
+        try {
+            selected.record(item, position, session.getDouble("duration"), completed);
+            lastCheckpoint = position;
+            if (online) flush(selected);
+        } catch (Exception failure) {
+            // A later checkpoint can retry writing the position.
+        }
+    }
+
+    void flush(ListenerLibrary selected) {
+        requests.execute(() -> {
+            try {
+                selected.flush();
+            } catch (Exception ignored) {
+                // Failed requests leave the mutation in the listener's journal.
+            }
+        });
+    }
+
+    private void releasePlayer() {
+        clock.removeCallbacks(tick);
+        ready = false;
+        playing = false;
+        MediaPlayer previous = player;
+        player = null;
+        if (previous != null) previous.release();
+    }
+
+    private void fail(String message) {
+        checkpoint(false);
+        releasePlayer();
+        audio.abandonAudioFocusRequest(focus);
+        clock.removeCallbacks(leaveForeground);
+        loading = false;
+        playWhenReady = false;
+        error = message;
+        media.setActive(false);
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        notifications.cancel(NOTIFICATION);
+        stopSelf();
+        notifyListener();
+    }
+
+    void stopPlayback() {
+        if (account == null) return;
+        clearPlayback();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        notifications.cancel(NOTIFICATION);
+        stopSelf();
+        notifyListener();
+    }
+
+    private void clearPlayback() {
+        opening++;
+        checkpoint(false);
+        releasePlayer();
+        audio.abandonAudioFocusRequest(focus);
+        clock.removeCallbacks(leaveForeground);
+        media.setActive(false);
+        media.setMetadata(null);
+        account = null;
+        item = null;
+        title = null;
+        session = null;
+        error = null;
+        authenticationFailed = false;
+        loading = false;
+        playWhenReady = false;
+        finished = false;
+        requestedPosition = 0;
+    }
+
+    private void promote() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIFICATION, notification());
+        }
+        clock.removeCallbacks(leaveForeground);
+    }
+
+    private Notification notification() {
+        PendingIntent toggle = PendingIntent.getService(this, 0, new Intent(this, PlaybackService.class)
+                .setAction(TOGGLE), PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.app_icon).setContentTitle(title)
+                .setContentText(session == null ? "AudioStream" : session.optString("authorName"))
+                .setContentIntent(openPlayer).setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setOnlyAlertOnce(true).setShowWhen(false)
+                .setStyle(new Notification.MediaStyle().setMediaSession(media.getSessionToken())
+                        .setShowActionsInCompactView(0))
+                .addAction(new Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(this, playWhenReady
+                                ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play),
+                        playWhenReady ? "Pause" : "Play", toggle).build())
+                .build();
+    }
+
+    // Android exempts notifications linked to an active media session from POST_NOTIFICATIONS.
+    @SuppressLint("NotificationPermission")
+    private void publish() {
+        int state = loading && playWhenReady ? PlaybackState.STATE_BUFFERING
+                : playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
+        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
+                | PlaybackState.ACTION_STOP;
+        if (session != null) actions |= PlaybackState.ACTION_SEEK_TO;
+        media.setPlaybackState(new PlaybackState.Builder().setActions(actions)
+                .setState(state, Math.round(position() * 1000), playing ? 1 : 0, SystemClock.elapsedRealtime())
+                .build());
+        media.setActive(true);
+        notifications.notify(NOTIFICATION, notification());
+        notifyListener();
+    }
+
+    private void notifyListener() {
+        if (listener != null) listener.run();
+    }
+
+    @Override public void onDestroy() {
+        listener = null;
+        stopPlayback();
+        unregisterReceiver(noisy);
+        media.release();
+        clock.removeCallbacksAndMessages(null);
+        requests.shutdown();
+        super.onDestroy();
+    }
+}
