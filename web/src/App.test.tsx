@@ -2239,7 +2239,12 @@ it('keeps the last listener’s downloads available during expiry and uploads pe
   render(<App />);
   await user.click(await screen.findByRole('button', { name: 'Settings' }));
   expect(await screen.findByText('Offline audiobook')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Saved' }));
+  await user.click(await screen.findByRole('button', { name: 'Play Offline audiobook' }));
+  expect(await screen.findByRole('dialog', { name: 'Now Playing' })).toBeInTheDocument();
+  expect(fetchMock.mock.calls.some(([url]) => url === '/api/player/item-1/play')).toBe(false);
   expect(fetchMock.mock.calls.some(([url]) => url === '/api/items/item-1/progress')).toBe(false);
+  await user.click(screen.getByRole('button', { name: 'Minimize' }));
   await user.click(screen.getByRole('button', { name: 'Sign in to reconnect' }));
   await user.type(screen.getByPlaceholderText('Username'), 'alice');
   await user.type(screen.getByPlaceholderText('Password'), 'example');

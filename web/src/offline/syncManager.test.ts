@@ -46,7 +46,7 @@ describe('offline playback progress sync', () => {
     const applyPosition = vi.fn();
     await flushOfflineSync({ ...params, applyPosition });
     expect(JSON.parse(String(requests.mock.calls[0][1]?.body)).changedAt).toBe(100);
-    expect(applyPosition).toHaveBeenCalledWith('item-1', 60);
+    expect(applyPosition).toHaveBeenCalledWith('item-1', 60, 100);
     expect(readOfflineMutations(userId)).toEqual([]);
   });
 

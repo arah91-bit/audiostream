@@ -78,7 +78,10 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   logout: () =>
-    jsonFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+    jsonFetch<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      signal: AbortSignal.timeout(5000),
+    }),
   home: () => jsonFetch<HomeFeed>('/api/home'),
   browse: () => jsonFetch<BrowseFeed>('/api/browse'),
   browseCategory: (

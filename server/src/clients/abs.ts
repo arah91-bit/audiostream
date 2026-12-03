@@ -227,6 +227,7 @@ export class AbsClient {
     const response = await fetch(`${this.baseUrl}/auth/refresh`, {
       method: 'POST',
       headers: { 'x-refresh-token': refreshToken },
+      signal: AbortSignal.timeout(5000),
     });
     if (response.status === 401 || response.status === 403) return null;
     if (!response.ok) throw new Error(`ABS session refresh failed (${response.status})`);
@@ -234,7 +235,11 @@ export class AbsClient {
   }
 
   async sessionIsValid(token: string): Promise<boolean> {
-    const response = await fetch(`${this.baseUrl}/api/me`, { headers: this.headers(token) });
+    const response = await fetch(`${this.baseUrl}/api/me`, {
+      headers: this.headers(token),
+      signal: AbortSignal.timeout(5000),
+    });
+    await response.body?.cancel();
     if (response.status === 401 || response.status === 403) return false;
     if (!response.ok) throw new Error(`ABS session verification failed (${response.status})`);
     return true;

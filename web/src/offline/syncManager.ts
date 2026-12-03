@@ -6,10 +6,10 @@ import type {
   SyncReconcileResponse,
   UserPreferences,
 } from '@audiostream/shared';
-import { api, type PlaybackProgressResponse } from '../api';
+import { api, ApiError, type PlaybackProgressResponse } from '../api';
 import {
   readOfflineMutations,
-  readOfflineSnapshot,
+  writeOfflinePlaybackPosition,
   writeOfflineMutations,
   writeOfflineSnapshot,
 } from './offlineStore';
@@ -19,7 +19,7 @@ export interface FlushSyncParams {
   preferences: UserPreferences;
   queue: PlayQueueState;
   saved: SavedBook[];
-  applyPosition?: (itemId: string, currentTime: number) => void;
+  applyPosition?: (itemId: string, currentTime: number, rejectedAt: number) => void;
 }
 
 const flushes = new Map<string, Promise<SyncReconcileResponse>>();
@@ -31,6 +31,24 @@ export function flushOfflineSync(params: FlushSyncParams): Promise<SyncReconcile
   const pending = reconcileOfflineSync(params).finally(() => flushes.delete(params.userId));
   flushes.set(params.userId, pending);
   return pending;
+}
+
+async function uploadPlaybackProgress(
+  userId: string,
+  mutation: Extract<ReturnType<typeof readOfflineMutations>[number], { type: 'playback_progress' }>
+) {
+  const { libraryItemId, sessionId, currentTime, timeListened, duration, timestamp } = mutation;
+  if (sessionId && !sessionId.startsWith('offline-')) {
+    try {
+      return await api.syncSession(sessionId, currentTime, timeListened, duration, {
+        itemId: libraryItemId, changedAt: timestamp, listenerId: userId,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 409)) throw err;
+      // Audiobookshelf may have closed this playback session in the meantime.
+    }
+  }
+  return api.syncItemProgress(libraryItemId, currentTime, duration, timestamp, userId);
 }
 
 async function reconcileOfflineSync({
@@ -52,7 +70,7 @@ async function reconcileOfflineSync({
       try {
         let result: PlaybackProgressResponse;
         if (mutation.type === 'playback_progress') {
-          result = await api.syncItemProgress(item, mutation.currentTime, mutation.duration, timestamp, userId);
+          result = await uploadPlaybackProgress(userId, mutation);
         } else if (mutation.type === 'mark_finished') {
           result = await api.markFinished(item, timestamp, userId);
         } else {
@@ -60,17 +78,14 @@ async function reconcileOfflineSync({
         }
         if (result.position && result.changedAt !== undefined) {
           const { currentTime, lastUpdate } = result.position;
-          await writeOfflineSnapshot(userId, {
-            playbackPositions: {
-              ...readOfflineSnapshot(userId).playbackPositions,
-              [item]: { currentTime, lastUpdate, changedAt: result.changedAt },
-            },
+          await writeOfflinePlaybackPosition(userId, item, {
+            currentTime, lastUpdate, changedAt: result.changedAt,
           });
           const newerPending = readOfflineMutations(userId).some((queued) =>
             'libraryItemId' in queued && queued.libraryItemId === item &&
             JSON.stringify(queued) !== version && queued.timestamp >= timestamp
           );
-          if (!newerPending && result.applied === false) applyPosition?.(item, currentTime);
+          if (!newerPending && result.applied === false) applyPosition?.(item, currentTime, timestamp);
         }
         acknowledged.add(version);
       } catch {

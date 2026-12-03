@@ -36,6 +36,7 @@ import {
   getFallbackAmbientAccent,
   type AmbientAccent,
 } from '../ambientColor';
+import { writeOfflinePlaybackPosition } from '../offline/offlineStore';
 import { api, formatTimestamp } from '../api';
 import { PlayQueueList } from './PlayQueueList';
 
@@ -47,7 +48,7 @@ export interface ActivePlaybackState {
 
 export interface AudioPlayerControls {
   resume: () => void;
-  applyPosition: (itemId: string, currentTime: number) => void;
+  applyPosition: (itemId: string, currentTime: number, rejectedAt: number) => void;
 }
 
 interface Props {
@@ -429,9 +430,16 @@ export function AudioPlayer({
         itemId: session.libraryItemId, changedAt: timestamp, listenerId,
       });
     void upload.then((result) => {
-      if (result.applied === false && result.position && latestChangeAt.current === timestamp) {
-        lastReportedPosition.current = result.position.currentTime;
-        seekToGlobal(result.position.currentTime, false);
+      if (!result.position || result.changedAt === undefined) return;
+      const { currentTime, lastUpdate } = result.position;
+      if (listenerId && isDownloaded) {
+        void writeOfflinePlaybackPosition(listenerId, session.libraryItemId, {
+          currentTime, lastUpdate, changedAt: result.changedAt,
+        });
+      }
+      if (result.applied === false && latestChangeAt.current === timestamp) {
+        lastReportedPosition.current = currentTime;
+        seekToGlobal(currentTime, false);
       }
     }).catch(() => onOfflineProgress?.(info));
   }
@@ -467,8 +475,8 @@ export function AudioPlayer({
 
   useImperativeHandle(ref, () => ({
     resume: () => void resume(),
-    applyPosition: (itemId, currentTime) => {
-      if (itemId !== session.libraryItemId) return;
+    applyPosition: (itemId, currentTime, rejectedAt) => {
+      if (itemId !== session.libraryItemId || latestChangeAt.current > rejectedAt) return;
       lastReportedPosition.current = currentTime;
       seekToGlobal(currentTime, false);
     },

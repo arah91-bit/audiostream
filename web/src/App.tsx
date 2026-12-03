@@ -379,8 +379,8 @@ function ListenerApp({
     []
   );
 
-  const applyReconciledPosition = useCallback((itemId: string, currentTime: number) => {
-    playerControls.current?.applyPosition(itemId, currentTime);
+  const applyReconciledPosition = useCallback((itemId: string, currentTime: number, rejectedAt: number) => {
+    playerControls.current?.applyPosition(itemId, currentTime, rejectedAt);
   }, []);
 
   const performReconnectSync = useCallback(async () => {

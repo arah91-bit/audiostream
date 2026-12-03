@@ -201,6 +201,17 @@ export function writeOfflineSnapshot(
   return updateOfflineSnapshot(userId, () => patch);
 }
 
+export function writeOfflinePlaybackPosition(
+  userId: string,
+  itemId: string,
+  position: { currentTime: number; changedAt: number; lastUpdate: number }
+): Promise<OfflineSnapshot> {
+  return updateOfflineSnapshot(userId, ({ playbackPositions }) => {
+    if ((playbackPositions?.[itemId]?.changedAt ?? 0) > position.changedAt) return {};
+    return { playbackPositions: { ...playbackPositions, [itemId]: position } };
+  });
+}
+
 export function writeOfflineDownloads(
   userId: string,
   update: (downloads: StoredOfflineDownloadRecord[]) => StoredOfflineDownloadRecord[]
