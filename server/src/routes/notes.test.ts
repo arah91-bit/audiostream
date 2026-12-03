@@ -40,6 +40,28 @@ it('creates, updates, and deletes a private book note across server instances', 
     expect((await app.inject({ method: 'GET', url, headers: alice })).json().note.text).toBe('Updated');
     expect((await app.inject({ method: 'DELETE', url, headers: alice })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url, headers: alice })).json()).toEqual({ note: null });
+
+    const syncNote = async (text: string | null, updatedAt: number) => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/sync',
+        headers: alice,
+        payload: { bookNotes: [{ bookId, text, updatedAt }] },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json().bookNotes;
+    };
+    const originalTime = saved.json().note.updatedAt;
+    expect(await syncNote('Stale offline note', originalTime - 1))
+      .toEqual([{ bookId, text: null, updatedAt: expect.any(Number) }]);
+    const offlineTime = Date.now() + 10;
+    expect(await syncNote('Offline edit', offlineTime))
+      .toEqual([{ bookId, text: 'Offline edit', updatedAt: offlineTime }]);
+    expect(await syncNote(null, offlineTime + 1))
+      .toEqual([{ bookId, text: null, updatedAt: offlineTime + 1 }]);
+    expect(await syncNote('Offline edit', offlineTime))
+      .toEqual([{ bookId, text: null, updatedAt: offlineTime + 1 }]);
+    expect((await app.inject({ method: 'GET', url, headers: alice })).json()).toEqual({ note: null });
   } finally {
     await app.close();
     rmSync(dir, { recursive: true, force: true });

@@ -226,6 +226,7 @@ describe('SettingsView', () => {
       saved: [],
       queue: { items: [], overridden: false, updatedAt: 100 },
       ratings: [{ bookId: 'book-1', rating: 5, updatedAt: 100 }],
+      bookNotes: [{ bookId: 'book-1', text: 'Personal note', updatedAt: 100 }],
       notes: [
         {
           id: 'n1',
@@ -255,6 +256,7 @@ describe('SettingsView', () => {
           queue: parsed.queue,
           ratings: parsed.ratings,
           notes: parsed.notes,
+          bookNotes: parsed.bookNotes,
         });
       }
       return Response.json({ supported: false, sessions: [] });
@@ -317,6 +319,7 @@ describe('SettingsView', () => {
           preferences: exportedBackup.preferences,
           ratings: exportedBackup.ratings,
           notes: exportedBackup.notes,
+          bookNotes: exportedBackup.bookNotes,
         })
       );
     });

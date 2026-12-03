@@ -14,7 +14,7 @@ A unified, deduplicated book card presented in search or discovery rows. Groups 
 A specific Audible/Spokarr release of a `CatalogBook`, identified by one or more `asin` values (a single ASIN for standard editions, or ordered part ASINs for multi-part GraphicAudio splits). Ranked by preference: **GraphicAudio > Unabridged > USA region > Newest release**.
 
 ### `GrabJob`
-An on-demand acquisition workflow triggered when a user clicks **Play** on an unowned `CatalogBook`. Backed statelessly by Spokarr's persistent request queue. Transitions through `searching` → `downloading` (with `%` progress) → `processing` (importing & ABS scan) → `ready` (with `libraryItemId`) or `failed`. For multi-part GraphicAudio editions, grabs all part ASINs and becomes `ready` as soon as Part 1 is available.
+An acquisition of an **Edition** for a listener who requests an unowned **CatalogBook**. A series grab can queue multiple **GrabJobs** in reading order, and a multi-part **Edition** becomes ready once its first part can play.
 
 ### `PlaybackSession`
 An active Audiobookshelf listening session (`/api/items/:id/play`, synced via `/api/session/:id/sync`) bound to the logged-in user's ABS token. Tracks current time, chapters, playback speed, and sleep timer state.
@@ -32,4 +32,16 @@ An entry in the user's per-user reorderable Play Queue (`book`, `edition`, `adde
 A browser-cached offline copy of an owned `LibraryItem` (`libraryItemId`, `book`, `session`, `trackUrls`, `totalBytes`, `downloadedAt`) stored in IndexedDB / Cache Storage for offline playback and reconnect sync.
 
 ### `UserPreferences`
-Per-user settings (`theme`, `defaultSpeed`, `skipForwardSeconds`, `skipBackSeconds`, `updatedAt`) persisted in AudioStream's SQLite store and mirrored locally for cross-device sync.
+A listener’s account-wide choices for appearance, listening, downloads, and Now Playing controls.
+
+### `BookNote`
+A listener’s private free-form text for a single **CatalogBook**, available from its detail view and Now Playing.
+
+### `BookRating`
+A listener’s personal score of one to five stars for a single **CatalogBook**.
+
+### `SeriesCharacterNote`
+An entry in a listener’s character glossary for a series. The same entry is available from each **CatalogBook** in the series.
+
+### `AudioStreamBackup`
+A portable copy of a listener’s **UserPreferences**, **SavedBooks**, **PlayQueueItems**, **BookRatings**, **BookNotes**, and **SeriesCharacterNotes**.

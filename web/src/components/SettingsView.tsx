@@ -26,6 +26,7 @@ import {
   PLAYER_TOOLBAR_ACTIONS,
   validateAudioStreamBackup,
   type AuthUser,
+  type BookNote,
   type BookRating,
   type OfflineDownloadRecord,
   type PlayQueueState,
@@ -57,6 +58,7 @@ export interface ImportedBackupPayload {
   queue: PlayQueueState;
   ratings: BookRating[];
   notes: SeriesCharacterNote[];
+  bookNotes?: BookNote[];
 }
 
 interface SettingsViewProps {
@@ -204,6 +206,7 @@ export function SettingsView({
         queue: imported.queue,
         ratings: imported.ratings,
         notes: imported.notes,
+        bookNotes: imported.bookNotes,
       });
       setBackupStatus(
         `Backup imported (${imported.saved.length} saved, ${imported.queue.items.length} queued, ${imported.ratings.length} ratings, ${imported.notes.length} notes)`

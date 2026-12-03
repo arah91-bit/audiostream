@@ -886,6 +886,8 @@ export interface BookSpeedSyncEntry {
   updatedAt: number;
 }
 
+export type BookNoteSyncEntry = Omit<BookNote, 'text'> & { text: string | null };
+
 export interface SyncReconcileRequest {
   preferences?: UserPreferences;
   queue?: PlayQueueState;
@@ -894,6 +896,7 @@ export interface SyncReconcileRequest {
     deleted?: SavedSyncDeletion[];
   };
   bookSpeeds?: BookSpeedSyncEntry[];
+  bookNotes?: BookNoteSyncEntry[];
 }
 
 export interface SyncReconcileResponse {
@@ -901,6 +904,7 @@ export interface SyncReconcileResponse {
   queue: PlayQueueState;
   saved: SavedBook[];
   bookSpeeds?: Record<string, number>;
+  bookNotes?: BookNoteSyncEntry[];
   syncedAt: number;
 }
 
@@ -993,3 +997,10 @@ export {
   validateAudioStreamBackup,
   type AudioStreamBackup,
 } from './backup.js';
+
+export {
+  parseAudioProcessingPreferences,
+  parseAutoRewindPreferences,
+  parsePlayerToolbarActions,
+  parseSleepTimerPreferences,
+} from './preferences.js';

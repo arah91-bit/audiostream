@@ -1596,7 +1596,7 @@ describe('AudioPlayer Now Playing sheet', () => {
       <AudioPlayer
         session={makeSession({ seriesName: 'Mistborn #1' })}
         preferences={makePreferences({
-          playerToolbarActions: ['sleep', 'speed', 'bookmarks'],
+          playerToolbarActions: ['sleep', 'bookmarks', 'speed'],
         })}
         onUpdatePreferences={vi.fn()}
         onDownload={vi.fn()}
@@ -1615,11 +1615,12 @@ describe('AudioPlayer Now Playing sheet', () => {
       expect(screen.queryByRole('button', { name: 'Character Glossary' })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Download for offline' })).not.toBeInTheDocument();
 
-      const bottomButtons = screen
+      const toolbarButtons = screen
         .getByRole('toolbar', { name: 'Player quick actions' })
         .querySelectorAll('button');
-      expect(Array.from(bottomButtons).map((b) => b.textContent?.trim())).toEqual([
+      expect(Array.from(toolbarButtons).map((button) => button.getAttribute('aria-label') ?? button.textContent?.trim())).toEqual([
         'Sleep',
+        'Bookmarks',
         '1x Speed',
       ]);
     } finally {
@@ -2249,6 +2250,29 @@ describe('AudioPlayer responsive wide-screen layout', () => {
       unmount();
       delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     }
+  });
+
+  it('filters and orders the wide side panel using the configured shortcuts', () => {
+    mockMatchMedia(true);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ bookmarks: [] })));
+
+    render(
+      <AudioPlayer
+        session={makeSession({ seriesName: 'Mistborn #1' })}
+        preferences={makePreferences({
+          playerToolbarActions: ['queue', 'sleep', 'characters', 'chapters'],
+        })}
+        expanded
+        autoPlay={false}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Queue', 'Characters', expect.stringMatching(/^Chapters/), 'Notes',
+    ]);
+    expect(screen.getByRole('tab', { name: 'Queue' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('button', { name: 'Sleep' })).toBeInTheDocument();
   });
 
   it('switches between single-column mobile mode and wide split mode when viewport changes', () => {

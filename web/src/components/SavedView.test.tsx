@@ -64,6 +64,23 @@ describe('SavedView', () => {
     localStorage.clear();
   });
 
+  it('shows the personal rating in both Saved layouts', async () => {
+    const user = userEvent.setup();
+    render(
+      <SavedView
+        items={[makeSaved({ title: 'Rated Book' })]}
+        onSelectBook={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onToggleSave={vi.fn()}
+        getPersonalRating={() => 4}
+      />
+    );
+
+    expect(screen.getByLabelText('Your rating: 4 out of 5 stars')).toHaveTextContent('4/5');
+    await user.click(screen.getByRole('button', { name: 'Grid view' }));
+    expect(screen.getByLabelText('Your rating: 4 out of 5 stars')).toHaveTextContent('4/5');
+  });
+
   it('keeps pinned SavedBooks at the top and triggers onTogglePin when pinning or unpinning', async () => {
     const user = userEvent.setup();
     const onTogglePin = vi.fn();

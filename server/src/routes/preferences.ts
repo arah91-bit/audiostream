@@ -1,12 +1,15 @@
 import type { FastifyInstance } from 'fastify';
-import { isThemeMode, type UserPreferencesPatch } from '@audiostream/shared';
+import {
+  isThemeMode,
+  parseAudioProcessingPreferences,
+  parseAutoRewindPreferences,
+  parsePlayerToolbarActions,
+  parseSleepTimerPreferences,
+  type UserPreferencesPatch,
+} from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
-import { parseAudioProcessingPreferences } from '../lib/audio-processing-preferences.js';
-import { parseAutoRewindPreferences } from '../lib/auto-rewind-preferences.js';
-import { parsePlayerToolbarActions } from '../lib/player-toolbar-preferences.js';
-import { parseSleepTimerPreferences } from '../lib/sleep-timer-preferences.js';
 
 function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: string } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {

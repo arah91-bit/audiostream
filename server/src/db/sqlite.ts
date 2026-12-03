@@ -58,6 +58,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
       book_id TEXT NOT NULL,
       text TEXT NOT NULL,
       updated_at INTEGER NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (user_id, book_id)
     );
 
@@ -153,6 +154,11 @@ export function openDatabase(dbPath: string): DatabaseSync {
   }
   if (!savedColumns.some((column) => column.name === 'pinned_at')) {
     db.exec('ALTER TABLE saved_books ADD COLUMN pinned_at INTEGER');
+  }
+
+  const noteColumns = db.prepare('PRAGMA table_info(book_notes)').all();
+  if (!noteColumns.some((column) => column.name === 'deleted')) {
+    db.exec('ALTER TABLE book_notes ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
   }
 
   return db;

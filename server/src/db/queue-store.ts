@@ -136,7 +136,7 @@ export class QueueStore {
       deduped.push(item);
     }
 
-    this.db.exec('BEGIN');
+    this.db.exec('SAVEPOINT queue_replace');
     try {
       this.db
         .prepare(`DELETE FROM play_queue WHERE user_id = ?`)
@@ -161,9 +161,10 @@ export class QueueStore {
       });
 
       this.setMeta(userId, overridden, now);
-      this.db.exec('COMMIT');
+      this.db.exec('RELEASE SAVEPOINT queue_replace');
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      this.db.exec('ROLLBACK TO SAVEPOINT queue_replace');
+      this.db.exec('RELEASE SAVEPOINT queue_replace');
       throw err;
     }
 

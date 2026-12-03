@@ -393,6 +393,13 @@ export function App() {
     }
   }, [user, preferences, queueUpdatedAt, savedItems]);
 
+  const bookNotesSync = user && {
+    userId: user.id,
+    isOnline,
+    pendingSyncCount,
+    onPendingSyncCountChange: setPendingSyncCount,
+  };
+
   const reconnectSyncRef = useRef(performReconnectSync);
   reconnectSyncRef.current = performReconnectSync;
   const syncUserId = user?.id;
@@ -2501,6 +2508,7 @@ export function App() {
         {activeTab === 'saved' && (
           <SavedView
             items={savedItems}
+            getPersonalRating={getPersonalRating}
             queue={queue}
             downloads={downloads}
             onSelectBook={setSelectedBook}
@@ -2535,6 +2543,7 @@ export function App() {
               setQueueUpdatedAt(imported.queue.updatedAt);
               setRatings(imported.ratings);
               setSeriesNotes(imported.notes);
+              if (imported.bookNotes) writeOfflineSnapshot(user.id, { bookNotes: imported.bookNotes });
             }}
             onRemoveDownload={(id) => void handleRemoveDownload(id)}
             onLogout={() => void handleLogout()}
@@ -2556,6 +2565,7 @@ export function App() {
 
       {selectedBook && (
         <BookDetailModal
+          bookNotesSync={bookNotesSync ?? undefined}
           book={selectedBook}
           activeGrab={activeGrab}
           onClose={() => setSelectedBook(null)}
@@ -2639,6 +2649,7 @@ export function App() {
         <AudioPlayer
           key={session.sessionId.startsWith('offline-') ? offlineSessionLaunch : session.sessionId}
           session={session}
+          bookNotesSync={bookNotesSync ?? undefined}
           book={playingBook}
           liveUpdate={livePlayback?.session === session ? livePlayback.event : undefined}
           autoPlay={sessionAutoPlay}

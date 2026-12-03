@@ -419,6 +419,7 @@ export const api = {
       queue: PlayQueueState;
       ratings: BookRating[];
       notes: SeriesCharacterNote[];
+      bookNotes?: BookNote[];
     }>('/api/backup/import', {
       method: 'POST',
       body: JSON.stringify(backup),

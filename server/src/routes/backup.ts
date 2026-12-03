@@ -6,6 +6,7 @@ import {
   type AudioStreamBackup,
 } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
+import type { NotesStore } from '../db/notes-store.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import type { QueueStore } from '../db/queue-store.js';
 import type { RatingsStore } from '../db/ratings-store.js';
@@ -14,6 +15,7 @@ import type { SeriesNotesStore } from '../db/series-notes-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 
 export interface BackupStores {
+  notesStore: NotesStore;
   preferencesStore: PreferencesStore;
   savedStore: SavedStore;
   queueStore: QueueStore;
@@ -42,6 +44,7 @@ export function registerBackupRoutes(
       queue: stores.queueStore.getState(userId),
       ratings: stores.ratingsStore.list(userId),
       notes: stores.seriesNotesStore.listAll(userId),
+      bookNotes: stores.notesStore.list(userId),
     };
   });
 
@@ -52,15 +55,16 @@ export function registerBackupRoutes(
     }
 
     const userId = request.session!.user.id;
-    // QueueStore.replace uses BEGIN/COMMIT internally, so keep preferences/saved/ratings/notes
-    // atomic first, then update queue (or use SAVEPOINT). SAVEPOINT nests cleanly inside SQLite!
+    const importedAt = Date.now();
     db.exec('SAVEPOINT backup_import');
     try {
       const preferences = stores.preferencesStore.replace(userId, backup.preferences);
       const saved = stores.savedStore.replaceAll(userId, backup.saved);
       const ratings = stores.ratingsStore.replaceAll(userId, backup.ratings);
       const notes = stores.seriesNotesStore.replaceAll(userId, backup.notes);
-      db.exec('RELEASE SAVEPOINT backup_import');
+      const bookNotes = backup.bookNotes === undefined
+        ? stores.notesStore.list(userId)
+        : stores.notesStore.replaceAll(userId, backup.bookNotes, importedAt);
 
       const queue = stores.queueStore.replace(
         userId,
@@ -68,15 +72,17 @@ export function registerBackupRoutes(
         backup.queue.overridden,
         backup.queue.updatedAt
       );
+      db.exec('RELEASE SAVEPOINT backup_import');
 
       return {
         ok: true,
-        importedAt: Date.now(),
+        importedAt,
         preferences,
         saved,
         queue,
         ratings,
         notes,
+        bookNotes,
       };
     } catch (err) {
       db.exec('ROLLBACK TO SAVEPOINT backup_import');

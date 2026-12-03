@@ -1,19 +1,21 @@
 import type { FastifyInstance } from 'fastify';
-import type {
-  BookSpeedSyncEntry,
-  SyncReconcileRequest,
-  SyncReconcileResponse,
+import {
+  parseAudioProcessingPreferences,
+  parseAutoRewindPreferences,
+  parsePlayerToolbarActions,
+  parseSleepTimerPreferences,
+  type BookNoteSyncEntry,
+  type BookSpeedSyncEntry,
+  type SyncReconcileRequest,
+  type SyncReconcileResponse,
 } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
 import type { BookSettingsStore } from '../db/book-settings-store.js';
+import type { NotesStore } from '../db/notes-store.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import type { QueueStore } from '../db/queue-store.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
-import { parseAudioProcessingPreferences } from '../lib/audio-processing-preferences.js';
-import { parseAutoRewindPreferences } from '../lib/auto-rewind-preferences.js';
-import { parsePlayerToolbarActions } from '../lib/player-toolbar-preferences.js';
-import { parseSleepTimerPreferences } from '../lib/sleep-timer-preferences.js';
 import { parseBookSpeed } from './book-settings.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
@@ -28,6 +30,7 @@ export function registerSyncRoutes(
     queueStore: QueueStore;
     savedStore: SavedStore;
     bookSettingsStore?: BookSettingsStore;
+    notesStore?: NotesStore;
   },
   config: AppConfig,
   orchestrator?: GrabOrchestrator
@@ -152,11 +155,24 @@ export function registerSyncRoutes(
             : stores.bookSettingsStore.listSpeeds(userId);
       }
 
+      const bookNotes = stores.notesStore && Array.isArray(body.bookNotes)
+        ? stores.notesStore.reconcile(userId, body.bookNotes.filter((entry): entry is BookNoteSyncEntry =>
+          Boolean(entry) &&
+          typeof entry.bookId === 'string' &&
+          Boolean(entry.bookId.trim()) &&
+          (typeof entry.text === 'string' || entry.text === null) &&
+          typeof entry.updatedAt === 'number' &&
+          Number.isFinite(entry.updatedAt) &&
+          entry.updatedAt >= 0
+        ))
+        : undefined;
+
       return {
         preferences,
         queue,
         saved,
         ...(bookSpeeds !== undefined ? { bookSpeeds } : {}),
+        ...(bookNotes !== undefined ? { bookNotes } : {}),
         syncedAt: Date.now(),
       };
     }

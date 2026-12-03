@@ -2,6 +2,8 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { CatalogBook, Edition } from '@audiostream/shared';
+import { readOfflineMutations, rememberBookNotes } from '../offline/offlineStore';
+import { bookNoteId } from './BookNotes';
 import { BookDetailModal } from './BookDetailModal';
 
 function makeEdition(overrides: Partial<Edition> = {}): Edition {
@@ -88,6 +90,47 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Clear rating' }));
     expect(onRate).toHaveBeenCalledWith(book, null);
+  });
+
+  it('can edit a cached BookNote offline and delete it after reopening', async () => {
+    const user = userEvent.setup();
+    const userId = 'offline-note-user';
+    const book = makeCatalogBook();
+    const bookId = bookNoteId(book);
+    const onPendingSyncCountChange = vi.fn();
+    rememberBookNotes(userId, [{ bookId, text: 'Cached note', updatedAt: 100 }]);
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        isOnline={false}
+        bookNotesSync={{ userId, isOnline: false, pendingSyncCount: 0, onPendingSyncCountChange }}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Notes' }));
+    const input = screen.getByRole('textbox', { name: 'Personal note' });
+    expect(input).toHaveValue('Cached note');
+    await user.clear(input);
+    await user.type(input, 'Offline edit');
+    await user.click(screen.getByRole('button', { name: 'Save note' }));
+    expect(readOfflineMutations(userId)).toEqual([
+      expect.objectContaining({ type: 'book_note', bookId, text: 'Offline edit' }),
+    ]);
+
+    await user.click(screen.getByRole('button', { name: 'Notes' }));
+    await user.click(screen.getByRole('button', { name: 'Notes' }));
+    expect(screen.getByRole('textbox', { name: 'Personal note' })).toHaveValue('Offline edit');
+    await user.click(screen.getByRole('button', { name: 'Delete note' }));
+    expect(screen.getByRole('textbox', { name: 'Personal note' })).toHaveValue('');
+    expect(readOfflineMutations(userId)).toEqual([
+      expect.objectContaining({ type: 'book_note', bookId, text: null }),
+    ]);
+    expect(onPendingSyncCountChange).toHaveBeenLastCalledWith(1);
   });
 
   it('opens session history for the LibraryItem and pages through older sessions', async () => {

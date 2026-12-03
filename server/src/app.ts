@@ -109,13 +109,13 @@ export async function buildApp(
   registerSeriesNotesRoutes(app, seriesNotesStore, config);
   registerBackupRoutes(
     app,
-    { preferencesStore, savedStore, queueStore, ratingsStore, seriesNotesStore },
+    { notesStore, preferencesStore, savedStore, queueStore, ratingsStore, seriesNotesStore },
     config,
     db
   );
   registerSyncRoutes(
     app,
-    { preferencesStore, queueStore, savedStore, bookSettingsStore },
+    { preferencesStore, queueStore, savedStore, bookSettingsStore, notesStore },
     config,
     orchestrator
   );

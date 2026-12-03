@@ -29,12 +29,14 @@ import {
 import { formatBytes } from '../offline/downloadManager';
 import { GrabProgressBar, GrabStatusPill, isGrabInProgress } from './GrabProgress';
 import { LibraryControlsBar } from './LibraryControlsBar';
+import { PersonalRating } from './PersonalRating';
 import { PlayQueueList } from './PlayQueueList';
 
 interface SavedViewProps {
   items: SavedBook[];
   queue?: PlayQueueItem[];
   downloads?: OfflineDownloadRecord[];
+  getPersonalRating?: (book: CatalogBook) => number | null;
   onSelectBook: (book: CatalogBook) => void;
   onPlayLibraryItem: (itemId: string) => void;
   onPlayDownload?: (itemId: string) => void;
@@ -55,6 +57,7 @@ export function SavedView({
   items,
   queue = [],
   downloads = [],
+  getPersonalRating,
   onSelectBook,
   onPlayLibraryItem,
   onPlayDownload = onPlayLibraryItem,
@@ -140,6 +143,7 @@ export function SavedView({
                             {item.book.authors.join(', ')}
                           </p>
                         )}
+                        <PersonalRating rating={getPersonalRating?.(item.book)} />
                         <div className="mt-1.5">
                           <GrabStatusPill grab={grab} />
                         </div>
@@ -340,6 +344,7 @@ export function SavedView({
                       <p className="text-xs text-[var(--text-secondary)] truncate">
                         {authorLabel}
                       </p>
+                      <PersonalRating rating={getPersonalRating?.(item.book)} />
                     </button>
                     <div className="flex items-center justify-between gap-1.5 mt-auto pt-1">
                       <span className="text-[11px] text-[var(--text-muted)] truncate">
@@ -392,6 +397,7 @@ export function SavedView({
                       <p className="text-xs text-[var(--text-secondary)] truncate">
                         {authorLabel}
                       </p>
+                      <PersonalRating rating={getPersonalRating?.(item.book)} />
                       {(progressRatio > 0 || durationSec > 0 || downloaded) && (
                         <div className="mt-1 space-y-1">
                           {progressRatio > 0 && progressRatio < 1 && (
@@ -471,6 +477,7 @@ export function SavedView({
                     <p className="text-xs text-[var(--text-secondary)] truncate">
                       {dl.book.authors.join(', ') || dl.session.authorName}
                     </p>
+                    <PersonalRating rating={getPersonalRating?.(dl.book)} />
                     <p className="text-[11px] text-emerald-500 font-medium mt-0.5">
                       Offline ready · {formatBytes(dl.totalBytes)}
                     </p>

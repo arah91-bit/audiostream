@@ -12,6 +12,7 @@ import { api, ApiError } from '../api';
 import { logDiagnostic } from '../diagnostics';
 import {
   readOfflineMutations,
+  rememberBookNotes,
   rememberDownloadedPosition,
   writeOfflineMutations,
   writeOfflineSnapshot,
@@ -31,6 +32,7 @@ type ItemMutation = Extract<
   OfflineMutation,
   { type: 'playback_progress' | 'mark_finished' | 'reset_progress' }
 >;
+type BookNoteMutation = Extract<OfflineMutation, { type: 'book_note' }>;
 type BookSpeedMutation = Extract<OfflineMutation, { type: 'book_speed' }>;
 
 const flushes = new Map<string, Promise<SyncReconcileResponse>>();
@@ -81,10 +83,13 @@ async function reconcileOfflineSync({
   });
   const deleted: SavedSyncDeletion[] = [];
   const bookSpeedMutations: BookSpeedMutation[] = [];
+  const bookNoteMutations: BookNoteMutation[] = [];
   const byItem = new Map<string, ItemMutation[]>();
   for (const mutation of mutations) {
     if (mutation.type === 'book_speed') {
       bookSpeedMutations.push(mutation);
+    } else if (mutation.type === 'book_note') {
+      bookNoteMutations.push(mutation);
     } else if (isItemMutation(mutation)) {
       const itemMutations = byItem.get(mutation.libraryItemId) ?? [];
       itemMutations.push(mutation);
@@ -281,15 +286,25 @@ async function reconcileOfflineSync({
     queue,
     saved: { items: saved, ...(deleted.length > 0 ? { deleted } : {}) },
     ...(bookSpeedEntries.length > 0 ? { bookSpeeds: bookSpeedEntries } : {}),
+    ...(bookNoteMutations.length > 0 ? {
+      bookNotes: bookNoteMutations.map(({ bookId, text, timestamp }) => ({
+        bookId, text, updatedAt: timestamp,
+      })),
+    } : {}),
   });
   signal?.throwIfAborted();
 
   for (const mutation of mutations) {
-    if (!('libraryItemId' in mutation) || mutation.type === 'book_speed') {
+    if (mutation.type === 'book_note') {
+      if (reconciled.bookNotes?.some(({ bookId }) => bookId === mutation.bookId)) {
+        acknowledged.add(mutation);
+      }
+    } else if (!('libraryItemId' in mutation) || mutation.type === 'book_speed') {
       acknowledged.add(mutation);
     }
   }
   removeAcknowledged();
+  if (reconciled.bookNotes?.length) rememberBookNotes(userId, reconciled.bookNotes);
   writeOfflineSnapshot(userId, {
     preferences: reconciled.preferences,
     queue: reconciled.queue,

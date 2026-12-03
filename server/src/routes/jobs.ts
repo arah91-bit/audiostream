@@ -5,6 +5,7 @@ import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import type { SessionPayload } from '../lib/cookie.js';
 import { loadSeriesCatalog } from '../services/catalog.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
@@ -126,33 +127,38 @@ export function registerJobRoutes(
     }
   );
 
+  async function restoreSavedJob(id: string, { user, absToken }: SessionPayload): Promise<GrabJob | null> {
+    const userId = user.id;
+    const savedEntry = savedStore.getByJobId(userId, id);
+    if (savedEntry?.unstartedGrab?.seriesGrabOrder !== undefined) {
+      orchestrator.restoreSeriesGrabs(
+        savedStore.list(userId),
+        (book, job) => savedStore.upsertGrab(userId, book, job),
+        userId,
+        absToken,
+        user.username
+      );
+    }
+    const job = await orchestrator.resolveOrRehydrateJob(id, {
+      userId,
+      absToken,
+      fallbackGrab: savedEntry?.unstartedGrab ?? null,
+      authors: savedEntry?.book.authors ?? [],
+      requestedByUsername: user.username,
+    });
+    if (savedEntry && job && job.seriesGrabOrder === undefined) {
+      orchestrator.trackSavedGrab(userId, job.id, (updated) => savedStore.upsertGrab(userId, savedEntry.book, updated));
+    }
+    return job;
+  }
+
   app.get<{ Params: { id: string } }>(
     '/api/jobs/:id',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const userId = request.session!.user.id;
-      const savedEntry = savedStore.getByJobId(userId, request.params.id);
-      if (savedEntry?.unstartedGrab?.seriesGrabOrder !== undefined) {
-        orchestrator.restoreSeriesGrabs(
-          savedStore.list(userId),
-          (book, job) => savedStore.upsertGrab(userId, book, job),
-          userId,
-          request.session!.absToken,
-          request.session!.user.username
-        );
-      }
-      const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
-        userId,
-        absToken: request.session!.absToken,
-        fallbackGrab: savedEntry?.unstartedGrab ?? null,
-        authors: savedEntry?.book.authors ?? [],
-        requestedByUsername: request.session!.user.username,
-      });
+      const job = await restoreSavedJob(request.params.id, request.session!);
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
-      }
-      if (savedEntry && job.seriesGrabOrder === undefined) {
-        orchestrator.trackSavedGrab(userId, job.id, (updated) => savedStore.upsertGrab(userId, savedEntry.book, updated));
       }
       return { job };
     }
@@ -163,28 +169,9 @@ export function registerJobRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       const userId = request.session!.user.id;
-      const savedEntry = savedStore.getByJobId(userId, request.params.id);
-      if (savedEntry?.unstartedGrab?.seriesGrabOrder !== undefined) {
-        orchestrator.restoreSeriesGrabs(
-          savedStore.list(userId),
-          (book, job) => savedStore.upsertGrab(userId, book, job),
-          userId,
-          request.session!.absToken,
-          request.session!.user.username
-        );
-      }
-      const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
-        userId,
-        absToken: request.session!.absToken,
-        fallbackGrab: savedEntry?.unstartedGrab ?? null,
-        authors: savedEntry?.book.authors ?? [],
-        requestedByUsername: request.session!.user.username,
-      });
+      const job = await restoreSavedJob(request.params.id, request.session!);
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
-      }
-      if (savedEntry && job.seriesGrabOrder === undefined) {
-        orchestrator.trackSavedGrab(userId, job.id, (updated) => savedStore.upsertGrab(userId, savedEntry.book, updated));
       }
 
       reply.hijack();

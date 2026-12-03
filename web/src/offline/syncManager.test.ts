@@ -3,6 +3,7 @@ import {
   enqueueOfflineMutation,
   readOfflineMutations,
   readOfflineSnapshot,
+  rememberBookNotes,
 } from './offlineStore';
 import { flushOfflineSync, offlineSyncRetryDelay } from './syncManager';
 
@@ -42,6 +43,47 @@ describe('offline playback progress sync', () => {
   it('backs off after failures and caps the delay at five minutes', () => {
     expect(Array.from({ length: 10 }, (_, attempt) => offlineSyncRetryDelay(attempt))).toEqual([
       250, 5000, 10000, 20000, 40000, 80000, 160000, 300000, 300000, 300000,
+    ]);
+  });
+
+  it('retains a newer local BookNote edit while acknowledging the in-flight edit', async () => {
+    enqueueOfflineMutation(userId, {
+      id: 'book_note:book-1', type: 'book_note', bookId: 'book-1', text: 'Offline edit', timestamp: 100,
+    });
+    rememberBookNotes(userId, [{ bookId: 'book-2', text: 'Previously read note', updatedAt: 50 }]);
+
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async (_url, init) => {
+        expect(JSON.parse(String(init?.body)).bookNotes).toEqual([
+          { bookId: 'book-1', text: 'Offline edit', updatedAt: 100 },
+        ]);
+        enqueueOfflineMutation(userId, {
+          id: 'book_note:book-1', type: 'book_note', bookId: 'book-1', text: null, timestamp: 120,
+        });
+        return Response.json({
+          preferences, queue, saved: [], syncedAt: 110,
+          bookNotes: [{ bookId: 'book-1', text: 'Offline edit', updatedAt: 100 }],
+        });
+      })
+      .mockImplementationOnce(async (_url, init) => {
+        expect(JSON.parse(String(init?.body)).bookNotes).toEqual([
+          { bookId: 'book-1', text: null, updatedAt: 120 },
+        ]);
+        return Response.json({
+          preferences, queue, saved: [], syncedAt: 130,
+          bookNotes: [{ bookId: 'book-1', text: null, updatedAt: 120 }],
+        });
+      });
+
+    await flushOfflineSync({ userId, preferences, queue, saved: [] });
+    expect(readOfflineMutations(userId)).toEqual([
+      expect.objectContaining({ type: 'book_note', bookId: 'book-1', text: null, timestamp: 120 }),
+    ]);
+    await flushOfflineSync({ userId, preferences, queue, saved: [] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(readOfflineMutations(userId)).toEqual([]);
+    expect(readOfflineSnapshot(userId).bookNotes).toEqual([
+      { bookId: 'book-2', text: 'Previously read note', updatedAt: 50 },
     ]);
   });
 

@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AudioStreamBackup, CatalogBook } from '@audiostream/shared';
 import { buildApp } from '../app.js';
 import type { AppConfig } from '../config.js';
+import { NotesStore } from '../db/notes-store.js';
 import { PreferencesStore } from '../db/preferences-store.js';
 import { QueueStore } from '../db/queue-store.js';
 import { RatingsStore } from '../db/ratings-store.js';
@@ -93,6 +94,7 @@ describe('versioned JSON backup export/import routes (SQLite + app.inject)', () 
       source: 'series',
     }], true, 1200);
     new RatingsStore(db).set('alice', 'book-1', 5, 1300);
+    const bookNote = new NotesStore(db).save('alice', 'book-1', 'Personal note', 1350);
     new SeriesNotesStore(db).create('alice', {
       seriesName: 'Mistborn',
       name: 'Vin',
@@ -126,6 +128,7 @@ describe('versioned JSON backup export/import routes (SQLite + app.inject)', () 
     expect(body.queue.items[0].book.id).toBe('book-2');
     expect(body.ratings).toEqual([{ bookId: 'book-1', rating: 5, updatedAt: 1300 }]);
     expect(body.notes).toHaveLength(1);
+    expect(body.bookNotes).toEqual([bookNote]);
     expect(body.notes[0].name).toBe('Vin');
   });
 
@@ -134,6 +137,9 @@ describe('versioned JSON backup export/import routes (SQLite + app.inject)', () 
     const db = openDatabase(':memory:');
     new RatingsStore(db).set('alice', 'existing-book', 4, 500);
     new RatingsStore(db).set('bob', 'bob-book', 3, 500);
+    const notesStore = new NotesStore(db);
+    const existingNote = notesStore.save('alice', 'existing-book', 'Current note', 500);
+    const otherUserNote = notesStore.save('bob', 'bob-book', 'Private note', 500);
 
     const app = await buildApp({ config, db });
     apps.push(app);
@@ -193,6 +199,7 @@ describe('versioned JSON backup export/import routes (SQLite + app.inject)', () 
     const invalidPayloads: Record<string, unknown>[] = [
       { ...validBackup, version: 2 },
       { ...validBackup, preferences: { ...validBackup.preferences, theme: 'sepia' } },
+      { ...validBackup, bookNotes: [{ bookId: 'b1', text: false, updatedAt: 100 }] },
       { ...validBackup, ratings: [{ bookId: 'b1', rating: 9, updatedAt: 100 }] },
       { ...validBackup, notes: [{ id: 'n1', seriesName: '', name: 'Kal', notes: '', createdAt: 1, updatedAt: 1 }] },
       { ...validBackup, saved: [{ id: 'bad', book: { id: '' }, isBookmarked: true, unstartedGrab: null, savedAt: 1, updatedAt: 1 }] },
@@ -212,7 +219,9 @@ describe('versioned JSON backup export/import routes (SQLite + app.inject)', () 
     const beforeValid = await app.inject({ method: 'GET', url: '/api/ratings', headers: aliceHeaders });
     expect(beforeValid.json().ratings).toEqual([{ bookId: 'existing-book', rating: 4, updatedAt: 500 }]);
 
-    // Valid import succeeds
+    expect(notesStore.list('alice')).toEqual([existingNote]);
+
+    // Older backups preserve existing BookNotes
     const importRes = await app.inject({
       method: 'POST',
       url: '/api/backup/import',
@@ -229,8 +238,31 @@ describe('versioned JSON backup export/import routes (SQLite + app.inject)', () 
       },
     });
 
+    expect(notesStore.list('alice')).toEqual([existingNote]);
+
+    const bookNotes = [{ bookId: book.id, text: 'Imported note', updatedAt: 2000 }];
+    const withBookNotes = await app.inject({
+      method: 'POST',
+      url: '/api/backup/import',
+      headers: aliceHeaders,
+      payload: { ...validBackup, bookNotes },
+    });
+    expect(withBookNotes.statusCode).toBe(200);
+    const { importedAt } = withBookNotes.json();
+    const importedNote = { ...bookNotes[0], updatedAt: importedAt };
+    expect(withBookNotes.json().bookNotes).toEqual([importedNote]);
+    const staleWrite = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers: aliceHeaders,
+      payload: { bookNotes: [{ bookId: book.id, text: 'Offline edit before import', updatedAt: importedAt - 1 }] },
+    });
+    expect(staleWrite.json().bookNotes).toEqual([importedNote]);
+    expect(notesStore.list('bob')).toEqual([otherUserNote]);
+
     const exportedAfter = await app.inject({ method: 'GET', url: '/api/backup', headers: aliceHeaders });
     expect(exportedAfter.json().ratings).toEqual([{ bookId: book.id, rating: 5, updatedAt: 2000 }]);
+    expect(exportedAfter.json().bookNotes).toEqual([importedNote]);
     expect(exportedAfter.json().notes[0].name).toBe('Dalinar Kholin');
     expect(exportedAfter.json().saved[0].id).toBe(book.id);
     expect(exportedAfter.json().queue.items[0].book.id).toBe(book.id);

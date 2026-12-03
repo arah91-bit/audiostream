@@ -1,5 +1,7 @@
 import type {
   AuthUser,
+  BookNote,
+  BookNoteSyncEntry,
   BookRating,
   CatalogBook,
   HomeFeed,
@@ -73,6 +75,13 @@ export type OfflineMutation =
     }
   | {
       id: string;
+      type: 'book_note';
+      bookId: string;
+      text: string | null;
+      timestamp: number;
+    }
+  | {
+      id: string;
       type: 'book_speed';
       libraryItemId: string;
       speed: number | null;
@@ -86,6 +95,7 @@ export interface OfflineSnapshot {
   queue: PlayQueueState;
   preferences: UserPreferences | null;
   bookSpeeds?: Record<string, number>;
+  bookNotes?: BookNote[];
   downloads: OfflineDownloadRecord[];
   lastPlayedItemId?: string | null;
   ratings?: BookRating[];
@@ -210,6 +220,15 @@ export function writeOfflineSnapshot(
   return next;
 }
 
+export function rememberBookNotes(userId: string, entries: BookNoteSyncEntry[]): void {
+  const notes = new Map(readOfflineSnapshot(userId).bookNotes?.map((note) => [note.bookId, note]));
+  for (const { bookId, text, updatedAt } of entries) {
+    if (text === null) notes.delete(bookId);
+    else notes.set(bookId, { bookId, text, updatedAt });
+  }
+  writeOfflineSnapshot(userId, { bookNotes: [...notes.values()] });
+}
+
 export function rememberDownloadedPosition(
   userId: string,
   libraryItemId: string,
@@ -266,6 +285,11 @@ export function enqueueOfflineMutation(
 ): OfflineMutation[] {
   const existing = readOfflineMutations(userId);
   const next = existing.filter((entry) => {
+    if (mutation.type === 'book_note' && entry.type === 'book_note') {
+      if (entry.bookId !== mutation.bookId) return true;
+      mutation = entry.timestamp > mutation.timestamp ? entry : mutation;
+      return false;
+    }
     if (mutation.type === 'book_speed' && entry.type === 'book_speed') {
       if (entry.libraryItemId !== mutation.libraryItemId) return true;
       mutation = entry.timestamp > mutation.timestamp ? entry : mutation;

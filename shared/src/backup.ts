@@ -1,25 +1,24 @@
 import {
-  isPlayerToolbarAction,
   isThemeMode,
   isValidStarRating,
-  isVoiceEqPreset,
   normalizeSeriesKey,
-  PLAYER_TOOLBAR_ACTIONS,
-  type AudioProcessingPreferences,
-  type AudioProcessingSettings,
-  type AutoRewindPreferences,
-  type BedtimeSchedule,
+  type BookNote,
   type BookRating,
   type CatalogBook,
   type Edition,
-  type PlayerToolbarAction,
   type PlayQueueItem,
   type PlayQueueState,
   type SavedBook,
   type SeriesCharacterNote,
-  type SleepTimerPreferences,
   type UserPreferences,
 } from './index.js';
+import {
+  isPlainObject,
+  parseAudioProcessingPreferences,
+  parseAutoRewindPreferences,
+  parsePlayerToolbarActions,
+  parseSleepTimerPreferences,
+} from './preferences.js';
 
 export const BACKUP_SCHEMA_VERSION = 1 as const;
 
@@ -31,10 +30,7 @@ export interface AudioStreamBackup {
   queue: PlayQueueState;
   ratings: BookRating[];
   notes: SeriesCharacterNote[];
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+  bookNotes?: BookNote[];
 }
 
 function isValidCatalogBookShape(value: unknown): value is CatalogBook {
@@ -53,94 +49,6 @@ function isValidCatalogBookShape(value: unknown): value is CatalogBook {
 function isValidEditionShape(value: unknown): value is Edition {
   if (!isPlainObject(value)) return false;
   return typeof value.primaryAsin === 'string' && Array.isArray(value.asins);
-}
-
-function validateSleepTimer(value: unknown): SleepTimerPreferences | undefined {
-  if (!isPlainObject(value)) return undefined;
-  const { presetsMinutes, rewindSeconds, shakeToReset } = value;
-  const isIntInRange = (v: unknown, min: number, max: number): v is number =>
-    typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
-  if (
-    !Array.isArray(presetsMinutes) ||
-    presetsMinutes.length < 1 ||
-    presetsMinutes.length > 6 ||
-    !presetsMinutes.every((m) => isIntInRange(m, 1, 180)) ||
-    new Set(presetsMinutes).size !== presetsMinutes.length ||
-    !isIntInRange(rewindSeconds, 0, 120) ||
-    typeof shakeToReset !== 'boolean'
-  ) {
-    return undefined;
-  }
-
-  let bedtime: BedtimeSchedule | null = null;
-  if (value.bedtime !== null) {
-    if (!isPlainObject(value.bedtime)) return undefined;
-    const { start, end, durationMinutes } = value.bedtime;
-    const isClock = (v: unknown): v is string =>
-      typeof v === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v);
-    if (!isClock(start) || !isClock(end) || start === end || !isIntInRange(durationMinutes, 1, 180)) {
-      return undefined;
-    }
-    bedtime = { start, end, durationMinutes };
-  }
-
-  return { presetsMinutes, rewindSeconds, shakeToReset, bedtime };
-}
-
-function validateAudioProcessingSettings(value: unknown): AudioProcessingSettings | undefined {
-  if (!isPlainObject(value)) return undefined;
-  const { volumeBoost, loudnessLeveling, voiceEq } = value;
-  if (
-    typeof volumeBoost === 'boolean' &&
-    typeof loudnessLeveling === 'boolean' &&
-    isVoiceEqPreset(voiceEq)
-  ) {
-    return { volumeBoost, loudnessLeveling, voiceEq };
-  }
-  return undefined;
-}
-
-function validateAudioProcessing(value: unknown): AudioProcessingPreferences | undefined {
-  if (!isPlainObject(value) || !isPlainObject(value.overrides)) return undefined;
-  const defaults = validateAudioProcessingSettings(value.defaults);
-  if (!defaults) return undefined;
-  const overrides: [string, AudioProcessingSettings][] = [];
-  for (const [id, entry] of Object.entries(value.overrides)) {
-    const parsed = validateAudioProcessingSettings(entry);
-    if (!id || !parsed) return undefined;
-    overrides.push([id, parsed]);
-  }
-  return { defaults, overrides: Object.fromEntries(overrides) };
-}
-
-function validateToolbarActions(value: unknown): PlayerToolbarAction[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  if (value.length < 1 || value.length > PLAYER_TOOLBAR_ACTIONS.length) return undefined;
-  const seen = new Set<PlayerToolbarAction>();
-  const result: PlayerToolbarAction[] = [];
-  for (const item of value) {
-    if (!isPlayerToolbarAction(item) || seen.has(item)) return undefined;
-    seen.add(item);
-    result.push(item);
-  }
-  return result;
-}
-
-function validateAutoRewind(value: unknown): AutoRewindPreferences | undefined {
-  if (!isPlainObject(value)) return undefined;
-  const { enabled, minRewindSeconds, maxRewindSeconds, activationDelaySeconds, chapterBarrier } = value;
-  const finiteBetween = (v: unknown, min: number, max: number): v is number =>
-    typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
-  if (
-    typeof enabled !== 'boolean' ||
-    typeof chapterBarrier !== 'boolean' ||
-    !finiteBetween(minRewindSeconds, 0, 300) ||
-    !finiteBetween(maxRewindSeconds, minRewindSeconds, 300) ||
-    !finiteBetween(activationDelaySeconds, 0, 300)
-  ) {
-    return undefined;
-  }
-  return { enabled, minRewindSeconds, maxRewindSeconds, activationDelaySeconds, chapterBarrier };
 }
 
 function validatePreferences(raw: unknown): { preferences?: UserPreferences; error?: string } {
@@ -191,27 +99,27 @@ function validatePreferences(raw: unknown): { preferences?: UserPreferences; err
   }
 
   const sleepTimer =
-    raw.sleepTimer !== undefined ? validateSleepTimer(raw.sleepTimer) : undefined;
+    raw.sleepTimer !== undefined ? parseSleepTimerPreferences(raw.sleepTimer) : undefined;
   if (raw.sleepTimer !== undefined && !sleepTimer) {
     return { error: 'preferences.sleepTimer is invalid' };
   }
 
   const audioProcessing =
-    raw.audioProcessing !== undefined ? validateAudioProcessing(raw.audioProcessing) : undefined;
+    raw.audioProcessing !== undefined ? parseAudioProcessingPreferences(raw.audioProcessing) : undefined;
   if (raw.audioProcessing !== undefined && !audioProcessing) {
     return { error: 'preferences.audioProcessing is invalid' };
   }
 
   const playerToolbarActions =
     raw.playerToolbarActions !== undefined
-      ? validateToolbarActions(raw.playerToolbarActions)
+      ? parsePlayerToolbarActions(raw.playerToolbarActions)
       : undefined;
   if (raw.playerToolbarActions !== undefined && !playerToolbarActions) {
     return { error: 'preferences.playerToolbarActions is invalid' };
   }
 
   const autoRewind =
-    raw.autoRewind !== undefined ? validateAutoRewind(raw.autoRewind) : undefined;
+    raw.autoRewind !== undefined ? parseAutoRewindPreferences(raw.autoRewind) : undefined;
   if (raw.autoRewind !== undefined && !autoRewind) {
     return { error: 'preferences.autoRewind is invalid' };
   }
@@ -400,6 +308,26 @@ export function validateAudioStreamBackup(raw: unknown): {
     });
   }
 
+  let bookNotes: BookNote[] | undefined;
+  if (raw.bookNotes !== undefined) {
+    if (!Array.isArray(raw.bookNotes)) return { error: 'bookNotes must be an array' };
+    bookNotes = [];
+    for (const entry of raw.bookNotes) {
+      if (
+        !isPlainObject(entry) ||
+        typeof entry.bookId !== 'string' ||
+        !entry.bookId.trim() ||
+        typeof entry.text !== 'string' ||
+        typeof entry.updatedAt !== 'number' ||
+        !Number.isFinite(entry.updatedAt) ||
+        entry.updatedAt < 0
+      ) {
+        return { error: 'Invalid BookNote entry in backup' };
+      }
+      bookNotes.push({ bookId: entry.bookId, text: entry.text, updatedAt: entry.updatedAt });
+    }
+  }
+
   return {
     backup: {
       version: BACKUP_SCHEMA_VERSION,
@@ -413,6 +341,7 @@ export function validateAudioStreamBackup(raw: unknown): {
       },
       ratings,
       notes,
+      ...(bookNotes ? { bookNotes } : {}),
     },
   };
 }
