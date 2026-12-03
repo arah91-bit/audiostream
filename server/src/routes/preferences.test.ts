@@ -70,6 +70,8 @@ describe('preferences routes (SQLite + app.inject)', () => {
         skipForwardSeconds: 30,
         skipBackSeconds: 15,
         autoFinishNearEnd: true,
+        autoDownloadNextOnWifi: false,
+        autoRemoveFinishedDownload: false,
         updatedAt: 0,
       },
     });
@@ -141,6 +143,8 @@ describe('preferences routes (SQLite + app.inject)', () => {
       skipForwardSeconds: 30,
       skipBackSeconds: 15,
       autoFinishNearEnd: true,
+      autoDownloadNextOnWifi: false,
+      autoRemoveFinishedDownload: false,
       updatedAt: 0,
     });
   });
@@ -179,6 +183,8 @@ describe('preferences routes (SQLite + app.inject)', () => {
           skipForwardSeconds: 45,
           skipBackSeconds: 10,
           autoFinishNearEnd: true,
+          autoDownloadNextOnWifi: false,
+          autoRemoveFinishedDownload: false,
           updatedAt: 1000,
         },
       });
@@ -310,5 +316,74 @@ describe('preferences routes (SQLite + app.inject)', () => {
       payload: { skipBackSeconds: -5 },
     });
     expect(badSkip.statusCode).toBe(400);
+
+    const badAutoDownload = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers: { cookie },
+      payload: { autoDownloadNextOnWifi: 'wifi' },
+    });
+    expect(badAutoDownload.statusCode).toBe(400);
+
+    const badAutoRemove = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers: { cookie },
+      payload: { autoRemoveFinishedDownload: 1 },
+    });
+    expect(badAutoRemove.statusCode).toBe(400);
+  });
+
+  it('persists and syncs auto-download on Wi-Fi and auto-remove finished download preferences', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:') });
+    apps.push(app);
+    const headers = { cookie: authCookie(config, 'user-1') };
+
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers,
+      payload: {
+        autoDownloadNextOnWifi: true,
+        autoRemoveFinishedDownload: true,
+      },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().preferences).toMatchObject({
+      autoDownloadNextOnWifi: true,
+      autoRemoveFinishedDownload: true,
+    });
+
+    const unrelated = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers,
+      payload: { defaultSpeed: 1.25 },
+    });
+    expect(unrelated.json().preferences).toMatchObject({
+      defaultSpeed: 1.25,
+      autoDownloadNextOnWifi: true,
+      autoRemoveFinishedDownload: true,
+    });
+
+    const synced = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers,
+      payload: {
+        preferences: {
+          ...unrelated.json().preferences,
+          autoDownloadNextOnWifi: false,
+          autoRemoveFinishedDownload: true,
+          updatedAt: unrelated.json().preferences.updatedAt + 1,
+        },
+      },
+    });
+    expect(synced.statusCode).toBe(200);
+    expect(synced.json().preferences).toMatchObject({
+      autoDownloadNextOnWifi: false,
+      autoRemoveFinishedDownload: true,
+    });
   });
 });

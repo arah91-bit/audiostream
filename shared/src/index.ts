@@ -406,6 +406,8 @@ export interface UserPreferences {
   skipForwardSeconds: number;
   skipBackSeconds: number;
   autoFinishNearEnd?: boolean;
+  autoDownloadNextOnWifi?: boolean;
+  autoRemoveFinishedDownload?: boolean;
   sleepTimer?: SleepTimerPreferences;
   audioProcessing?: AudioProcessingPreferences;
   updatedAt: number;
@@ -414,7 +416,15 @@ export interface UserPreferences {
 export type UserPreferencesPatch = Partial<
   Pick<
     UserPreferences,
-    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds' | 'autoFinishNearEnd' | 'sleepTimer' | 'audioProcessing'
+    | 'theme'
+    | 'defaultSpeed'
+    | 'skipForwardSeconds'
+    | 'skipBackSeconds'
+    | 'autoFinishNearEnd'
+    | 'autoDownloadNextOnWifi'
+    | 'autoRemoveFinishedDownload'
+    | 'sleepTimer'
+    | 'audioProcessing'
   >
 >;
 

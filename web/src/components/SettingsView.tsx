@@ -289,10 +289,54 @@ export function SettingsView({
                 storageUsage?.totalBytes ??
                   downloads.reduce((sum, d) => sum + (d.totalBytes || 0), 0)
               )}{' '}
-              used across {downloads.length}{' '}
-              {downloads.length === 1 ? 'book' : 'books'}
+              used across {storageUsage?.downloadCount ?? downloads.length}{' '}
+              {(storageUsage?.downloadCount ?? downloads.length) === 1 ? 'book' : 'books'}
             </p>
           </div>
+        </div>
+
+        <div className="space-y-3 pt-1">
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span>
+              <span className="block text-sm font-medium text-[var(--text-primary)]">
+                Auto-download next queued book on Wi-Fi
+              </span>
+              <span className="block text-xs text-[var(--text-secondary)]">
+                Cache the next owned Play Queue book when nearing the end on Wi-Fi.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={preferences.autoDownloadNextOnWifi === true}
+              onChange={(event) =>
+                onUpdatePreferences({
+                  autoDownloadNextOnWifi: event.currentTarget.checked,
+                })
+              }
+              className="size-5 shrink-0 accent-[var(--accent)]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span>
+              <span className="block text-sm font-medium text-[var(--text-primary)]">
+                Remove offline copy when finished
+              </span>
+              <span className="block text-xs text-[var(--text-secondary)]">
+                Automatically delete cached audio from this device once a book is marked finished.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={preferences.autoRemoveFinishedDownload === true}
+              onChange={(event) =>
+                onUpdatePreferences({
+                  autoRemoveFinishedDownload: event.currentTarget.checked,
+                })
+              }
+              className="size-5 shrink-0 accent-[var(--accent)]"
+            />
+          </label>
         </div>
 
         {downloads.length > 0 && (

@@ -25,6 +25,8 @@ export function openDatabase(dbPath: string): DatabaseSync {
       skip_forward_seconds INTEGER NOT NULL DEFAULT 30,
       skip_back_seconds INTEGER NOT NULL DEFAULT 15,
       auto_finish_near_end INTEGER NOT NULL DEFAULT 1,
+      auto_download_next_on_wifi INTEGER NOT NULL DEFAULT 0,
+      auto_remove_finished_download INTEGER NOT NULL DEFAULT 0,
       sleep_timer_json TEXT,
       audio_processing_json TEXT,
       updated_at INTEGER NOT NULL DEFAULT 0
@@ -70,6 +72,14 @@ export function openDatabase(dbPath: string): DatabaseSync {
   const preferenceColumns = db.prepare('PRAGMA table_info(user_preferences)').all();
   if (!preferenceColumns.some((column) => column.name === 'auto_finish_near_end')) {
     db.exec('ALTER TABLE user_preferences ADD COLUMN auto_finish_near_end INTEGER NOT NULL DEFAULT 1');
+  }
+
+  if (!preferenceColumns.some((column) => column.name === 'auto_download_next_on_wifi')) {
+    db.exec('ALTER TABLE user_preferences ADD COLUMN auto_download_next_on_wifi INTEGER NOT NULL DEFAULT 0');
+  }
+
+  if (!preferenceColumns.some((column) => column.name === 'auto_remove_finished_download')) {
+    db.exec('ALTER TABLE user_preferences ADD COLUMN auto_remove_finished_download INTEGER NOT NULL DEFAULT 0');
   }
 
   if (!preferenceColumns.some((column) => column.name === 'sleep_timer_json')) {
