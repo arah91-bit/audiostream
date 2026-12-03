@@ -36,6 +36,10 @@ export function extractPartInfo(title: string): {
   return { partNumber, totalParts };
 }
 
+function partMatchKey(groupKey: string, part: ReturnType<typeof extractPartInfo>): string {
+  return part ? `${groupKey}::${part.partNumber}of${part.totalParts}` : groupKey;
+}
+
 export function isGraphicAudioBook(book: SpokarrBook): boolean {
   const haystack = [
     book.title,
@@ -87,8 +91,8 @@ export function groupCatalogBooks(
   const absByAsin = new Map<string, string>();
   for (const item of absMatches) {
     const part = extractPartInfo(item.title);
-    const partKey = part ? `::${part.partNumber}of${part.totalParts}` : '';
-    const key = `${normalizeKey(item.authorName)}::${normalizeKey(stripReleaseNoise(item.title))}${partKey}`;
+    const groupKey = `${normalizeKey(item.authorName)}::${normalizeKey(stripReleaseNoise(item.title))}`;
+    const key = partMatchKey(groupKey, part);
     if (!absByKey.has(key)) {
       absByKey.set(key, item.id);
     }
@@ -140,11 +144,10 @@ export function groupCatalogBooks(
 
       const absIdFromSpokarr =
         first.status?.state === 'available' ? first.status.absId : null;
-      const partKey = part ? `::${part.partNumber}of${part.totalParts}` : '';
       const absId =
         absIdFromSpokarr ??
         absByAsin.get(first.asin.trim().toUpperCase()) ??
-        absByKey.get(groupKey + partKey) ??
+        absByKey.get(partMatchKey(groupKey, part)) ??
         null;
 
       const totalMinutes = parts.reduce(

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { offlineStorage, type OfflineWorkerManifest } from './src/offline/storageContract';
 
 function offlineShell(): Plugin {
   const readWebFile = (path: string) => readFileSync(new URL(path, import.meta.url));
@@ -31,13 +32,17 @@ function offlineShell(): Plugin {
         const template = readWebFile('./sw.js').toString('utf8');
         const version = createHash('sha256')
           .update(template)
-          .update(JSON.stringify(assets))
+          .update(JSON.stringify({ assets, storage: offlineStorage }))
           .digest('hex');
-        const shell = { cacheName: `audiostream-shell-v2:${version}`, assets };
+        const manifest: OfflineWorkerManifest = {
+          cacheName: `audiostream-shell-v2:${version}`,
+          assets,
+          storage: offlineStorage,
+        };
         this.emitFile({
           type: 'asset',
           fileName: 'sw.js',
-          source: template.replace('__AUDIOSTREAM_SHELL__', JSON.stringify(shell)),
+          source: template.replace('__AUDIOSTREAM_WORKER_MANIFEST__', JSON.stringify(manifest)),
         });
       },
     },

@@ -9,6 +9,7 @@ import type {
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
+import { offlineStorage } from './storageContract';
 
 export type OfflineMutation =
   | {
@@ -66,7 +67,7 @@ export type OfflineMutation =
       timestamp: number;
     };
 
-export type StoredDownload = OfflineDownloadRecord & { mediaCacheVersion?: 2 };
+export type StoredOfflineDownloadRecord = OfflineDownloadRecord & { mediaCacheVersion?: 2 };
 
 export interface OfflineSnapshot {
   user: AuthUser | null;
@@ -74,15 +75,13 @@ export interface OfflineSnapshot {
   saved: SavedBook[];
   queue: PlayQueueState;
   preferences: UserPreferences | null;
-  downloads: StoredDownload[];
+  downloads: StoredOfflineDownloadRecord[];
   lastPlayedItemId?: string | null;
 }
 
-const SNAPSHOT_KEY_PREFIX = 'audiostream:offline:snapshot:';
+const { IDB_NAME, IDB_STORE, SNAPSHOT_KEY_PREFIX } = offlineStorage;
+export const { LAST_USER_KEY } = offlineStorage;
 const MUTATIONS_KEY_PREFIX = 'audiostream:offline:mutations:';
-export const LAST_USER_KEY = 'audiostream:offline:last-user';
-const IDB_NAME = 'audiostream-offline-v1';
-const IDB_STORE = 'kv';
 
 function emptySnapshot(): OfflineSnapshot {
   return {

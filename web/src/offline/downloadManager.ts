@@ -9,14 +9,12 @@ import {
   readOfflineMutations,
   readOfflineSnapshot,
   writeOfflineSnapshot,
-  type StoredDownload,
+  type StoredOfflineDownloadRecord,
 } from './offlineStore';
-
-// Keep this prefix in sync with the service worker.
-const AUDIO_CACHE_PREFIX = 'audiostream-audio-v2:';
+import { offlineStorage } from './storageContract';
 
 function audioCacheName(userId: string): string {
-  return `${AUDIO_CACHE_PREFIX}${userId}`;
+  return `${offlineStorage.AUDIO_CACHE_PREFIX}${userId}`;
 }
 
 function requireActiveListener(userId: string): void {
@@ -103,7 +101,7 @@ async function storeLibraryItem(
     await cache.put(url, response);
   }
 
-  let record: StoredDownload;
+  let record: StoredOfflineDownloadRecord;
   try {
     for (const [i, track] of tracks.entries()) {
       const downloadUrl = `/api/player/download/${encodeURIComponent(libraryItemId)}/${encodeURIComponent(track.ino)}`;

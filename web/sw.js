@@ -1,10 +1,9 @@
-const { cacheName: SHELL_CACHE, assets: SHELL_ASSETS } = __AUDIOSTREAM_SHELL__;
+const {
+  cacheName: SHELL_CACHE,
+  assets: SHELL_ASSETS,
+  storage: { AUDIO_CACHE_PREFIX, IDB_NAME, IDB_STORE, LAST_USER_KEY, SNAPSHOT_KEY_PREFIX },
+} = __AUDIOSTREAM_WORKER_MANIFEST__;
 const LEGACY_AUDIO_CACHE = 'audiostream-audio-v1';
-const AUDIO_CACHE_PREFIX = 'audiostream-audio-v2:';
-const IDB_NAME = 'audiostream-offline-v1';
-const IDB_STORE = 'kv';
-const LAST_USER_KEY = 'audiostream:offline:last-user';
-const SNAPSHOT_KEY_PREFIX = 'audiostream:offline:snapshot:';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

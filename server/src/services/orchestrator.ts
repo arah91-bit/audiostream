@@ -8,6 +8,11 @@ const LEGACY_GRAB_TIMEOUT_MESSAGE =
 
 type JobListener = (job: GrabJob) => void;
 
+interface RemoteGrabTracking {
+  triggeredScan: boolean;
+  primaryRequestId?: string;
+}
+
 interface InternalJob {
   job: GrabJob;
   listeners: Set<JobListener>;
@@ -15,8 +20,7 @@ interface InternalJob {
   running: boolean;
   absToken?: string;
   authors: string[];
-  triggeredIncrementalScan: boolean;
-  primaryRequestId?: string;
+  tracking: RemoteGrabTracking;
 }
 
 export function makeGrabJobId(asins: string[]): string {
@@ -122,7 +126,7 @@ export class GrabOrchestrator {
       running: true,
       absToken: options?.absToken,
       authors: options?.authors ?? [],
-      triggeredIncrementalScan: false,
+      tracking: { triggeredScan: false },
     };
 
     this.jobs.set(id, entry);
@@ -163,13 +167,13 @@ export class GrabOrchestrator {
       return null;
     }
 
-    const snapshot = await this.inspectRemoteGrabState(
+    const snapshot = await this.inspectRemoteGrabState({
       jobId,
-      options?.fallbackGrab?.title ?? 'Audiobook',
+      fallbackTitle: options?.fallbackGrab?.title ?? 'Audiobook',
       asins,
-      options?.authors ?? [],
-      options?.absToken
-    );
+      fallbackAuthors: options?.authors ?? [],
+      absToken: options?.absToken,
+    });
     if (!snapshot) {
       return null;
     }
@@ -188,8 +192,7 @@ export class GrabOrchestrator {
       running: !isTerminalGrabStatus(snapshot.job.status),
       absToken: options?.absToken,
       authors: snapshot.authors,
-      triggeredIncrementalScan: snapshot.triggeredScan,
-      primaryRequestId: snapshot.primaryRequestId,
+      tracking: snapshot.tracking,
     };
 
     this.jobs.set(jobId, entry);
@@ -239,21 +242,28 @@ export class GrabOrchestrator {
     }
   }
 
-  private async inspectRemoteGrabState(
-    jobId: string,
-    fallbackTitle: string,
-    asins: string[],
-    fallbackAuthors: string[],
-    absToken?: string,
-    triggeredScan = false,
-    primaryRequestId?: string
-  ): Promise<{
+  private async inspectRemoteGrabState({
+    jobId,
+    fallbackTitle,
+    asins,
+    fallbackAuthors,
+    absToken,
+    tracking = { triggeredScan: false },
+  }: {
+    jobId: string;
+    fallbackTitle: string;
+    asins: string[];
+    fallbackAuthors: string[];
+    absToken?: string;
+    tracking?: RemoteGrabTracking;
+  }): Promise<{
     job: GrabJob;
     authors: string[];
-    triggeredScan: boolean;
+    tracking: RemoteGrabTracking;
     state: string;
-    primaryRequestId?: string;
   } | null> {
+    let { triggeredScan } = tracking;
+    const { primaryRequestId } = tracking;
     const primaryAsin = asins[0];
     const bookInfo = await this.spokarr.getBook(primaryAsin);
     let req = bookInfo.request;
@@ -279,9 +289,11 @@ export class GrabOrchestrator {
     ) => ({
       job: { id: jobId, title, asins, status, progress, message, libraryItemId },
       authors,
-      triggeredScan,
+      tracking: {
+        triggeredScan,
+        primaryRequestId: req?.id ?? bookInfo.status?.requestId ?? primaryRequestId,
+      },
       state,
-      primaryRequestId: req?.id ?? bookInfo.status?.requestId ?? primaryRequestId,
     });
 
     if (state === 'not_found' || state === 'failed' || state === 'declined') {
@@ -340,27 +352,31 @@ export class GrabOrchestrator {
       if (submitRequests) {
         // Submit and approve Part 1 first, followed by the remaining parts.
         for (const asin of entry.job.asins) {
-          const req = await this.spokarr.createAndApproveRequest(asin);
-          if (asin === primaryAsin) entry.primaryRequestId = req.id;
+          try {
+            const req = await this.spokarr.createAndApproveRequest(asin);
+            if (asin === primaryAsin) entry.tracking.primaryRequestId = req.id;
+          } catch (err) {
+            if (asin === primaryAsin) throw err;
+            if (this.closed) return;
+            void this.reportGrabError(entry.job.title, asin, requestedByUsername, err);
+          }
         }
       }
 
       while (!this.closed) {
-        const snapshot = await this.inspectRemoteGrabState(
-          entry.job.id,
-          entry.job.title,
-          entry.job.asins,
-          entry.authors,
-          entry.absToken,
-          entry.triggeredIncrementalScan,
-          entry.primaryRequestId
-        ).catch(() => null);
+        const snapshot = await this.inspectRemoteGrabState({
+          jobId: entry.job.id,
+          fallbackTitle: entry.job.title,
+          asins: entry.job.asins,
+          fallbackAuthors: entry.authors,
+          absToken: entry.absToken,
+          tracking: entry.tracking,
+        }).catch(() => null);
         if (this.closed) return;
 
         if (snapshot) {
           entry.authors = snapshot.authors;
-          entry.triggeredIncrementalScan = snapshot.triggeredScan;
-          entry.primaryRequestId = snapshot.primaryRequestId;
+          entry.tracking = snapshot.tracking;
           if (snapshot.job.status === 'failed') {
             await this.reportRemoteFailure(
               entry,
@@ -382,19 +398,28 @@ export class GrabOrchestrator {
       }
     } catch (err) {
       if (this.closed) return;
-      const errMsg = err instanceof Error ? err.message : String(err);
       this.emit(entry, {
         status: 'failed',
         message: 'Something went wrong starting this audiobook.',
       });
-      const requester = requestedByUsername ? ` for "${requestedByUsername}"` : '';
-      await this.alerts.send(
-        `AudioStream Grab Error: ${entry.job.title}`,
-        `Error grabbing "${entry.job.title}" (ASIN: ${primaryAsin})${requester}: ${errMsg}`
-      );
+      await this.reportGrabError(entry.job.title, primaryAsin, requestedByUsername, err);
     } finally {
       entry.running = false;
     }
+  }
+
+  private async reportGrabError(
+    title: string,
+    asin: string,
+    requestedByUsername: string | undefined,
+    error: unknown
+  ): Promise<void> {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    const requester = requestedByUsername ? ` for "${requestedByUsername}"` : '';
+    await this.alerts.send(
+      `AudioStream Grab Error: ${title}`,
+      `Error grabbing "${title}" (ASIN: ${asin})${requester}: ${errMsg}`
+    );
   }
 
   private async reportRemoteFailure(
@@ -408,7 +433,7 @@ export class GrabOrchestrator {
       title: `AudioStream Grab Failed: ${job.title}`,
       body: `Spokarr reported "${state}" for "${job.title}" (ASIN: ${job.asins[0]})${requester}. Please check manually.`,
       // A status without a request ID can only be deduplicated by primary ASIN.
-      deliveryKey: JSON.stringify([job.asins[0], entry.primaryRequestId ?? null]),
+      deliveryKey: JSON.stringify([job.asins[0], entry.tracking.primaryRequestId ?? null]),
     };
     this.emit(entry, job);
     await this.deliverFailureAlert(entry);

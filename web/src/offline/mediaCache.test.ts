@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { AuthUser, CatalogBook, OfflineDownloadRecord } from '@audiostream/shared';
 import { downloadLibraryItem, removeDownloadedItem } from './downloadManager';
 import { readOfflineSnapshot, setLastKnownUser, writeOfflineSnapshot } from './offlineStore';
+import { offlineStorage, type OfflineWorkerManifest } from './storageContract';
 
 const alice: AuthUser = { id: 'u1', username: 'alice', type: 'user' };
 const bob: AuthUser = { id: 'u2', username: 'bob', type: 'user' };
@@ -128,7 +129,11 @@ function startWorker(fetch: typeof globalThis.fetch) {
   }) => void;
   let activation: Promise<void>;
   runInNewContext(readFileSync('sw.js', 'utf8'), {
-    __AUDIOSTREAM_SHELL__: { cacheName: shellCacheName, assets: {} },
+    __AUDIOSTREAM_WORKER_MANIFEST__: {
+      cacheName: shellCacheName,
+      assets: {},
+      storage: offlineStorage,
+    } satisfies OfflineWorkerManifest,
     self: {
       addEventListener(name: string, callback: typeof handleFetch) {
         if (name === 'fetch') handleFetch = callback;
