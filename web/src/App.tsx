@@ -9,6 +9,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  applyReadyGrabToBook,
+  getEditionLibraryItemId,
   parseSeriesLabel,
   type AuthUser,
   BrowseCategory,
@@ -1023,7 +1025,7 @@ export function App() {
     setQueue((prev) => prev.filter((q) => q.book.id !== item.book.id));
     void api.removeFromQueue(item.book.id, true).catch(() => {});
 
-    const resolvedId = options?.libraryItemId ?? item.book.libraryItemId ?? item.edition.libraryItemId;
+    const resolvedId = options?.libraryItemId ?? getEditionLibraryItemId(item.book, item.edition);
     if (resolvedId) {
       void playLibraryItem(resolvedId, item.book, {
         skipAutoSeries: true,
@@ -1334,10 +1336,7 @@ export function App() {
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
     if (dismissedGrabsRef.current.get(book.id) === job.id) return;
     const now = Date.now();
-    const enrichedBook: CatalogBook =
-      job.libraryItemId && !book.libraryItemId
-        ? { ...book, inLibrary: true, libraryItemId: job.libraryItemId }
-        : book;
+    const enrichedBook = applyReadyGrabToBook(book, job);
     setSavedItems((prev) => {
       const existing = prev.find(
         (item) => item.id === book.id || item.unstartedGrab?.id === job.id
@@ -1347,14 +1346,7 @@ export function App() {
           item.id === existing.id
             ? {
                 ...item,
-                book:
-                  job.libraryItemId && !item.book.libraryItemId
-                    ? {
-                        ...item.book,
-                        inLibrary: true,
-                        libraryItemId: job.libraryItemId,
-                      }
-                    : item.book,
+                book: applyReadyGrabToBook(item.book, job),
                 unstartedGrab: job,
                 updatedAt: now,
               }
@@ -1460,20 +1452,7 @@ export function App() {
           prev?.book.id === targetBook.id
             ? {
                 ...prev,
-                book: {
-                  ...prev.book,
-                  inLibrary: true,
-                  libraryItemId: resolvedId,
-                  defaultEdition: {
-                    ...prev.book.defaultEdition,
-                    libraryItemId: prev.book.defaultEdition.libraryItemId ?? resolvedId,
-                  },
-                  editions: prev.book.editions.map((ed) =>
-                    ed.primaryAsin === updated.asins[0]
-                      ? { ...ed, libraryItemId: resolvedId }
-                      : ed
-                  ),
-                },
+                book: applyReadyGrabToBook(prev.book, updated),
               }
             : prev
         );
@@ -1482,15 +1461,10 @@ export function App() {
             q.book.id === targetBook.id
               ? {
                   ...q,
-                  book: {
-                    ...q.book,
-                    inLibrary: true,
-                    libraryItemId: resolvedId,
-                  },
-                  edition: {
-                    ...q.edition,
-                    libraryItemId: resolvedId,
-                  },
+                  book: applyReadyGrabToBook(q.book, updated),
+                  edition: q.edition.primaryAsin === updated.asins[0]
+                    ? { ...q.edition, libraryItemId: resolvedId }
+                    : q.edition,
                 }
               : q
           )

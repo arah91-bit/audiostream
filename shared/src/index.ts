@@ -34,7 +34,7 @@ export interface CatalogBook {
   publisher?: string | null;
   genres?: string[];
   rating?: number | null;
-  /** True if at least one edition / part is available in Audiobookshelf. */
+  /** True if at least one edition has a playable start in Audiobookshelf. */
   inLibrary: boolean;
   libraryItemId: string | null;
   /** Default ranked edition (GraphicAudio > Unabridged > USA > Newest). */
@@ -43,6 +43,29 @@ export interface CatalogBook {
   editions: Edition[];
   /** Optional ABS user listening progress / completion state when inLibrary. */
   progress?: LibraryItem['progress'];
+}
+
+export function getEditionLibraryItemId(book: CatalogBook, edition: Edition): string | null {
+  if (edition.isGraphicAudio && edition.partCount > 1) {
+    return edition.libraryItemId;
+  }
+  return edition.libraryItemId ?? book.libraryItemId;
+}
+
+export function applyReadyGrabToBook(book: CatalogBook, job: GrabJob | null): CatalogBook {
+  if (job?.status !== 'ready' || !job.libraryItemId) return book;
+
+  const libraryItemId = job.libraryItemId;
+  const markEditionReady = (edition: Edition): Edition =>
+    edition.primaryAsin === job.asins[0] ? { ...edition, libraryItemId } : edition;
+
+  return {
+    ...book,
+    inLibrary: true,
+    libraryItemId: book.libraryItemId ?? libraryItemId,
+    defaultEdition: markEditionReady(book.defaultEdition),
+    editions: book.editions.map(markEditionReady),
+  };
 }
 
 export interface AuthorCatalogResponse {

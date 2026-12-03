@@ -373,7 +373,8 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       'token-alice-id',
       'B003C26RG4',
       "Sheepfarmer's Daughter",
-      ['Elizabeth Moon']
+      ['Elizabeth Moon'],
+      false
     );
   });
 

@@ -514,6 +514,8 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       book: {
         inLibrary: true,
         libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+        defaultEdition: { libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c' },
+        editions: [{ libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c' }],
       },
       unstartedGrab: {
         status: 'ready',
