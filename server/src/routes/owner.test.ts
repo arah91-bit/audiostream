@@ -156,9 +156,15 @@ it.each([
 it('keeps listener login and renewal usable over an explicitly configured HTTP LAN address', async () => {
   await app.close();
   app = await buildApp({ config: { ...config, nodeEnv: 'production' } });
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
-    user: { id: 'listener-1', username: 'listener', type: 'user', token: 'abs-token' },
-  })));
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    if (url === `${config.absUrl}/login`) {
+      return Response.json({
+        user: { id: 'listener-1', username: 'listener', type: 'user', token: 'abs-token' },
+      });
+    }
+    if (url === `${config.absUrl}/api/me`) return Response.json({ id: 'listener-1' });
+    return new Response(null, { status: 404 });
+  });
   const headers = { authorization: 'Bearer ' + host('establish') };
   await app.inject({
     method: 'PATCH',
