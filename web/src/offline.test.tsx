@@ -101,6 +101,97 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     setNavigatorOnline(true);
   });
 
+  it('stays signed out on a cold offline relaunch after signing out', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/auth/me') {
+        return Response.json({ user: { id: 'u1', username: 'alice', type: 'user' } });
+      }
+      if (url === '/api/preferences') {
+        return Response.json({
+          preferences: {
+            theme: 'dark',
+            defaultSpeed: 1,
+            skipForwardSeconds: 30,
+            skipBackSeconds: 15,
+            updatedAt: 0,
+          } satisfies UserPreferences,
+        });
+      }
+      if (url === '/api/home') return Response.json(makeHomeFeed());
+      return Response.json({});
+    });
+
+    const { unmount } = render(<App />);
+    expect(await screen.findByText('Mistborn: The Final Empire')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: /Sign out/i }));
+    expect(await screen.findByRole('button', { name: 'Sign In' })).toBeInTheDocument();
+
+    unmount();
+    setNavigatorOnline(false);
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    render(<App />);
+
+    expect(await screen.findByRole('button', { name: 'Sign In' })).toBeInTheDocument();
+    expect(screen.queryByText('Mistborn: The Final Empire')).toBeNull();
+  });
+
+  it('restores only the newly signed-in listener and their history offline', async () => {
+    const user = userEvent.setup();
+    let currentListener = { id: 'u1', username: 'alice', type: 'user' };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/auth/login') {
+        currentListener = { id: 'u2', username: 'bob', type: 'user' };
+      }
+      if (url === '/api/auth/me' || url === '/api/auth/login') {
+        return Response.json({ user: currentListener });
+      }
+      if (url === '/api/preferences') {
+        return Response.json({
+          preferences: {
+            theme: 'dark',
+            defaultSpeed: 1,
+            skipForwardSeconds: 30,
+            skipBackSeconds: 15,
+            updatedAt: 0,
+          } satisfies UserPreferences,
+        });
+      }
+      if (url === '/api/home') {
+        const feed = makeHomeFeed();
+        if (currentListener.id === 'u2') {
+          feed.continueListening[0] = {
+            ...feed.continueListening[0],
+            id: 'item-2',
+            title: 'Words of Radiance',
+          };
+        }
+        return Response.json(feed);
+      }
+      return Response.json({});
+    });
+
+    const { unmount } = render(<App />);
+    expect(await screen.findByText('Mistborn: The Final Empire')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: /Sign out/i }));
+    await user.type(await screen.findByPlaceholderText('Username'), 'bob');
+    await user.type(screen.getByPlaceholderText('Password'), 'password');
+    await user.click(screen.getByRole('button', { name: 'Sign In' }));
+    expect(await screen.findByText('Words of Radiance')).toBeInTheDocument();
+
+    unmount();
+    setNavigatorOnline(false);
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    render(<App />);
+
+    expect(await screen.findByText('Words of Radiance')).toBeInTheDocument();
+    expect(screen.queryByText('Mistborn: The Final Empire')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(screen.getByText('bob')).toBeInTheDocument();
+  });
+
   it('downloads an owned book from detail sheet, shows it in Saved, and removes it in Settings', async () => {
     const user = userEvent.setup();
     const { mockCache } = makeMockCacheStorage();

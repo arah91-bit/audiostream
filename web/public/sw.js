@@ -1,5 +1,10 @@
 const SHELL_CACHE = 'audiostream-shell-v1';
-const AUDIO_CACHE = 'audiostream-audio-v1';
+const LEGACY_AUDIO_CACHE = 'audiostream-audio-v1';
+const AUDIO_CACHE_PREFIX = 'audiostream-audio-v2:';
+const IDB_NAME = 'audiostream-offline-v1';
+const IDB_STORE = 'kv';
+const LAST_USER_KEY = 'audiostream:offline:last-user';
+const SNAPSHOT_KEY_PREFIX = 'audiostream:offline:snapshot:';
 const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -18,13 +23,72 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k !== SHELL_CACHE && k !== AUDIO_CACHE)
+            .filter(
+              (key) =>
+                key !== SHELL_CACHE &&
+                key !== LEGACY_AUDIO_CACHE &&
+                !key.startsWith(AUDIO_CACHE_PREFIX)
+            )
             .map((k) => caches.delete(k))
         )
       )
       .then(() => self.clients.claim())
   );
 });
+
+function findMediaCache(pathname) {
+  return new Promise((resolve) => {
+    const open = indexedDB.open(IDB_NAME, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(IDB_STORE);
+    open.onerror = () => resolve(null);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      db.close();
+      tx.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
+      const store = tx.objectStore(IDB_STORE);
+      const active = store.get(LAST_USER_KEY);
+      active.onsuccess = () => {
+        const userId = active.result?.id;
+        if (!userId) {
+          resolve(null);
+          return;
+        }
+        const snapshot = store.get(`${SNAPSHOT_KEY_PREFIX}${userId}`);
+        snapshot.onsuccess = () => {
+          const download = snapshot.result?.downloads?.find(
+            (record) => record.trackUrls.includes(pathname) || record.session.coverUrl === pathname
+          );
+          if (!download) {
+            resolve(null);
+            return;
+          }
+          // Earlier versions shared cached bytes. The active listener's own
+          // download record is required to read any of those entries.
+          resolve(
+            download.mediaCacheVersion === 2
+              ? `${AUDIO_CACHE_PREFIX}${userId}`
+              : LEGACY_AUDIO_CACHE
+          );
+        };
+      };
+    };
+  });
+}
+
+async function matchOfflineMedia(pathname) {
+  try {
+    const cacheName = await findMediaCache(pathname);
+    if (cacheName) {
+      const cache = await caches.open(cacheName);
+      return await cache.match(pathname);
+    }
+  } catch {
+    // Storage may be unavailable. The request can still use the network.
+  }
+  return undefined;
+}
 
 async function serveCachedRange(cachedResponse, rangeHeader) {
   if (!rangeHeader) {
@@ -70,12 +134,11 @@ self.addEventListener('fetch', (event) => {
   ) {
     event.respondWith(
       (async () => {
-        const audioCache = await caches.open(AUDIO_CACHE);
-        const cached = await audioCache.match(url.pathname);
+        const cached = await matchOfflineMedia(url.pathname);
         if (cached) {
           return serveCachedRange(cached, request.headers.get('range'));
         }
-        return fetch(request);
+        return fetch(request, { cache: 'no-store' });
       })()
     );
     return;

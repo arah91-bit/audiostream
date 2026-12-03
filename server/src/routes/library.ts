@@ -289,7 +289,7 @@ export function registerLibraryRoutes(
       }
       const contentType = res.headers.get('content-type') ?? 'image/jpeg';
       reply.header('Content-Type', contentType);
-      reply.header('Cache-Control', 'private, max-age=86400');
+      reply.header('Cache-Control', 'private, no-store');
       return reply.send(Readable.fromWeb(res.body as never));
     }
   );
