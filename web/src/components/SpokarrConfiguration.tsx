@@ -66,7 +66,6 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
           Service credentials are saved. Enter new values to replace them.
         </p>
       )}
-      {saved && <p role="status" className="text-sm font-semibold">Spokarr settings saved.</p>}
       <form onSubmit={save} className="space-y-3">
         <label className="block space-y-1 text-sm font-semibold">
           <span>Spokarr server URL</span>
@@ -111,6 +110,11 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
         >
           {saving ? 'Checking Spokarr…' : 'Save Spokarr connection'}
         </button>
+        <p role="status" className="text-sm font-semibold">
+          {saved && (connection?.status === 'connected'
+            ? 'Connection successful. Spokarr credentials saved.'
+            : 'Spokarr settings saved.')}
+        </p>
         {saveError && <p className="break-words text-sm" role="alert">{saveError}</p>}
       </form>
     </section>
