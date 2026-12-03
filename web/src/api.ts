@@ -26,6 +26,30 @@ import type {
   UserPreferencesPatch,
 } from '@audiostream/shared';
 
+export const SESSION_EXPIRED_EVENT = 'audiostream:session-expired';
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+export interface PlaybackProgressResponse {
+  ok: boolean;
+  isFinished?: boolean;
+  applied?: boolean;
+  changedAt?: number;
+  position?: { currentTime: number; lastUpdate: number; isFinished: boolean };
+}
+
+function playbackRequest(payload: object, listenerId?: string): RequestInit {
+  return {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: listenerId ? { 'x-audiostream-listener': listenerId } : undefined,
+  };
+}
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -37,7 +61,10 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error ?? `Request failed (${res.status})`);
+    if (res.status === 401 && !url.startsWith('/api/auth/')) {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
+    throw new ApiError(err.error ?? `Request failed (${res.status})`, res.status);
   }
   return (await res.json()) as T;
 }
@@ -59,7 +86,10 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   logout: () =>
-    jsonFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+    jsonFetch<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      signal: AbortSignal.timeout(5000),
+    }),
   home: () => jsonFetch<HomeFeed>('/api/home'),
   browse: () => jsonFetch<BrowseFeed>('/api/browse'),
   browseCategory: (
@@ -136,30 +166,29 @@ export const api = {
     sessionId: string,
     currentTime: number,
     timeListened: number,
-    duration: number
+    duration: number,
+    playback: { itemId: string; changedAt: number; listenerId?: string }
   ) =>
-    jsonFetch<{ ok: boolean }>(`/api/player/session/${sessionId}/sync`, {
-      method: 'POST',
-      body: JSON.stringify({ currentTime, timeListened, duration }),
-    }),
+    jsonFetch<PlaybackProgressResponse>(
+      `/api/player/session/${encodeURIComponent(sessionId)}/sync`,
+      playbackRequest({
+        currentTime, timeListened, duration,
+        itemId: playback.itemId, changedAt: playback.changedAt,
+      }, playback.listenerId)
+    ),
   syncItemProgress: (
     itemId: string,
     currentTime: number,
     duration: number,
-    isFinished = false
+    changedAt: number,
+    listenerId?: string
   ) =>
-    jsonFetch<{ ok: boolean; isFinished: boolean }>(
+    jsonFetch<PlaybackProgressResponse>(
       `/api/items/${encodeURIComponent(itemId)}/progress`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ currentTime, duration, isFinished }),
-      }
+      playbackRequest({ currentTime, duration, changedAt }, listenerId)
     ),
-  sync: (payload: SyncReconcileRequest) =>
-    jsonFetch<SyncReconcileResponse>('/api/sync', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  sync: (payload: SyncReconcileRequest, listenerId?: string) =>
+    jsonFetch<SyncReconcileResponse>('/api/sync', playbackRequest(payload, listenerId)),
   getPreferences: () =>
     jsonFetch<{ preferences: UserPreferences }>('/api/preferences'),
   updatePreferences: (patch: UserPreferencesPatch) =>
@@ -167,15 +196,15 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
-  markFinished: (itemId: string) =>
-    jsonFetch<{ ok: boolean; isFinished: boolean }>(
+  markFinished: (itemId: string, changedAt = Date.now(), listenerId?: string) =>
+    jsonFetch<PlaybackProgressResponse>(
       `/api/items/${encodeURIComponent(itemId)}/progress/finish`,
-      { method: 'POST' }
+      playbackRequest({ changedAt }, listenerId)
     ),
-  resetProgress: (itemId: string) =>
-    jsonFetch<{ ok: boolean; isFinished: boolean }>(
+  resetProgress: (itemId: string, changedAt = Date.now(), listenerId?: string) =>
+    jsonFetch<PlaybackProgressResponse>(
       `/api/items/${encodeURIComponent(itemId)}/progress/reset`,
-      { method: 'POST' }
+      playbackRequest({ changedAt }, listenerId)
     ),
   listBookmarks: (itemId: string) =>
     jsonFetch<{ bookmarks: AudioBookmark[] }>(

@@ -18,6 +18,14 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec('PRAGMA foreign_keys = ON;');
 
   db.exec(`
+    CREATE TABLE IF NOT EXISTS playback_changes (
+      user_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      changed_at INTEGER NOT NULL,
+      upstream_version TEXT NOT NULL,
+      PRIMARY KEY (user_id, item_id)
+    );
+
     CREATE TABLE IF NOT EXISTS user_preferences (
       user_id TEXT PRIMARY KEY,
       theme TEXT NOT NULL DEFAULT 'dark',

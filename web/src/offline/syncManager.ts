@@ -6,9 +6,10 @@ import type {
   SyncReconcileResponse,
   UserPreferences,
 } from '@audiostream/shared';
-import { api } from '../api';
+import { api, ApiError, type PlaybackProgressResponse } from '../api';
 import {
   readOfflineMutations,
+  writeOfflinePlaybackPosition,
   writeOfflineMutations,
   writeOfflineSnapshot,
 } from './offlineStore';
@@ -18,6 +19,7 @@ export interface FlushSyncParams {
   preferences: UserPreferences;
   queue: PlayQueueState;
   saved: SavedBook[];
+  applyPosition?: (itemId: string, currentTime: number, rejectedAt: number) => void;
 }
 
 const flushes = new Map<string, Promise<SyncReconcileResponse>>();
@@ -31,11 +33,30 @@ export function flushOfflineSync(params: FlushSyncParams): Promise<SyncReconcile
   return pending;
 }
 
+async function uploadPlaybackProgress(
+  userId: string,
+  mutation: Extract<ReturnType<typeof readOfflineMutations>[number], { type: 'playback_progress' }>
+) {
+  const { libraryItemId, sessionId, currentTime, timeListened, duration, timestamp } = mutation;
+  if (sessionId && !sessionId.startsWith('offline-')) {
+    try {
+      return await api.syncSession(sessionId, currentTime, timeListened, duration, {
+        itemId: libraryItemId, changedAt: timestamp, listenerId: userId,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 409)) throw err;
+      // Audiobookshelf may have closed this playback session in the meantime.
+    }
+  }
+  return api.syncItemProgress(libraryItemId, currentTime, duration, timestamp, userId);
+}
+
 async function reconcileOfflineSync({
   userId,
   preferences,
   queue,
   saved,
+  applyPosition,
 }: FlushSyncParams): Promise<SyncReconcileResponse> {
   const mutations = readOfflineMutations(userId);
   const acknowledged = new Set<string>();
@@ -44,49 +65,31 @@ async function reconcileOfflineSync({
 
   for (const mutation of mutations) {
     const version = JSON.stringify(mutation);
-    if (mutation.type === 'playback_progress') {
+    if ('libraryItemId' in mutation) {
+      const { libraryItemId: item, timestamp } = mutation;
       try {
-        if (mutation.sessionId && !mutation.sessionId.startsWith('offline-')) {
-          await api.syncSession(
-            mutation.sessionId,
-            mutation.currentTime,
-            mutation.timeListened,
-            mutation.duration
-          );
+        let result: PlaybackProgressResponse;
+        if (mutation.type === 'playback_progress') {
+          result = await uploadPlaybackProgress(userId, mutation);
+        } else if (mutation.type === 'mark_finished') {
+          result = await api.markFinished(item, timestamp, userId);
         } else {
-          await api.syncItemProgress(
-            mutation.libraryItemId,
-            mutation.currentTime,
-            mutation.duration
+          result = await api.resetProgress(item, timestamp, userId);
+        }
+        if (result.position && result.changedAt !== undefined) {
+          const { currentTime, lastUpdate } = result.position;
+          await writeOfflinePlaybackPosition(userId, item, {
+            currentTime, lastUpdate, changedAt: result.changedAt,
+          });
+          const newerPending = readOfflineMutations(userId).some((queued) =>
+            'libraryItemId' in queued && queued.libraryItemId === item &&
+            JSON.stringify(queued) !== version && queued.timestamp >= timestamp
           );
+          if (!newerPending && result.applied === false) applyPosition?.(item, currentTime, timestamp);
         }
         acknowledged.add(version);
       } catch {
-        // Fallback to direct item progress sync if session expired
-        try {
-          await api.syncItemProgress(
-            mutation.libraryItemId,
-            mutation.currentTime,
-            mutation.duration
-          );
-          acknowledged.add(version);
-        } catch {
-          // Retry on the next flush.
-        }
-      }
-    } else if (mutation.type === 'mark_finished') {
-      try {
-        await api.markFinished(mutation.libraryItemId);
-        acknowledged.add(version);
-      } catch {
-        // Retry on the next flush.
-      }
-    } else if (mutation.type === 'reset_progress') {
-      try {
-        await api.resetProgress(mutation.libraryItemId);
-        acknowledged.add(version);
-      } catch {
-        // Retry on the next flush.
+        // Keep unacknowledged changes for reconnect or sign-in.
       }
     } else if (mutation.type === 'unsave_book') {
       deleted.push({
@@ -118,7 +121,7 @@ async function reconcileOfflineSync({
       ...(deleted.length > 0 ? { deleted } : {}),
       ...(dismissedGrabs.length > 0 ? { dismissedGrabs } : {}),
     },
-  });
+  }, userId);
 
   for (const mutation of mutations) {
     if (!('libraryItemId' in mutation)) acknowledged.add(JSON.stringify(mutation));

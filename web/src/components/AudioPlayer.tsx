@@ -36,6 +36,7 @@ import {
   getFallbackAmbientAccent,
   type AmbientAccent,
 } from '../ambientColor';
+import { writeOfflinePlaybackPosition } from '../offline/offlineStore';
 import { api, formatTimestamp } from '../api';
 import { PlayQueueList } from './PlayQueueList';
 
@@ -47,6 +48,7 @@ export interface ActivePlaybackState {
 
 export interface AudioPlayerControls {
   resume: () => void;
+  applyPosition: (itemId: string, currentTime: number, rejectedAt: number) => void;
 }
 
 interface Props {
@@ -79,6 +81,7 @@ interface Props {
     currentTime: number;
     timeListened: number;
     duration: number;
+    timestamp: number;
   }) => void;
 }
 
@@ -225,6 +228,8 @@ export function AudioPlayer({
 
   const lastSyncTimeRef = useRef(Date.now());
   const pendingSeekRef = useRef<number | null>(null);
+  const lastReportedPosition = useRef(session.currentTime);
+  const latestChangeAt = useRef(0);
   const currentChapterButton = useRef<HTMLButtonElement>(null);
   const syncLatestRef = useRef<() => void>(() => {});
 
@@ -400,38 +405,46 @@ export function AudioPlayer({
   }, [session.series, session.seriesName]);
 
   function syncProgress(time: number) {
+    if (time === lastReportedPosition.current) return;
     const now = Date.now();
-    const listened = Math.max(0, (now - lastSyncTimeRef.current) / 1000);
+    const timestamp = Math.max(now, latestChangeAt.current + 1);
+    const info = {
+      libraryItemId: session.libraryItemId,
+      sessionId: session.sessionId,
+      currentTime: time,
+      timeListened: Math.max(0, (now - lastSyncTimeRef.current) / 1000),
+      duration: session.duration,
+      timestamp,
+    };
     lastSyncTimeRef.current = now;
-    const isOffline =
-      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-      session.sessionId.startsWith('offline-');
-
-    if (isOffline) {
-      onOfflineProgress?.({
-        libraryItemId: session.libraryItemId,
-        sessionId: session.sessionId,
-        currentTime: time,
-        timeListened: listened,
-        duration: session.duration,
-      });
+    lastReportedPosition.current = time;
+    latestChangeAt.current = timestamp;
+    if (navigator.onLine === false) {
+      onOfflineProgress?.(info);
       return;
     }
 
-    void api
-      .syncSession(session.sessionId, time, listened, session.duration)
-      .catch(() => {
-        onOfflineProgress?.({
-          libraryItemId: session.libraryItemId,
-          sessionId: session.sessionId,
-          currentTime: time,
-          timeListened: listened,
-          duration: session.duration,
-        });
+    const upload = session.sessionId.startsWith('offline-')
+      ? api.syncItemProgress(session.libraryItemId, time, session.duration, timestamp, listenerId)
+      : api.syncSession(session.sessionId, time, info.timeListened, session.duration, {
+        itemId: session.libraryItemId, changedAt: timestamp, listenerId,
       });
+    void upload.then((result) => {
+      if (!result.position || result.changedAt === undefined) return;
+      const { currentTime, lastUpdate } = result.position;
+      if (listenerId && isDownloaded) {
+        void writeOfflinePlaybackPosition(listenerId, session.libraryItemId, {
+          currentTime, lastUpdate, changedAt: result.changedAt,
+        });
+      }
+      if (result.applied === false && latestChangeAt.current === timestamp) {
+        lastReportedPosition.current = currentTime;
+        seekToGlobal(currentTime, false);
+      }
+    }).catch(() => onOfflineProgress?.(info));
   }
 
-  function seekToGlobal(targetTime: number) {
+  function seekToGlobal(targetTime: number, report = true) {
     const clamped = Math.max(0, Math.min(session.duration, targetTime));
     const targetIdx = session.tracks.findIndex(
       (t) => clamped >= t.startOffset && clamped < t.startOffset + t.duration
@@ -447,7 +460,7 @@ export function AudioPlayer({
         pendingSeekRef.current = localTime;
       }
     }
-    syncProgress(clamped);
+    if (report) syncProgress(clamped);
   }
 
   async function resume() {
@@ -460,7 +473,14 @@ export function AudioPlayer({
     }
   }
 
-  useImperativeHandle(ref, () => ({ resume: () => void resume() }), []);
+  useImperativeHandle(ref, () => ({
+    resume: () => void resume(),
+    applyPosition: (itemId, currentTime, rejectedAt) => {
+      if (itemId !== session.libraryItemId || latestChangeAt.current > rejectedAt) return;
+      lastReportedPosition.current = currentTime;
+      seekToGlobal(currentTime, false);
+    },
+  }));
 
   async function togglePlay() {
     const audio = audioRef.current;
@@ -476,6 +496,7 @@ export function AudioPlayer({
   // Initialize playback when session changes
   useEffect(() => {
     setGlobalTime(session.currentTime);
+    lastReportedPosition.current = session.currentTime;
     setControlsLocked(false);
     lastSyncTimeRef.current = Date.now();
     const audio = audioRef.current;

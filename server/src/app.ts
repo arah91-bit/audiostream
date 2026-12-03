@@ -13,8 +13,8 @@ import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
 import { openDatabase } from './db/sqlite.js';
 import { InstallationConfiguration, listenerUrlSetting } from './lib/installation-configuration.js';
-import { registerOwnerConfigurationRoutes } from './routes/owner-configuration.js';
 import { OwnerAccess } from './lib/owner-access.js';
+import { registerOwnerConfigurationRoutes } from './routes/owner-configuration.js';
 import { registerOwnerRoutes } from './routes/owner.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBookmarkRoutes } from './routes/bookmarks.js';
@@ -28,6 +28,7 @@ import { registerQueueRoutes } from './routes/queue.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
+import { makePlaybackProgressReconciler } from './services/playback-progress.js';
 import { PushbulletAlerts } from './services/pushbullet.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -102,9 +103,10 @@ export async function buildApp(
   registerLibraryRoutes(app, abs, spokarr, config);
   registerBrowseRoutes(app, abs, spokarr, config);
   registerJobRoutes(app, orchestrator, config, savedStore);
-  registerPlayerRoutes(app, abs, config, savedStore);
+  const reconcileProgress = makePlaybackProgressReconciler(abs, db);
+  registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress);
   registerPreferencesRoutes(app, preferencesStore, config);
-  registerProgressRoutes(app, abs, config);
+  registerProgressRoutes(app, abs, config, reconcileProgress);
   registerQueueRoutes(app, queueStore, config);
   registerSavedRoutes(app, savedStore, config, orchestrator);
   registerSyncRoutes(

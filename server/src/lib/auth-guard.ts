@@ -1,3 +1,4 @@
+import type { AbsClient } from '../clients/abs.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../config.js';
 import {
@@ -9,6 +10,9 @@ import {
 } from './cookie.js';
 
 declare module 'fastify' {
+  interface FastifyInstance {
+    renewListenerSession?: ReturnType<typeof makeSessionRenewal>;
+  }
   interface FastifyRequest {
     session?: SessionPayload;
   }
@@ -32,6 +36,37 @@ export function setSessionCookie(
   });
 }
 
+function expiresSoon(token: string): boolean {
+  try {
+    const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+    return typeof claims.exp === 'number' && claims.exp <= Date.now() / 1000 + 30;
+  } catch {
+    return false;
+  }
+}
+
+export function makeSessionRenewal(abs: AbsClient) {
+  const refreshes = new Map<string, ReturnType<AbsClient['refreshSession']>>();
+  return async function renew(session: SessionPayload, force = false): Promise<SessionPayload | null> {
+    if (!force && !expiresSoon(session.absToken)) return session;
+    const token = session.refreshToken;
+    if (!token) return null;
+    let refresh = refreshes.get(token);
+    if (!refresh) {
+      refresh = abs.refreshSession(token);
+      refreshes.set(token, refresh);
+      // Concurrent requests may still carry the previous cookie after rotation.
+      void refresh.then(
+        () => setTimeout(() => refreshes.delete(token), 10_000).unref(),
+        () => refreshes.delete(token)
+      );
+    }
+    const result = await refresh;
+    if (!result || result.user.id !== session.user.id || !result.refreshToken) return null;
+    return { absToken: result.token, refreshToken: result.refreshToken, user: result.user };
+  };
+}
+
 export function makeAuthGuard(config: AppConfig) {
   return async function requireAuth(
     request: FastifyRequest,
@@ -48,8 +83,22 @@ export function makeAuthGuard(config: AppConfig) {
       reply.code(401).send({ error: 'Invalid session' });
       return;
     }
-    request.session = session;
-    // Slide cookie expiration forward on activity so mobile users stay logged in.
-    setSessionCookie(reply, session, config);
+    const listenerId = request.headers['x-audiostream-listener'];
+    if (listenerId !== undefined && listenerId !== session.user.id) {
+      reply.code(409).send({ error: 'Sign in to the original listener account' });
+      return;
+    }
+    try {
+      const renew = request.server.renewListenerSession;
+      const active = renew ? await renew(session) : session;
+      if (!active) {
+        reply.code(401).send({ error: 'Sign in again to reconnect' });
+        return;
+      }
+      request.session = active;
+      if (active !== session || !active.refreshToken) setSessionCookie(reply, active, config);
+    } catch {
+      reply.code(503).send({ error: 'Audiobookshelf is unavailable' });
+    }
   };
 }
