@@ -132,8 +132,8 @@ it('saves working Spokarr credentials privately and diagnoses rejected replaceme
   expect(publicSettings.spokarrUrl).toBe(spokarrUrl);
   expect(publicSettings).not.toHaveProperty('spokarrAdminUser');
   expect(publicSettings).not.toHaveProperty('spokarrAdminPass');
-  const secrets = JSON.parse(readFileSync(secretsPath, 'utf8'));
-  expect(secrets).toMatchObject({ spokarrAdminUser: login.username, spokarrAdminPass: login.password });
+  const initialSecrets = JSON.parse(readFileSync(secretsPath, 'utf8'));
+  expect(initialSecrets).toMatchObject({ spokarrAdminUser: login.username, spokarrAdminPass: login.password });
   expect(statSync(secretsPath).mode & 0o777).toBe(0o600);
 
   const rejected = await patch({ spokarrAdminPass: 'bad-dashboard-password' });
@@ -145,15 +145,22 @@ it('saves working Spokarr credentials privately and diagnoses rejected replaceme
   });
   expect(rejected.body).not.toContain('bad-dashboard-password');
 
+  state.password = 'dashboard-replacement';
+  const replaced = await patch({ spokarrAdminPass: state.password });
+  expect(replaced.statusCode).toBe(200);
+  expect(replaced.body).not.toContain(state.password);
+  const secrets = JSON.parse(readFileSync(secretsPath, 'utf8'));
+  expect(secrets.spokarrAdminPass).toBe(state.password);
+
   writeFileSync(secretsPath, JSON.stringify({ ...secrets, spokarrAdminPass: 'bad-file-password' }));
   await vi.waitFor(async () => {
     const view = await app.inject({ url, headers });
     expect(view.json().diagnostic).toMatchObject({ setting: 'spokarrAdminPass' });
     expect(view.body).not.toContain('bad-file-password');
-    expect(view.body).not.toContain(login.password);
+    expect(view.body).not.toContain(state.password);
   }, { timeout: 3000 });
 
-  state.password = 'replacement-service-password';
+  state.password = 'file-replacement';
   writeFileSync(secretsPath, JSON.stringify({ ...secrets, spokarrAdminPass: state.password }));
   await vi.waitFor(async () => {
     const view = await app.inject({ url, headers });
