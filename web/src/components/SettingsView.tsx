@@ -13,7 +13,10 @@ import {
   User,
   WifiOff,
 } from 'lucide-react';
-import { DEFAULT_SLEEP_TIMER_PREFERENCES } from '@audiostream/shared';
+import {
+  DEFAULT_AUTO_REWIND_PREFERENCES,
+  DEFAULT_SLEEP_TIMER_PREFERENCES,
+} from '@audiostream/shared';
 import type {
   AuthUser,
   OfflineDownloadRecord,
@@ -23,6 +26,7 @@ import type {
 } from '@audiostream/shared';
 import { formatBytes } from '../offline/downloadManager';
 import { AuthSessions } from './AuthSessions';
+import { AutoRewindSettings } from './AutoRewindSettings';
 import { SleepTimerSettings } from './SleepTimerSettings';
 import { StatsView } from './StatsView';
 
@@ -269,6 +273,12 @@ export function SettingsView({
           />
         </label>
       </section>
+
+      <AutoRewindSettings
+        key={JSON.stringify(preferences.autoRewind)}
+        settings={preferences.autoRewind ?? DEFAULT_AUTO_REWIND_PREFERENCES}
+        onSave={(autoRewind) => onUpdatePreferences({ autoRewind })}
+      />
 
       <SleepTimerSettings
         key={JSON.stringify(preferences.sleepTimer)}

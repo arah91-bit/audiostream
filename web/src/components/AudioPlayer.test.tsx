@@ -1510,3 +1510,165 @@ describe('AudioPlayer Now Playing sheet', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('AudioPlayer smart auto-rewind on resume', () => {
+  it('rewinds scaled by pause duration only after the activation delay', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const player = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1300 })}
+        preferences={makePreferences({
+          autoRewind: {
+            enabled: true,
+            minRewindSeconds: 2,
+            maxRewindSeconds: 30,
+            activationDelaySeconds: 5,
+            chapterBarrier: true,
+          },
+        })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+    const audio = player.container.querySelector('audio')!;
+
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+      });
+      expect(audio.currentTime).toBe(1300);
+
+      // Pause shorter than 5s activation delay -> no rewind
+      fireEvent.pause(audio);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      });
+      expect(audio.currentTime).toBe(1300);
+
+      // Pause 60s (past activation delay) -> rewinds between min (2s) and max (30s)
+      await act(async () => {
+        fireEvent.play(audio);
+        fireEvent.pause(audio);
+        await vi.advanceTimersByTimeAsync(60_000);
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      });
+      expect(audio.currentTime).toBeLessThan(1298);
+      expect(audio.currentTime).toBeGreaterThanOrEqual(1270);
+      expect(play).toHaveBeenCalled();
+    } finally {
+      player.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('respects chapterBarrier=%s when resuming near a chapter boundary', async (chapterBarrier) => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const player = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1205 })}
+        preferences={makePreferences({
+          autoRewind: {
+            enabled: true,
+            minRewindSeconds: 2,
+            maxRewindSeconds: 30,
+            activationDelaySeconds: 5,
+            chapterBarrier,
+          },
+        })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+    const audio = player.container.querySelector('audio')!;
+
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+        fireEvent.pause(audio);
+        await vi.advanceTimersByTimeAsync(60 * 60_000);
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      });
+
+      expect(audio.currentTime).toBe(chapterBarrier ? 1200 : 1175);
+    } finally {
+      player.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('suppresses auto-rewind after manual scrub or chapter selection while paused', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const player = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1300 })}
+        preferences={makePreferences({
+          autoRewind: {
+            enabled: true,
+            minRewindSeconds: 2,
+            maxRewindSeconds: 30,
+            activationDelaySeconds: 5,
+            chapterBarrier: true,
+          },
+        })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+    const audio = player.container.querySelector('audio')!;
+
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+      });
+
+      // 1. Pause, scrub manually via book progress slider, then resume -> no auto-rewind
+      fireEvent.pause(audio);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+        fireEvent.change(screen.getByLabelText('Book progress'), { target: { value: '1500' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      });
+      expect(audio.currentTime).toBe(1500);
+
+      // 2. Play, pause again, select a chapter from Chapters drawer, then resume -> no auto-rewind
+      fireEvent.play(audio);
+      fireEvent.pause(audio);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Chapters' }));
+      fireEvent.click(screen.getByRole('button', { name: /Chapter 2: Mist/ }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      });
+      expect(audio.currentTime).toBe(2400);
+
+      // 3. Play, pause again without manual seek -> auto-rewind resumes working
+      await act(async () => {
+        fireEvent.play(audio);
+        audio.currentTime = 2500;
+        fireEvent.timeUpdate(audio);
+        fireEvent.pause(audio);
+        await vi.advanceTimersByTimeAsync(60 * 60_000);
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      });
+      expect(audio.currentTime).toBe(2470);
+    } finally {
+      player.unmount();
+      vi.useRealTimers();
+    }
+  });
+});
