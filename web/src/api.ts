@@ -153,6 +153,14 @@ export const api = {
       `/api/saved/${encodeURIComponent(bookId)}`,
       { method: 'DELETE' }
     ),
+  pinSavedBook: (bookId: string, pinned: boolean) =>
+    jsonFetch<{ item: SavedBook }>(
+      `/api/saved/${encodeURIComponent(bookId)}/pin`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ pinned }),
+      }
+    ),
   startPlay: (itemId: string, forceTranscode = false) =>
     jsonFetch<{ session: PlaybackSession }>(`/api/player/${encodeURIComponent(itemId)}/play`, {
       method: 'POST',
@@ -233,6 +241,11 @@ export const api = {
   resetProgress: (itemId: string) =>
     jsonFetch<{ ok: boolean; isFinished: boolean }>(
       `/api/items/${encodeURIComponent(itemId)}/progress/reset`,
+      { method: 'POST' }
+    ),
+  removeFromContinueListening: (itemId: string) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/items/${encodeURIComponent(itemId)}/progress/remove-from-continue-listening`,
       { method: 'POST' }
     ),
   listBookmarks: (itemId: string) =>

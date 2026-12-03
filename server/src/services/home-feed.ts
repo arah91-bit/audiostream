@@ -1,4 +1,5 @@
 import {
+  compareNatural,
   parseSeriesLabel,
   type CatalogBook,
   type HomeFeed,
@@ -158,9 +159,10 @@ async function resolveRecommendationRow(
 
   if (spec.seriesFilter) {
     const seriesTitle = spec.seriesFilter;
-    items = [...items].sort(
-      (a, b) => parseSeq(a, seriesTitle) - parseSeq(b, seriesTitle)
-    );
+    items = [...items].sort((a, b) => {
+      const diff = parseSeq(a, seriesTitle) - parseSeq(b, seriesTitle);
+      return diff !== 0 ? diff : compareNatural(a.title, b.title);
+    });
   }
 
   const sliced = items.slice(0, 15);

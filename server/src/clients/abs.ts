@@ -2,6 +2,7 @@ import {
   HLS_MIME_TYPE,
   isAtPlaybackEnd,
   parseSeriesLabel,
+  sortChaptersNaturally,
   type AudioBookmark,
   type AudioTrack,
   type AuthSession,
@@ -19,6 +20,7 @@ import { normalizeKey, stripReleaseNoise } from '../services/grouping.js';
 export interface AbsUserProgress {
   episodeId?: string | null;
   finishedAt?: number | null;
+  hideFromContinueListening?: boolean;
   libraryItemId: string;
   currentTime: number;
   duration: number;
@@ -555,7 +557,10 @@ export class AbsClient {
 
     return {
       continueListening: continueRaw
-        .filter((item) => !progressMap.get(item.id)?.isFinished)
+        .filter((item) => {
+          const prog = progressMap.get(item.id);
+          return !prog?.isFinished && !prog?.hideFromContinueListening;
+        })
         .map((item) => mapAbsItem(item, progressMap)),
       recentlyAdded: recentRaw.map((item) => mapAbsItem(item, progressMap)),
     };
@@ -742,7 +747,7 @@ export class AbsClient {
       duration,
       currentTime,
       positionUpdatedAt,
-      chapters: data.chapters ?? [],
+      chapters: sortChaptersNaturally(data.chapters ?? []),
       tracks: isHls ? [{
         index: 1,
         ino: data.id,
@@ -789,7 +794,7 @@ export class AbsClient {
         ? 0
         : (data.userMediaProgress?.currentTime ?? 0),
       positionUpdatedAt: data.userMediaProgress?.lastUpdate,
-      chapters: data.media.chapters ?? [],
+      chapters: sortChaptersNaturally(data.media.chapters ?? []),
       tracks: mapAudioTracks(data.id, data.media.tracks),
     };
   }
@@ -862,6 +867,24 @@ export class AbsClient {
       headers: this.headers(token, { 'Accept-Encoding': 'identity', ...(range ? { Range: range } : {}) }),
       signal,
     });
+  }
+
+  async removeFromContinueListening(
+    token: string,
+    itemId: string
+  ): Promise<void> {
+    const res = await this.authorizedFetch(
+      `${this.baseUrl}/api/me/progress/${encodeURIComponent(itemId)}/remove-from-continue-listening`,
+      {
+        method: 'GET',
+        headers: this.headers(token),
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+      }
+    );
+    await res.body?.cancel().catch(() => {});
+    if (!res.ok) {
+      throw new AbsHttpError(res.status);
+    }
   }
 
   async updateProgress(

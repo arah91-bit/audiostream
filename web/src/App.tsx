@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   CheckCircle2,
@@ -205,6 +205,10 @@ export function App() {
   const [queueOverridden, setQueueOverridden] = useState(false);
   const [queueUpdatedAt, setQueueUpdatedAt] = useState(0);
   const [downloads, setDownloads] = useState<OfflineDownloadRecord[]>([]);
+  const downloadedIds = useMemo(
+    () => new Set(downloads.map((d) => d.libraryItemId)),
+    [downloads]
+  );
   const [downloadingItemId, setDownloadingItemId] = useState<string | null>(
     null
   );
@@ -1219,6 +1223,55 @@ export function App() {
     }
   }
 
+  async function handleTogglePin(savedItem: SavedBook) {
+    const nextPinned = !savedItem.isPinned;
+    const now = Date.now();
+    setSavedItems((prev) =>
+      prev.map((item) =>
+        item.id === savedItem.id
+          ? {
+              ...item,
+              isPinned: nextPinned,
+              pinnedAt: nextPinned ? now : null,
+              updatedAt: now,
+            }
+          : item
+      )
+    );
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (user) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `pin-${savedItem.id}-${now}`,
+          type: 'pin_book',
+          bookId: savedItem.id,
+          pinned: nextPinned,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
+      return;
+    }
+
+    try {
+      const res = await api.pinSavedBook(savedItem.id, nextPinned);
+      setSavedItems((prev) =>
+        prev.map((item) => (item.id === savedItem.id ? res.item : item))
+      );
+    } catch (err) {
+      if (user && isOfflineOrNetworkError(err)) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `pin-${savedItem.id}-${now}`,
+          type: 'pin_book',
+          bookId: savedItem.id,
+          pinned: nextPinned,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
+    }
+  }
+
   async function handleDownloadItem(itemId: string, book?: CatalogBook | null) {
     if (!user || downloadControllerRef.current) return;
     const matchingSession =
@@ -1367,6 +1420,38 @@ export function App() {
       downloads: nextDownloads,
     });
     setDownloads(nextDownloads);
+  }
+
+  async function handleRemoveFromContinueListening(
+    itemId: string,
+    callApi = false
+  ) {
+    if (callApi) {
+      try {
+        await api.removeFromContinueListening(itemId);
+      } catch {
+        setNotice('Failed to remove from Continue Listening.');
+        setTimeout(() => setNotice(null), 2500);
+        return;
+      }
+    }
+    const stripItem = (feed: HomeFeed | null) =>
+      feed && {
+        ...feed,
+        continueListening: feed.continueListening.filter(
+          (item) => item.id !== itemId
+        ),
+      };
+    setHome(stripItem);
+    if (user) {
+      const snapshot = readOfflineSnapshot(user.id);
+      if (snapshot.home) {
+        writeOfflineSnapshot(user.id, { home: stripItem(snapshot.home) });
+      }
+    }
+    setNotice('Removed from Continue Listening.');
+    setTimeout(() => setNotice(null), 2500);
+    void refreshHome();
   }
 
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
@@ -1904,7 +1989,9 @@ export function App() {
             items={catalogItems}
             loading={catalogLoading}
             error={catalogError}
+            downloadedIds={downloadedIds}
             onBack={() => setCatalogView(null)}
+            onSelectBook={setSelectedBook}
             renderCard={(book) => (
               <CatalogCard
                 book={book}
@@ -1960,6 +2047,9 @@ export function App() {
                           }
                           onSelectAuthor={handleSelectAuthor}
                           onSelectSeries={handleSelectSeries}
+                          onRemoveFromContinueListening={() =>
+                            void handleRemoveFromContinueListening(item.id, true)
+                          }
                         />
                       ))}
                     </div>
@@ -2027,6 +2117,7 @@ export function App() {
             onPlayLibraryItem={(id) => void playLibraryItem(id)}
             onPlayDownload={(id) => void playLibraryItem(id, null, { preferCached: true })}
             onToggleSave={(b) => void handleToggleSave(b)}
+            onTogglePin={(item) => void handleTogglePin(item)}
             onPlayQueueItem={(item) => handlePlayQueueItem(item)}
             onReorderQueue={(next) => void handleReorderQueue(next)}
             onRemoveFromQueue={(id) => void handleRemoveFromQueue(id)}
@@ -2116,6 +2207,9 @@ export function App() {
           downloadProgress={downloadProgress}
           onCancelDownload={handleCancelDownload}
           onProgressUpdated={() => void refreshHome()}
+          onRemovedFromContinueListening={(id) =>
+            void handleRemoveFromContinueListening(id, false)
+          }
         />
       )}
 
@@ -2223,11 +2317,13 @@ function LibraryCard({
   onClick,
   onSelectAuthor,
   onSelectSeries,
+  onRemoveFromContinueListening,
 }: {
   item: LibraryItem;
   onClick: () => void;
   onSelectAuthor?: (author: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
+  onRemoveFromContinueListening?: () => void;
 }) {
   const pct = item.progress
     ? Math.min(100, Math.round(item.progress.progress * 100))
@@ -2239,7 +2335,21 @@ function LibraryCard({
     Boolean(item.authorName) && item.authorName !== 'Unknown Author';
 
   return (
-    <div className="w-36 sm:w-40 shrink-0 text-left group">
+    <div className="w-36 sm:w-40 shrink-0 text-left group relative">
+      {onRemoveFromContinueListening && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemoveFromContinueListening();
+          }}
+          aria-label="Remove from Continue Listening"
+          title="Remove from Continue Listening"
+          className="absolute top-2 right-2 z-10 w-6 h-6 rounded-full bg-black/65 text-white/80 hover:text-white hover:bg-black/85 flex items-center justify-center opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      )}
       <button
         type="button"
         onClick={onClick}

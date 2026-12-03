@@ -217,6 +217,56 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
     expect(ids).toEqual(['a', 'c']);
   });
 
+  it('reconciles SavedBook pin state by latest updatedAt in POST /api/sync', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const savedStore = new SavedStore(db);
+
+    const bookA = makeBook('a', 'Book A');
+    savedStore.reconcileUpsert('user-1', {
+      id: 'a',
+      book: bookA,
+      isBookmarked: true,
+      isPinned: false,
+      pinnedAt: null,
+      unstartedGrab: null,
+      savedAt: 1000,
+      updatedAt: 1500,
+    });
+
+    const app = await buildApp({ config, db });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers: { cookie: authCookie(config) },
+      payload: {
+        saved: {
+          items: [
+            {
+              id: 'a',
+              book: bookA,
+              isBookmarked: true,
+              isPinned: true,
+              pinnedAt: 2500,
+              unstartedGrab: null,
+              savedAt: 1000,
+              updatedAt: 2500,
+            },
+          ],
+        },
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().saved[0]).toMatchObject({
+      id: 'a',
+      isPinned: true,
+      pinnedAt: 2500,
+    });
+  });
+
   it('supports direct progress sync via POST /api/items/:itemId/progress for offline-started playback', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');

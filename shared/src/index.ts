@@ -173,6 +173,36 @@ function getCatalogBookReleaseTimestamp(book: CatalogBook): number | null {
   return Number.isNaN(ts) ? null : ts;
 }
 
+const NATURAL_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+/**
+ * Compares two strings using natural numeric ordering so `"Book 2"` precedes
+ * `"Book 10"` and `"Chapter 2"` precedes `"Chapter 10"`.
+ */
+export function compareNatural(a: string, b: string): number {
+  const cmp = NATURAL_COLLATOR.compare(a, b);
+  if (cmp !== 0) return cmp;
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/**
+ * Orders audiobook chapters chronologically by start offset, breaking ties
+ * (or ordering untimed chapters) by natural numeric title order.
+ */
+export function sortChaptersNaturally(chapters: readonly Chapter[]): Chapter[] {
+  if (chapters.length <= 1) return [...chapters];
+  return [...chapters].sort((a, b) => {
+    if (a.start !== b.start) return a.start - b.start;
+    const titleCmp = compareNatural(a.title, b.title);
+    if (titleCmp !== 0) return titleCmp;
+    return a.id - b.id;
+  });
+}
+
 /**
  * Stably sorts a list of CatalogBook items by the requested option, placing
  * items missing the sorted field at the end rather than at the top.
@@ -226,10 +256,7 @@ export function sortCatalogBooks(
         return a.idx - b.idx;
       }
       case 'title-asc': {
-        const cmp = a.book.title.localeCompare(b.book.title, undefined, {
-          numeric: true,
-          sensitivity: 'base',
-        });
+        const cmp = compareNatural(a.book.title, b.book.title);
         return cmp !== 0 ? cmp : a.idx - b.idx;
       }
       case 'in-library': {
@@ -244,6 +271,209 @@ export function sortCatalogBooks(
   });
 
   return indexed.map((entry) => entry.book);
+}
+
+export type LibraryStatusFilter =
+  | 'all'
+  | 'in-progress'
+  | 'unstarted'
+  | 'finished'
+  | 'downloaded';
+
+export type LibrarySortOption =
+  | 'featured'
+  | 'last-played'
+  | 'recently-added'
+  | 'title'
+  | 'author'
+  | 'progress'
+  | 'duration';
+
+export type LibraryLayoutMode = 'grid' | 'list';
+
+export function getCatalogBookLibraryItemIds(book: CatalogBook): string[] {
+  const ids = new Set<string>();
+  if (book.libraryItemId) ids.add(book.libraryItemId);
+  if (book.defaultEdition?.libraryItemId) {
+    ids.add(book.defaultEdition.libraryItemId);
+  }
+  for (const ed of book.editions) {
+    if (ed.libraryItemId) ids.add(ed.libraryItemId);
+  }
+  return [...ids];
+}
+
+export function isCatalogBookDownloaded(
+  book: CatalogBook,
+  downloadedIds?: ReadonlySet<string>
+): boolean {
+  if (!downloadedIds || downloadedIds.size === 0) return false;
+  return getCatalogBookLibraryItemIds(book).some((id) => downloadedIds.has(id));
+}
+
+export function getCatalogBookProgressRatio(book: CatalogBook): number {
+  const p = book.progress;
+  if (!p) return 0;
+  if (p.isFinished) return 1;
+  if (typeof p.progress === 'number' && Number.isFinite(p.progress) && p.progress > 0) {
+    return Math.min(1, p.progress);
+  }
+  if (p.duration > 0 && p.currentTime > 0) {
+    return Math.min(1, p.currentTime / p.duration);
+  }
+  return 0;
+}
+
+export function matchesLibraryStatusFilter(
+  book: CatalogBook,
+  filter: LibraryStatusFilter,
+  downloadedIds?: ReadonlySet<string>
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'downloaded':
+      return isCatalogBookDownloaded(book, downloadedIds);
+    case 'finished':
+      return book.progress?.isFinished === true;
+    case 'in-progress':
+      return (
+        book.progress != null &&
+        !book.progress.isFinished &&
+        (book.progress.currentTime > 0 || book.progress.progress > 0)
+      );
+    case 'unstarted':
+      return (
+        !book.progress ||
+        (!book.progress.isFinished &&
+          book.progress.currentTime <= 0 &&
+          book.progress.progress <= 0)
+      );
+  }
+}
+
+export interface SortLibraryItemsOptions<T> {
+  sortBy: LibrarySortOption;
+  reversed?: boolean;
+  getBook: (item: T) => CatalogBook;
+  getAddedAt?: (item: T) => number | null;
+  isPinnedFirst?: (item: T) => boolean;
+  getPinnedAt?: (item: T) => number | null;
+}
+
+function getBookDurationMinutes(book: CatalogBook): number | null {
+  const mins = getCatalogBookMinutes(book);
+  if (mins !== null) return mins;
+  const durSec = book.progress?.duration ?? 0;
+  return durSec > 0 ? durSec / 60 : null;
+}
+
+function compareNullableNumber(
+  a: number | null,
+  b: number | null,
+  direction: 1 | -1
+): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return direction === 1 ? a - b : b - a;
+}
+
+/**
+ * Stably sorts SavedBook or CatalogBook collections by library sort mode and direction,
+ * always keeping pinned items first when `isPinnedFirst` is provided.
+ */
+export function sortLibraryItems<T>(
+  items: readonly T[],
+  options: SortLibraryItemsOptions<T>
+): T[] {
+  if (items.length <= 1) return [...items];
+
+  const {
+    sortBy,
+    reversed = false,
+    getBook,
+    getAddedAt,
+    isPinnedFirst,
+    getPinnedAt,
+  } = options;
+
+  const indexed = items.map((item, idx) => ({ item, idx }));
+
+  indexed.sort((left, right) => {
+    if (isPinnedFirst) {
+      const pinLeft = isPinnedFirst(left.item) ? 1 : 0;
+      const pinRight = isPinnedFirst(right.item) ? 1 : 0;
+      if (pinLeft !== pinRight) return pinRight - pinLeft;
+    }
+
+    if (sortBy === 'featured') {
+      return reversed ? right.idx - left.idx : left.idx - right.idx;
+    }
+
+    const bookA = getBook(left.item);
+    const bookB = getBook(right.item);
+    let cmp = 0;
+
+    switch (sortBy) {
+      case 'last-played': {
+        const tA = bookA.progress?.lastUpdate && bookA.progress.lastUpdate > 0
+          ? bookA.progress.lastUpdate
+          : null;
+        const tB = bookB.progress?.lastUpdate && bookB.progress.lastUpdate > 0
+          ? bookB.progress.lastUpdate
+          : null;
+        cmp = compareNullableNumber(tA, tB, reversed ? 1 : -1);
+        break;
+      }
+      case 'recently-added': {
+        const aA = getAddedAt?.(left.item) ?? getCatalogBookReleaseTimestamp(bookA);
+        const aB = getAddedAt?.(right.item) ?? getCatalogBookReleaseTimestamp(bookB);
+        cmp = compareNullableNumber(aA, aB, reversed ? 1 : -1);
+        break;
+      }
+      case 'title': {
+        cmp = reversed
+          ? compareNatural(bookB.title, bookA.title)
+          : compareNatural(bookA.title, bookB.title);
+        break;
+      }
+      case 'author': {
+        const authA = bookA.authors[0]?.trim() || null;
+        const authB = bookB.authors[0]?.trim() || null;
+        if (authA === null && authB === null) cmp = 0;
+        else if (authA === null) cmp = 1;
+        else if (authB === null) cmp = -1;
+        else {
+          cmp = reversed
+            ? compareNatural(authB, authA)
+            : compareNatural(authA, authB);
+        }
+        break;
+      }
+      case 'progress': {
+        const pA = getCatalogBookProgressRatio(bookA);
+        const pB = getCatalogBookProgressRatio(bookB);
+        cmp = reversed ? pA - pB : pB - pA;
+        break;
+      }
+      case 'duration': {
+        const dA = getBookDurationMinutes(bookA);
+        const dB = getBookDurationMinutes(bookB);
+        cmp = compareNullableNumber(dA, dB, reversed ? 1 : -1);
+        break;
+      }
+    }
+
+    if (cmp !== 0) return cmp;
+    if (isPinnedFirst && getPinnedAt && isPinnedFirst(left.item) && isPinnedFirst(right.item)) {
+      const pCmp = (getPinnedAt(right.item) ?? 0) - (getPinnedAt(left.item) ?? 0);
+      if (pCmp !== 0) return pCmp;
+    }
+    return left.idx - right.idx;
+  });
+
+  return indexed.map((entry) => entry.item);
 }
 
 /**
@@ -422,6 +652,8 @@ export interface SavedBook {
   id: string;
   book: CatalogBook;
   isBookmarked: boolean;
+  isPinned?: boolean;
+  pinnedAt?: number | null;
   unstartedGrab: GrabJob | null;
   savedAt: number;
   updatedAt: number;

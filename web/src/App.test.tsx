@@ -764,7 +764,9 @@ describe('App phone-first shell, navigation, and themes', () => {
       await screen.findByRole('heading', { name: 'The Stormlight Archive' })
     ).toBeInTheDocument();
     expect(await screen.findByText('Words of Radiance')).toBeInTheDocument();
-    expect(screen.getByText('Finished')).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('collection-books-container')).getByText('Finished')
+    ).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/series/The%20Stormlight%20Archive',
       expect.any(Object)
@@ -2413,5 +2415,135 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       await screen.findByRole('heading', { name: 'Macmillan Audio' })
     ).toBeInTheDocument();
     expect(screen.getByText('Publisher Catalog')).toBeInTheDocument();
+  });
+
+  it('removes a book from Home Continue Listening when clicking Remove from Continue Listening in BookDetailModal', async () => {
+    const { fetchMock } = stubApiFetch();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    let removed = false;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/items/item-1/progress/remove-from-continue-listening' && init?.method === 'POST') {
+        removed = true;
+        return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      }
+      if (url === '/api/home') {
+        const feed = makeHomeFeed();
+        if (removed) feed.continueListening = [];
+        return Promise.resolve(new Response(JSON.stringify(feed), { status: 200 }));
+      }
+      return baseImpl(input, init);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByRole('heading', { name: 'Continue Listening' });
+    await user.click(screen.getByRole('button', { name: /Mistborn: The Final Empire/i }));
+
+    const dialog = await screen.findByRole('dialog', { name: /Mistborn: The Final Empire/i });
+    await user.click(
+      within(dialog).getByRole('button', { name: /Remove from Continue Listening/i })
+    );
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/items/item-1/progress/remove-from-continue-listening',
+        expect.objectContaining({ method: 'POST' })
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Continue Listening' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('pins and unpins SavedBooks in the Saved tab via PATCH /api/saved/:id/pin and keeps favorites at the top', async () => {
+    const { fetchMock } = stubApiFetch();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    const alphaBook: CatalogBook = {
+      ...makeHomeFeed().discoverRows[0].items[0],
+      id: 'alpha',
+      title: 'Alpha Saved',
+      authors: ['Author A'],
+    };
+    const zebraBook: CatalogBook = {
+      ...makeHomeFeed().discoverRows[0].items[0],
+      id: 'zebra',
+      title: 'Zebra Saved',
+      authors: ['Author Z'],
+    };
+    let savedList: SavedBook[] = [
+      {
+        id: 'alpha',
+        book: alphaBook,
+        isBookmarked: true,
+        isPinned: false,
+        pinnedAt: null,
+        unstartedGrab: null,
+        savedAt: 2000,
+        updatedAt: 2000,
+      },
+      {
+        id: 'zebra',
+        book: zebraBook,
+        isBookmarked: true,
+        isPinned: false,
+        pinnedAt: null,
+        unstartedGrab: null,
+        savedAt: 1000,
+        updatedAt: 1000,
+      },
+    ];
+
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/saved' && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve(new Response(JSON.stringify({ items: savedList }), { status: 200 }));
+      }
+      if (url.startsWith('/api/saved/') && url.endsWith('/pin') && init?.method === 'PATCH') {
+        const bookId = decodeURIComponent(
+          url.slice('/api/saved/'.length, -'/pin'.length)
+        );
+        const { pinned } = JSON.parse(String(init.body ?? '{}')) as { pinned: boolean };
+        const now = Date.now();
+        savedList = savedList.map((s) =>
+          s.id === bookId
+            ? { ...s, isPinned: pinned, pinnedAt: pinned ? now : null, updatedAt: now }
+            : s
+        );
+        const updated = savedList.find((s) => s.id === bookId)!;
+        return Promise.resolve(new Response(JSON.stringify({ item: updated }), { status: 200 }));
+      }
+      return baseImpl(input, init);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText('Mistborn: The Final Empire');
+    await user.click(screen.getByRole('button', { name: /^Saved$/i }));
+
+    const bookmarkedRegion = await screen.findByRole('region', { name: /Bookmarked/i });
+    expect(
+      within(bookmarkedRegion)
+        .getAllByText(/^(Alpha Saved|Zebra Saved)$/)
+        .map((el) => el.textContent)
+    ).toEqual(['Alpha Saved', 'Zebra Saved']);
+
+    await user.click(
+      within(bookmarkedRegion).getByRole('button', { name: 'Pin Zebra Saved' })
+    );
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/saved/zebra/pin',
+        expect.objectContaining({ method: 'PATCH' })
+      );
+    });
+    expect(
+      within(bookmarkedRegion)
+        .getAllByText(/^(Alpha Saved|Zebra Saved)$/)
+        .map((el) => el.textContent)
+    ).toEqual(['Zebra Saved', 'Alpha Saved']);
   });
 });

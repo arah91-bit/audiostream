@@ -1,4 +1,5 @@
 import {
+  compareNatural,
   parseSeriesLabel,
   splitGenreSegments,
   type CatalogBook,
@@ -221,16 +222,22 @@ export function filterGenreCatalogInputs(
   return { spokarr, abs };
 }
 
-function getSeriesSequence(book: CatalogBook, targetSeriesKey: string): number {
+function getSeriesSeqEntry(
+  book: CatalogBook,
+  targetSeriesKey: string
+): { numeric: number; raw: string } {
   const match =
     book.series.find((s) => normalizeKey(s.title) === targetSeriesKey) ??
     book.series[0];
-  const rawSeq = match?.seq?.trim();
-  if (!rawSeq) return Number.POSITIVE_INFINITY;
+  const rawSeq = match?.seq?.trim() ?? '';
+  if (!rawSeq) return { numeric: Number.POSITIVE_INFINITY, raw: '' };
   const numMatch = rawSeq.match(/\d+(?:\.\d+)?/);
-  if (!numMatch) return Number.POSITIVE_INFINITY;
+  if (!numMatch) return { numeric: Number.POSITIVE_INFINITY, raw: rawSeq };
   const parsed = Number.parseFloat(numMatch[0]);
-  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+  return {
+    numeric: Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY,
+    raw: rawSeq,
+  };
 }
 
 export function sortSeriesCatalogBooks(
@@ -239,9 +246,15 @@ export function sortSeriesCatalogBooks(
 ): CatalogBook[] {
   const targetKey = normalizeKey(seriesTitle);
   return [...books].sort((a, b) => {
-    const seqA = getSeriesSequence(a, targetKey);
-    const seqB = getSeriesSequence(b, targetKey);
-    if (seqA !== seqB) return seqA - seqB;
-    return a.title.localeCompare(b.title);
+    const seqA = getSeriesSeqEntry(a, targetKey);
+    const seqB = getSeriesSeqEntry(b, targetKey);
+    if (seqA.numeric !== seqB.numeric) return seqA.numeric - seqB.numeric;
+    if (seqA.raw !== seqB.raw) {
+      if (!seqA.raw) return 1;
+      if (!seqB.raw) return -1;
+      const seqCmp = compareNatural(seqA.raw, seqB.raw);
+      if (seqCmp !== 0) return seqCmp;
+    }
+    return compareNatural(a.title, b.title);
   });
 }

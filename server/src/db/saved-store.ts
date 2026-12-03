@@ -6,6 +6,8 @@ interface SavedBookRow {
   book_id: string;
   book_json: string;
   is_bookmarked: number;
+  is_pinned: number;
+  pinned_at: number | null;
   grab_job_id: string | null;
   grab_job_json: string | null;
   grab_library_item_id: string | null;
@@ -22,11 +24,16 @@ function rowToSavedBook(row: SavedBookRow): SavedBook {
     id: row.book_id,
     book,
     isBookmarked: row.is_bookmarked === 1,
+    isPinned: row.is_pinned === 1,
+    pinnedAt: row.pinned_at ?? null,
     unstartedGrab,
     savedAt: row.saved_at,
     updatedAt: row.updated_at,
   };
 }
+
+const SAVED_COLUMNS =
+  'user_id, book_id, book_json, is_bookmarked, is_pinned, pinned_at, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at';
 
 /**
  * Per-user Saved books and unstarted GrabJob persistence backed by SQLite.
@@ -36,10 +43,10 @@ export class SavedStore {
 
   list(userId: string): SavedBook[] {
     const stmt = this.db.prepare(
-      `SELECT user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
+      `SELECT ${SAVED_COLUMNS}
        FROM saved_books
        WHERE user_id = ?
-       ORDER BY updated_at DESC, saved_at DESC`
+       ORDER BY is_pinned DESC, COALESCE(pinned_at, 0) DESC, updated_at DESC, saved_at DESC`
     );
     const rows = stmt.all(userId) as unknown as SavedBookRow[];
     return rows.map(rowToSavedBook);
@@ -47,7 +54,7 @@ export class SavedStore {
 
   get(userId: string, bookId: string): SavedBook | null {
     const stmt = this.db.prepare(
-      `SELECT user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
+      `SELECT ${SAVED_COLUMNS}
        FROM saved_books
        WHERE user_id = ? AND book_id = ?`
     );
@@ -57,7 +64,7 @@ export class SavedStore {
 
   getByJobId(userId: string, jobId: string): SavedBook | null {
     const stmt = this.db.prepare(
-      `SELECT user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
+      `SELECT ${SAVED_COLUMNS}
        FROM saved_books
        WHERE user_id = ? AND grab_job_id = ?
        LIMIT 1`
@@ -108,14 +115,19 @@ export class SavedStore {
           }
         : item.book;
 
+    const isPinned = item.isPinned ? 1 : 0;
+    const pinnedAt = item.isPinned ? (item.pinnedAt ?? item.updatedAt) : null;
+
     this.db
       .prepare(
         `INSERT INTO saved_books (
-           user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           user_id, book_id, book_json, is_bookmarked, is_pinned, pinned_at, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id, book_id) DO UPDATE SET
            book_json = excluded.book_json,
            is_bookmarked = excluded.is_bookmarked,
+           is_pinned = excluded.is_pinned,
+           pinned_at = excluded.pinned_at,
            grab_job_id = COALESCE(excluded.grab_job_id, saved_books.grab_job_id),
            grab_job_json = COALESCE(excluded.grab_job_json, saved_books.grab_job_json),
            grab_library_item_id = COALESCE(excluded.grab_library_item_id, saved_books.grab_library_item_id),
@@ -126,6 +138,8 @@ export class SavedStore {
         item.id,
         JSON.stringify(effectiveBook),
         item.isBookmarked ? 1 : 0,
+        isPinned,
+        pinnedAt,
         effectiveGrab?.id ?? null,
         effectiveGrab ? JSON.stringify(effectiveGrab) : null,
         effectiveGrab?.libraryItemId ?? null,
@@ -133,6 +147,25 @@ export class SavedStore {
         item.updatedAt
       );
     return this.get(userId, item.id)!;
+  }
+
+  setPinned(
+    userId: string,
+    bookId: string,
+    pinned: boolean,
+    now = Date.now()
+  ): SavedBook | null {
+    const existing = this.get(userId, bookId);
+    if (!existing) return null;
+
+    this.db
+      .prepare(
+        `UPDATE saved_books
+         SET is_pinned = ?, pinned_at = ?, updated_at = ?
+         WHERE user_id = ? AND book_id = ?`
+      )
+      .run(pinned ? 1 : 0, pinned ? now : null, now, userId, bookId);
+    return this.get(userId, bookId);
   }
 
   unbookmark(
@@ -147,7 +180,7 @@ export class SavedStore {
       this.db
         .prepare(
           `UPDATE saved_books
-           SET is_bookmarked = 0, updated_at = ?
+           SET is_bookmarked = 0, is_pinned = 0, pinned_at = NULL, updated_at = ?
            WHERE user_id = ? AND book_id = ?`
         )
         .run(now, userId, bookId);

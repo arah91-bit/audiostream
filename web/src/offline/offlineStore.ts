@@ -32,6 +32,13 @@ export type OfflineMutation =
     }
   | {
       id: string;
+      type: 'pin_book';
+      bookId: string;
+      pinned: boolean;
+      timestamp: number;
+    }
+  | {
+      id: string;
       type: 'queue_replace';
       items: PlayQueueItem[];
       overridden: boolean;

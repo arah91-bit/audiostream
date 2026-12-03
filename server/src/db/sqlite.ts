@@ -35,6 +35,8 @@ export function openDatabase(dbPath: string): DatabaseSync {
       book_id TEXT NOT NULL,
       book_json TEXT NOT NULL,
       is_bookmarked INTEGER NOT NULL DEFAULT 0,
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      pinned_at INTEGER,
       grab_job_id TEXT,
       grab_job_json TEXT,
       grab_library_item_id TEXT,
@@ -78,6 +80,14 @@ export function openDatabase(dbPath: string): DatabaseSync {
 
   if (!preferenceColumns.some((column) => column.name === 'audio_processing_json')) {
     db.exec('ALTER TABLE user_preferences ADD COLUMN audio_processing_json TEXT');
+  }
+
+  const savedColumns = db.prepare('PRAGMA table_info(saved_books)').all();
+  if (!savedColumns.some((column) => column.name === 'is_pinned')) {
+    db.exec('ALTER TABLE saved_books ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!savedColumns.some((column) => column.name === 'pinned_at')) {
+    db.exec('ALTER TABLE saved_books ADD COLUMN pinned_at INTEGER');
   }
 
   return db;

@@ -426,4 +426,66 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
       book.defaultEdition
     );
   });
+
+  it('exposes Remove from Continue Listening for owned books and calls the BFF route', async () => {
+    const user = userEvent.setup();
+    const ownedEdition = makeEdition({ libraryItemId: 'item-99' });
+    const ownedBook = makeCatalogBook({
+      inLibrary: true,
+      libraryItemId: 'item-99',
+      defaultEdition: ownedEdition,
+      editions: [ownedEdition],
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/items/item-99/progress/remove-from-continue-listening') {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onRemovedFromContinueListening = vi.fn();
+
+    try {
+      const { rerender } = render(
+        <BookDetailModal
+          book={makeCatalogBook()}
+          activeGrab={null}
+          onClose={vi.fn()}
+          onPlayLibraryItem={vi.fn()}
+          onGrabEdition={vi.fn()}
+        />
+      );
+      expect(
+        screen.queryByRole('button', { name: /Remove from Continue Listening/i })
+      ).not.toBeInTheDocument();
+
+      rerender(
+        <BookDetailModal
+          book={ownedBook}
+          activeGrab={null}
+          onClose={vi.fn()}
+          onPlayLibraryItem={vi.fn()}
+          onGrabEdition={vi.fn()}
+          onRemovedFromContinueListening={onRemovedFromContinueListening}
+        />
+      );
+
+      await user.click(
+        screen.getByRole('button', { name: /Remove from Continue Listening/i })
+      );
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          '/api/items/item-99/progress/remove-from-continue-listening',
+          expect.objectContaining({ method: 'POST' })
+        );
+      });
+      expect(onRemovedFromContinueListening).toHaveBeenCalledWith('item-99');
+      expect(
+        await screen.findByText('Removed from Continue Listening')
+      ).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
