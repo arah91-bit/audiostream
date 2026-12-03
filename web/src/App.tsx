@@ -227,6 +227,7 @@ export function App() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [activeGrab, setActiveGrab] = useState<GrabJob | null>(null);
   const [session, setSession] = useState<PlaybackSession | null>(null);
+  const [playingBook, setPlayingBook] = useState<CatalogBook | null>(null);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const [livePlayback, setLivePlayback] = useState<{
@@ -883,6 +884,7 @@ export function App() {
     const launchSession = (nextSession: PlaybackSession) => {
       setSessionAutoPlay(options?.autoPlay !== false);
       setSession(nextSession);
+      setPlayingBook(book ?? null);
       if (nextSession.sessionId.startsWith('offline-')) {
         setOfflineSessionLaunch((previous) => previous + 1);
       }
@@ -2123,6 +2125,7 @@ export function App() {
         <AudioPlayer
           key={session.sessionId.startsWith('offline-') ? offlineSessionLaunch : session.sessionId}
           session={session}
+          book={playingBook}
           liveUpdate={livePlayback?.session === session ? livePlayback.event : undefined}
           autoPlay={sessionAutoPlay}
           preferences={preferences}
@@ -2141,7 +2144,7 @@ export function App() {
           onBookEnded={handleBookEnded}
           onFinished={handlePlaybackFinished}
           onRestart={async () => {
-            await playLibraryItem(session.libraryItemId, null, {
+            await playLibraryItem(session.libraryItemId, playingBook, {
               skipAutoSeries: true,
               expandPlayer: playerExpanded,
               preferCached: session.sessionId.startsWith('offline-'),
