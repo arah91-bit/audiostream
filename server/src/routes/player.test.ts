@@ -84,6 +84,7 @@ describe('player download proxy routes (app.inject)', () => {
           'content-length': '8',
           'content-range': 'bytes 0-7/100',
           'accept-ranges': 'bytes',
+          etag: '"cached-track"',
         },
       })
     );
@@ -104,6 +105,7 @@ describe('player download proxy routes (app.inject)', () => {
       headers: {
         cookie: authCookie(config),
         range: 'bytes=0-7',
+        'if-range': '"cached-track"',
       },
     });
 
@@ -112,10 +114,12 @@ describe('player download proxy routes (app.inject)', () => {
       'token-user-1',
       'item-1',
       'ino-1',
-      'bytes=0-7'
+      'bytes=0-7',
+      '"cached-track"'
     );
     expect(res.headers['content-type']).toBe('audio/mp4');
     expect(res.headers['content-range']).toBe('bytes 0-7/100');
+    expect(res.headers.etag).toBe('"cached-track"');
     expect(res.headers['content-disposition']).toContain('attachment');
     expect(res.headers['cache-control']).toContain('private');
     expect(new Uint8Array(res.rawPayload)).toEqual(audioBytes);

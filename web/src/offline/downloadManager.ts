@@ -8,9 +8,10 @@ import {
   getLastKnownUser,
   readOfflineMutations,
   readOfflineSnapshot,
-  writeOfflineSnapshot,
+  writeOfflineDownloads,
   type StoredOfflineDownloadRecord,
 } from './offlineStore';
+import { resumeTrack } from './resumableTrack';
 import { offlineStorage } from './storageContract';
 
 function audioCacheName(userId: string): string {
@@ -72,109 +73,112 @@ async function storeLibraryItem(
   libraryItemId: string,
   onProgress?: (percent: number) => void
 ): Promise<OfflineDownloadRecord> {
-  onProgress?.(5);
+  const reportProgress = (percent: number) => {
+    setPausedDownloadProgress(userId, libraryItemId, percent < 100 ? percent : 0);
+    onProgress?.(percent);
+  };
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
     void navigator.storage.persist().catch(() => {});
   }
   requireActiveListener(userId);
   const { session } = await api.getDownloadSession(libraryItemId);
   const tracks = session.tracks ?? [];
-  if (tracks.length === 0) {
-    throw new Error('No audio tracks to download');
+  if (tracks.length === 0) throw new Error('No audio tracks to download');
+  if (!Array.isArray(session.chapters)) throw new Error('Chapter information is unavailable');
+  if (typeof caches === 'undefined') throw new Error('Cache Storage is unavailable');
+
+  const cache = await caches.open(audioCacheName(userId));
+  const priorDownload = readOfflineSnapshot(userId).downloads.find(
+    (record) => record.libraryItemId === libraryItemId
+  );
+  if (priorDownload) {
+    reportProgress(100);
+    return priorDownload;
   }
 
   const trackUrls: string[] = [];
   let totalBytes = 0;
-  if (typeof caches === 'undefined') {
-    throw new Error('Cache Storage is unavailable');
-  }
-  const cache = await caches.open(audioCacheName(userId));
-  const priorDownload = readOfflineSnapshot(userId).downloads.find(
-    (record) => record.libraryItemId === libraryItemId && record.mediaCacheVersion === 2
-  );
-  const previousEntries = new Map<string, Response | undefined>();
-  async function putMedia(url: string, response: Response): Promise<void> {
-    if (!previousEntries.has(url)) {
-      const published = priorDownload?.trackUrls.includes(url) || priorDownload?.session.coverUrl === url;
-      previousEntries.set(url, published ? await cache.match(url) : undefined);
-    }
-    await cache.put(url, response);
-  }
-
-  let record: StoredOfflineDownloadRecord;
-  try {
-    for (const [i, track] of tracks.entries()) {
+  for (const [index, track] of tracks.entries()) {
+    requireActiveListener(userId);
+    const signature = encodeURIComponent(JSON.stringify(track));
+    const checkpoint = await cache.match(track.streamUrl);
+    let bytes = Number(checkpoint?.headers.get('Content-Length'));
+    const valid = checkpoint?.headers.get('X-AudioStream-Track') === signature &&
+      Number.isSafeInteger(bytes) && bytes > 0;
+    if (checkpoint?.body) void checkpoint.body.cancel().catch(() => {});
+    if (!valid) {
       const downloadUrl = `/api/player/download/${encodeURIComponent(libraryItemId)}/${encodeURIComponent(track.ino)}`;
-      requireActiveListener(userId);
-      const res = await fetch(downloadUrl, {
-        credentials: 'include',
-        cache: 'no-store',
+      const response = await resumeTrack({
+        cache,
+        url: downloadUrl,
+        trackUrl: track.streamUrl,
+        signature,
+        requireListener: () => requireActiveListener(userId),
+        report: (fraction) => reportProgress(Math.max(1, Math.floor(((index + fraction) / tracks.length) * 99))),
       });
-      requireActiveListener(userId);
-      if (res.status !== 200) {
-        throw new Error(`Download failed (${res.status})`);
-      }
-
-      const contentLength = res.headers.get('content-length');
-      const blob = await res.blob();
-      if (blob.size === 0 || (contentLength !== null && Number(contentLength) !== blob.size)) {
-        throw new Error('Download size did not match the expected audio size');
-      }
-      totalBytes += blob.size;
-
       const headers = new Headers({
-        'Content-Type': track.mimeType || res.headers.get('Content-Type') || 'audio/mp4',
-        'Content-Length': String(blob.size),
+        'Content-Type': track.mimeType || response.body.headers.get('Content-Type') || 'audio/mp4',
+        'Content-Length': String(response.bytes),
+        'X-AudioStream-Track': signature,
       });
       requireActiveListener(userId);
-      await putMedia(track.streamUrl, new Response(blob, { status: 200, headers }));
-      trackUrls.push(track.streamUrl);
-      onProgress?.(Math.round(((i + 1) / tracks.length) * 90) + 5);
+      await cache.put(track.streamUrl, new Response(response.body.body, { headers }));
+      await Promise.allSettled(response.checkpoints.map((key) => cache.delete(key)));
+      bytes = response.bytes;
     }
-
-    requireActiveListener(userId);
-    if (session.coverUrl) {
-      try {
-        const coverRes = await fetch(session.coverUrl, {
-          credentials: 'include',
-          cache: 'no-store',
-        });
-        requireActiveListener(userId);
-        if (coverRes.ok) {
-          await putMedia(session.coverUrl, coverRes);
-        }
-      } catch {
-        // Cover caching is best-effort.
-      }
-    }
-
-    requireActiveListener(userId);
-    record = {
-      mediaCacheVersion: 2,
-      libraryItemId,
-      book: { ...book, inLibrary: true, libraryItemId },
-      session,
-      trackUrls,
-      totalBytes,
-      downloadedAt: Date.now(),
-    };
-
-    const snap = readOfflineSnapshot(userId);
-    const nextDownloads = [
-      record,
-      ...snap.downloads.filter((d) => d.libraryItemId !== libraryItemId),
-    ];
-    await writeOfflineSnapshot(userId, { downloads: nextDownloads });
-  } catch (error) {
-    await Promise.allSettled(
-      Array.from(previousEntries, ([url, previous]) =>
-        previous ? cache.put(url, previous) : cache.delete(url)
-      )
-    );
-    throw error;
+    totalBytes += bytes;
+    trackUrls.push(track.streamUrl);
+    reportProgress(Math.floor(((index + 1) / tracks.length) * 99));
   }
-  onProgress?.(100);
+
+  if (session.coverUrl) {
+    try {
+      const coverRes = await fetch(session.coverUrl, { credentials: 'include', cache: 'no-store' });
+      requireActiveListener(userId);
+      if (coverRes.ok) await cache.put(session.coverUrl, coverRes);
+    } catch {
+      // Cover caching is best-effort.
+    }
+  }
+
+  requireActiveListener(userId);
+  const record: StoredOfflineDownloadRecord = {
+    mediaCacheVersion: 2,
+    libraryItemId,
+    book: { ...book, inLibrary: true, libraryItemId },
+    session,
+    trackUrls,
+    totalBytes,
+    downloadedAt: Date.now(),
+  };
+  await writeOfflineDownloads(userId, (downloads) => {
+    requireActiveListener(userId);
+    return [record, ...downloads.filter((download) => download.libraryItemId !== libraryItemId)];
+  });
+  reportProgress(100);
   return record;
+}
+
+function pausedDownloadKey(userId: string, libraryItemId: string): string {
+  return `audiostream:download-progress:${JSON.stringify([userId, libraryItemId])}`;
+}
+
+export function getPausedDownloadProgress(userId: string, libraryItemId: string): number {
+  try {
+    return Number(localStorage.getItem(pausedDownloadKey(userId, libraryItemId))) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setPausedDownloadProgress(userId: string, libraryItemId: string, percent: number): void {
+  try {
+    const key = pausedDownloadKey(userId, libraryItemId);
+    if (percent > 0) localStorage.setItem(key, String(percent));
+    else localStorage.removeItem(key);
+  } catch {
+    // An unavailable local mirror does not prevent media checkpoints.
+  }
 }
 
 export function removeDownloadedItem(
@@ -191,6 +195,11 @@ async function deleteStoredLibraryItem(
   const snap = readOfflineSnapshot(userId);
   const target = snap.downloads.find((d) => d.libraryItemId === libraryItemId);
 
+  const next = await writeOfflineDownloads(
+    userId, (downloads) => downloads.filter((record) => record.libraryItemId !== libraryItemId)
+  );
+  setPausedDownloadProgress(userId, libraryItemId, 0);
+
   if (typeof caches !== 'undefined') {
     try {
       const cache = await caches.open(audioCacheName(userId));
@@ -205,11 +214,7 @@ async function deleteStoredLibraryItem(
     }
   }
 
-  const nextDownloads = readOfflineSnapshot(userId).downloads.filter(
-    (d) => d.libraryItemId !== libraryItemId
-  );
-  await writeOfflineSnapshot(userId, { downloads: nextDownloads });
-  return nextDownloads;
+  return next.downloads;
 }
 
 export function getOfflinePlaybackSession(

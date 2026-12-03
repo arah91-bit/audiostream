@@ -825,8 +825,10 @@ export function AudioPlayer({
                     downloading
                       ? `Downloading ${downloadProgress}%`
                       : isDownloaded
-                        ? 'Downloaded'
-                        : 'Download for offline'
+                        ? 'Available offline'
+                        : downloadProgress > 0
+                          ? `Resume download (${downloadProgress}%)`
+                          : 'Download for offline'
                   }
                 >
                   {downloading ? (
