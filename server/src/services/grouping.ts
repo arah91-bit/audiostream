@@ -143,11 +143,19 @@ export function groupCatalogBooks(
 
     const genres = Array.from(
       new Set(
-        [...(rep.categories ?? []), ...(rep.genres ?? [])]
+        rawItems
+          .flatMap((r) => [...(r.categories ?? []), ...(r.genres ?? [])])
           .map((g) => g.trim())
           .filter(Boolean)
       )
     );
+
+    const primaryRaw =
+      rawItems.find((r) => r.asin === defaultEdition.primaryAsin) ?? rep;
+    const ratingCandidate =
+      [primaryRaw, ...rawItems].find(
+        (r) => typeof r.rating === 'number' && Number.isFinite(r.rating)
+      )?.rating ?? null;
 
     results.push({
       id: groupKey,
@@ -164,10 +172,7 @@ export function groupCatalogBooks(
         : defaultEdition.coverUrl,
       publisher: defaultEdition.publisher ?? (rep.publisher?.trim() || null),
       genres,
-      rating:
-        typeof rep.rating === 'number' && Number.isFinite(rep.rating)
-          ? rep.rating
-          : null,
+      rating: ratingCandidate,
       inLibrary: Boolean(matchedLibraryId),
       libraryItemId: matchedLibraryId,
       defaultEdition,

@@ -13,7 +13,12 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
+import {
+  splitGenreSegments,
+  type CatalogBook,
+  type Edition,
+  type GrabJob,
+} from '@audiostream/shared';
 import { api, formatDuration } from '../api';
 import { BookSynopsis } from './BookSynopsis';
 import { BookNotes, bookNoteId } from './BookNotes';
@@ -38,8 +43,12 @@ interface Props {
   onClose: () => void;
   onPlayLibraryItem: (itemId: string) => void;
   onGrabEdition: (title: string, edition: Edition) => void;
+  onImportAndSave?: (title: string, edition: Edition) => void;
   onSelectAuthor?: (authorName: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
+  onSelectNarrator?: (narratorName: string) => void;
+  onSelectGenre?: (genreName: string) => void;
+  onSelectPublisher?: (publisherName: string) => void;
   onAddToQueue?: (book: CatalogBook, edition: Edition) => void;
   isInQueue?: boolean;
   onToggleSave?: (book: CatalogBook) => void;
@@ -63,8 +72,12 @@ export function BookDetailModal({
   onClose,
   onPlayLibraryItem,
   onGrabEdition,
+  onImportAndSave,
   onSelectAuthor,
   onSelectSeries,
+  onSelectNarrator,
+  onSelectGenre,
+  onSelectPublisher,
   onAddToQueue,
   isInQueue = false,
   onToggleSave,
@@ -288,11 +301,7 @@ export function BookDetailModal({
               </button>
             )}
 
-            <div
-              className={`grid gap-2 ${
-                resolvedItemId ? 'grid-cols-3' : 'grid-cols-2'
-              }`}
-            >
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => onAddToQueue?.(book, selected)}
@@ -321,6 +330,17 @@ export function BookDetailModal({
                 />
                 {isSaved ? 'Saved' : 'Save'}
               </button>
+              {!resolvedItemId && (
+                <button
+                  type="button"
+                  onClick={() => onImportAndSave?.(book.title, selected)}
+                  disabled={!onImportAndSave || isGrabbingThis}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40"
+                >
+                  <Download className="w-4 h-4" />
+                  Import &amp; Save
+                </button>
+              )}
               {resolvedItemId && (
                 <button
                   type="button"
@@ -485,10 +505,28 @@ export function BookDetailModal({
                 <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Series
                 </dt>
-                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
-                  {book.series
-                    .map((s) => (s.seq ? `${s.title} Book ${s.seq}` : s.title))
-                    .join(', ')}
+                <dd className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm text-[var(--text-primary)]">
+                  {book.series.map((s, idx) => {
+                    const label = s.seq ? `${s.title} Book ${s.seq}` : s.title;
+                    return (
+                      <span
+                        key={`${s.title}-${s.seq ?? ''}`}
+                        className="inline-flex items-baseline"
+                      >
+                        <button
+                          type="button"
+                          aria-label={`Series: ${label}`}
+                          onClick={() => onSelectSeries?.(s.title)}
+                          className="text-[var(--accent)] hover:underline text-left cursor-pointer"
+                        >
+                          {label}
+                        </button>
+                        {idx < book.series.length - 1 && (
+                          <span aria-hidden="true">,</span>
+                        )}
+                      </span>
+                    );
+                  })}
                 </dd>
               </div>
             )}
@@ -497,8 +535,26 @@ export function BookDetailModal({
                 <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Author
                 </dt>
-                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
-                  {book.authors.join(', ')}
+                <dd className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm text-[var(--text-primary)]">
+                  {book.authors.map((author, idx) => (
+                    <span key={author} className="inline-flex items-baseline">
+                      {author !== 'Unknown Author' ? (
+                        <button
+                          type="button"
+                          aria-label={`Author: ${author}`}
+                          onClick={() => onSelectAuthor?.(author)}
+                          className="text-[var(--accent)] hover:underline text-left cursor-pointer"
+                        >
+                          {author}
+                        </button>
+                      ) : (
+                        <span>{author}</span>
+                      )}
+                      {idx < book.authors.length - 1 && (
+                        <span aria-hidden="true">,</span>
+                      )}
+                    </span>
+                  ))}
                 </dd>
               </div>
             )}
@@ -507,8 +563,25 @@ export function BookDetailModal({
                 <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Narrator
                 </dt>
-                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
-                  {selected.narrators.join(', ')}
+                <dd className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm text-[var(--text-primary)]">
+                  {selected.narrators.map((narrator, idx) => (
+                    <span
+                      key={narrator}
+                      className="inline-flex items-baseline"
+                    >
+                      <button
+                        type="button"
+                        aria-label={`Narrator: ${narrator}`}
+                        onClick={() => onSelectNarrator?.(narrator)}
+                        className="text-[var(--accent)] hover:underline text-left cursor-pointer"
+                      >
+                        {narrator}
+                      </button>
+                      {idx < selected.narrators.length - 1 && (
+                        <span aria-hidden="true">,</span>
+                      )}
+                    </span>
+                  ))}
                 </dd>
               </div>
             )}
@@ -550,30 +623,93 @@ export function BookDetailModal({
                 <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Genre
                 </dt>
-                <dd className="mt-1 flex flex-col gap-1 text-sm text-[var(--text-primary)]">
-                  {book.genres!.map((genre) => (
-                    <span key={genre}>{genre}</span>
-                  ))}
-                </dd>
+                {book.genres!.some((g) => g.includes('>')) ? (
+                  <dd className="mt-1 flex flex-col gap-1 text-sm text-[var(--text-primary)]">
+                    {book.genres!.map((genrePath) => {
+                      const segments = splitGenreSegments(genrePath);
+                      return (
+                        <div
+                          key={genrePath}
+                          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5"
+                        >
+                          {segments.map((segment, idx) => (
+                            <span
+                              key={`${genrePath}-${segment}-${idx}`}
+                              className="inline-flex items-center gap-1.5"
+                            >
+                              {idx > 0 && (
+                                <span
+                                  aria-hidden="true"
+                                  className="text-[var(--text-muted)]"
+                                >
+                                  ›
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={`Genre: ${segment}`}
+                                onClick={() => onSelectGenre?.(segment)}
+                                className="text-[var(--accent)] hover:underline text-left cursor-pointer"
+                              >
+                                {segment}
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </dd>
+                ) : (
+                  <dd className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm text-[var(--text-primary)]">
+                    {book.genres!.map((genre, idx) => (
+                      <span
+                        key={genre}
+                        className="inline-flex items-baseline"
+                      >
+                        <button
+                          type="button"
+                          aria-label={`Genre: ${genre}`}
+                          onClick={() => onSelectGenre?.(genre)}
+                          className="text-[var(--accent)] hover:underline text-left cursor-pointer"
+                        >
+                          {genre}
+                        </button>
+                        {idx < book.genres!.length - 1 && (
+                          <span aria-hidden="true">,</span>
+                        )}
+                      </span>
+                    ))}
+                  </dd>
+                )}
               </div>
             )}
-            {(selected.publisher ?? book.publisher) && (
-              <div>
-                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Publisher
-                </dt>
-                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
-                  {selected.publisher ?? book.publisher}
-                </dd>
-              </div>
-            )}
+            {(selected.publisher ?? book.publisher) && (() => {
+              const publisher = (selected.publisher ?? book.publisher)!;
+              return (
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Publisher
+                  </dt>
+                  <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
+                    <button
+                      type="button"
+                      aria-label={`Publisher: ${publisher}`}
+                      onClick={() => onSelectPublisher?.(publisher)}
+                      className="text-[var(--accent)] hover:underline text-left cursor-pointer"
+                    >
+                      {publisher}
+                    </button>
+                  </dd>
+                </div>
+              );
+            })()}
             {book.rating != null && (
               <div>
                 <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Rating
                 </dt>
                 <dd className="mt-0.5 inline-flex items-center gap-1 text-sm text-[var(--text-primary)]">
-                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" aria-hidden="true" />
                   <span>{book.rating}</span>
                 </dd>
               </div>

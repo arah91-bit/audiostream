@@ -51,6 +51,7 @@ export interface AbsProgressUpdate {
 export interface AbsRawMetadata {
   title?: string;
   subtitle?: string | null;
+  description?: string | null;
   authorName?: string;
   authors?: { id?: string; name?: string }[];
   narratorName?: string | null;
@@ -178,7 +179,9 @@ export function mapAbsItem(
   raw: AbsRawItem,
   progressMap?: Map<string, AbsUserProgress>
 ): LibraryItem {
-  const norm = normalizeAbsMetadata(raw.media?.metadata);
+  const meta = raw.media?.metadata;
+  const norm = normalizeAbsMetadata(meta);
+  const description = meta?.description?.trim() || null;
   const prog = progressMap?.get(raw.id) ?? null;
   return {
     id: raw.id,
@@ -189,6 +192,11 @@ export function mapAbsItem(
     seriesName: norm.seriesName,
     duration: raw.media?.duration ?? 0,
     coverUrl: `/api/covers/${raw.id}`,
+    ...(norm.genres.length > 0 ? { genres: norm.genres } : {}),
+    ...(norm.publisher ? { publisher: norm.publisher } : {}),
+    ...(norm.releaseDate ? { releaseDate: norm.releaseDate } : {}),
+    ...(norm.asin ? { asin: norm.asin } : {}),
+    ...(description ? { description } : {}),
     progress: prog
       ? {
           currentTime: prog.currentTime,

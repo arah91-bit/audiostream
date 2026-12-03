@@ -4,8 +4,9 @@ const FORMAT_RE =
 const SERIES_COLON_RE = /:\s*[^:]+,\s*Book\s*\d+$/i;
 
 export function stripReleaseNoise(text: string): string {
+  if (!text) return '';
   return text.replace(FORMAT_RE, '').replace(PART_RE, '').replace(SERIES_COLON_RE, '')
-    .replace(/^[\s\-:,;[\](){}]+|[\s\-:,;[\](){}]+$/g, '');
+    .replace(/^[\s\-:,;]+|[\s\-:,;]+$/g, '');
 }
 
 export function normalizeKey(text: string): string {

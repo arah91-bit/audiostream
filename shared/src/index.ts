@@ -100,6 +100,165 @@ export interface ItemProgressUpdate {
   isFinished: boolean;
 }
 
+export interface NarratorCatalogResponse {
+  narrator: string;
+  items: CatalogBook[];
+}
+
+export interface PublisherCatalogResponse {
+  publisher: string;
+  items: CatalogBook[];
+}
+
+export interface GenreCatalogResponse {
+  genre: string;
+  items: CatalogBook[];
+}
+
+export type CatalogCollectionType =
+  | 'author'
+  | 'series'
+  | 'narrator'
+  | 'publisher'
+  | 'genre';
+
+export type CatalogSortOption =
+  | 'featured'
+  | 'rating-desc'
+  | 'length-desc'
+  | 'length-asc'
+  | 'release-desc'
+  | 'title-asc'
+  | 'in-library';
+
+export const CATALOG_SORT_VALUES: readonly CatalogSortOption[] = [
+  'featured',
+  'rating-desc',
+  'length-desc',
+  'length-asc',
+  'release-desc',
+  'title-asc',
+  'in-library',
+] as const;
+
+export function parseCatalogSortOption(
+  raw: string | undefined | null
+): CatalogSortOption {
+  if (raw && (CATALOG_SORT_VALUES as readonly string[]).includes(raw)) {
+    return raw as CatalogSortOption;
+  }
+  return 'featured';
+}
+
+function getCatalogBookMinutes(book: CatalogBook): number | null {
+  const m = book.defaultEdition?.minutes ?? book.editions[0]?.minutes ?? null;
+  return typeof m === 'number' && Number.isFinite(m) && m > 0 ? m : null;
+}
+
+function getCatalogBookRating(book: CatalogBook): number | null {
+  return typeof book.rating === 'number' && Number.isFinite(book.rating)
+    ? book.rating
+    : null;
+}
+
+function getCatalogBookReleaseTimestamp(book: CatalogBook): number | null {
+  const raw = (
+    book.defaultEdition?.releaseDate ??
+    book.editions[0]?.releaseDate ??
+    ''
+  ).trim();
+  if (!raw) return null;
+  if (/^\d{4}$/.test(raw)) {
+    return Date.UTC(Number(raw), 0, 1);
+  }
+  const ts = Date.parse(raw);
+  return Number.isNaN(ts) ? null : ts;
+}
+
+/**
+ * Stably sorts a list of CatalogBook items by the requested option, placing
+ * items missing the sorted field at the end rather than at the top.
+ */
+export function sortCatalogBooks(
+  items: CatalogBook[],
+  sort: CatalogSortOption
+): CatalogBook[] {
+  if (sort === 'featured' || items.length <= 1) {
+    return items;
+  }
+
+  const indexed = items.map((book, idx) => ({ book, idx }));
+
+  indexed.sort((a, b) => {
+    switch (sort) {
+      case 'rating-desc': {
+        const rA = getCatalogBookRating(a.book);
+        const rB = getCatalogBookRating(b.book);
+        if (rA === null && rB === null) return a.idx - b.idx;
+        if (rA === null) return 1;
+        if (rB === null) return -1;
+        if (rB !== rA) return rB - rA;
+        return a.idx - b.idx;
+      }
+      case 'length-desc': {
+        const mA = getCatalogBookMinutes(a.book);
+        const mB = getCatalogBookMinutes(b.book);
+        if (mA === null && mB === null) return a.idx - b.idx;
+        if (mA === null) return 1;
+        if (mB === null) return -1;
+        if (mB !== mA) return mB - mA;
+        return a.idx - b.idx;
+      }
+      case 'length-asc': {
+        const mA = getCatalogBookMinutes(a.book);
+        const mB = getCatalogBookMinutes(b.book);
+        if (mA === null && mB === null) return a.idx - b.idx;
+        if (mA === null) return 1;
+        if (mB === null) return -1;
+        if (mA !== mB) return mA - mB;
+        return a.idx - b.idx;
+      }
+      case 'release-desc': {
+        const tA = getCatalogBookReleaseTimestamp(a.book);
+        const tB = getCatalogBookReleaseTimestamp(b.book);
+        if (tA === null && tB === null) return a.idx - b.idx;
+        if (tA === null) return 1;
+        if (tB === null) return -1;
+        if (tB !== tA) return tB - tA;
+        return a.idx - b.idx;
+      }
+      case 'title-asc': {
+        const cmp = a.book.title.localeCompare(b.book.title, undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        });
+        return cmp !== 0 ? cmp : a.idx - b.idx;
+      }
+      case 'in-library': {
+        if (a.book.inLibrary !== b.book.inLibrary) {
+          return a.book.inLibrary ? -1 : 1;
+        }
+        return a.idx - b.idx;
+      }
+      default:
+        return a.idx - b.idx;
+    }
+  });
+
+  return indexed.map((entry) => entry.book);
+}
+
+/**
+ * Splits a hierarchical genre label such as
+ * `"Science Fiction & Fantasy > Fantasy > Epic"` into individual genre segments.
+ */
+export function splitGenreSegments(raw: string): string[] {
+  return raw
+    .split(/\s*>\s*/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+}
+
 export interface LibraryItem {
   id: string;
   title: string;
@@ -109,6 +268,11 @@ export interface LibraryItem {
   seriesName: string | null;
   duration: number;
   coverUrl: string;
+  genres?: string[];
+  publisher?: string | null;
+  releaseDate?: string | null;
+  asin?: string | null;
+  description?: string | null;
   progress: {
     currentTime: number;
     duration: number;

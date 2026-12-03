@@ -1,5 +1,6 @@
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, Star } from 'lucide-react';
 import type { CatalogBook } from '@audiostream/shared';
+import { formatDuration } from '../api';
 
 interface CatalogCardProps {
   book: CatalogBook;
@@ -87,6 +88,25 @@ export function CatalogCard({
           {primarySeries.title}
           {primarySeries.seq ? ` #${primarySeries.seq}` : ''}
         </button>
+      )}
+      {(book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
+        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5">
+          {book.rating != null && (
+            <span className="inline-flex items-center gap-0.5">
+              <Star
+                className="w-3 h-3 fill-amber-400 text-amber-400"
+                aria-hidden="true"
+              />
+              <span>{book.rating}</span>
+            </span>
+          )}
+          {book.rating != null && (book.defaultEdition.minutes ?? 0) > 0 && (
+            <span aria-hidden="true">·</span>
+          )}
+          {(book.defaultEdition.minutes ?? 0) > 0 && (
+            <span>{formatDuration(book.defaultEdition.minutes! * 60)}</span>
+          )}
+        </div>
       )}
     </div>
   );
