@@ -1,4 +1,5 @@
 import {
+  HLS_MIME_TYPE,
   isAtPlaybackEnd,
   parseSeriesLabel,
   type AudioBookmark,
@@ -16,6 +17,8 @@ import { absAuthContext } from '../lib/auth-guard.js';
 import { normalizeKey, stripReleaseNoise } from '../services/grouping.js';
 
 export interface AbsUserProgress {
+  episodeId?: string | null;
+  finishedAt?: number | null;
   libraryItemId: string;
   currentTime: number;
   duration: number;
@@ -199,8 +202,14 @@ export function mapAbsItem(
 }
 
 type AbsAudioTrack = Omit<AudioTrack, 'streamUrl' | 'sizeBytes'> & {
+  contentUrl?: string;
   metadata?: { size?: number } | null;
 };
+
+interface PlaybackOptions {
+  supportedMimeTypes?: string[];
+  forceTranscode?: boolean;
+}
 
 function mapAudioTracks(itemId: string, tracks: AbsAudioTrack[]): AudioTrack[] {
   return tracks.map(({ index, ino, startOffset, duration, mimeType, metadata }) => ({
@@ -424,7 +433,7 @@ export class AbsClient {
     if (rotated) await this.logout(rotated, false);
   }
 
-  private async fetchStatsJson<T>(token: string, path: string, init?: RequestInit): Promise<T> {
+  private async fetchJson<T>(token: string, path: string, init?: RequestInit): Promise<T> {
     const res = await this.authorizedFetch(`${this.baseUrl}${path}`, {
       ...init,
       headers: this.headers(token, init?.body ? { 'Content-Type': 'application/json' } : undefined),
@@ -438,23 +447,16 @@ export class AbsClient {
   }
 
   async getListeningStats(token: string): Promise<ListeningStats> {
-    const [stats, { mediaProgress }] = await Promise.all([
-      this.fetchStatsJson<{
+    const [stats, mediaProgress] = await Promise.all([
+      this.fetchJson<{
         totalTime: number;
         days: Record<string, number>;
         items: Record<string, { mediaMetadata?: AbsRawMetadata }>;
       }>(token, '/api/me/listening-stats'),
-      this.fetchStatsJson<{
-        mediaProgress: {
-          libraryItemId: string | null;
-          episodeId?: string | null;
-          isFinished: boolean;
-          finishedAt: number | null;
-        }[];
-      }>(token, '/api/me/progress'),
+      this.getUserProgress(token),
     ]);
     const finishedBooks = mediaProgress.flatMap((progress) => {
-      const { libraryItemId, episodeId, isFinished, finishedAt } = progress;
+      const { libraryItemId, episodeId, isFinished, finishedAt = null } = progress;
       if (!libraryItemId || episodeId || !isFinished) return [];
       return [{
         libraryItemId,
@@ -478,26 +480,23 @@ export class AbsClient {
   }
 
   getYearListeningStats(token: string, year: number): Promise<YearListeningStats> {
-    return this.fetchStatsJson(token, `/api/me/stats/year/${year}`);
+    return this.fetchJson(token, `/api/me/stats/year/${year}`);
   }
 
   getListeningSessions(token: string, page: number, itemId?: string): Promise<ListeningSessionsPage> {
     const path = itemId
       ? `/api/me/item/listening-sessions/${encodeURIComponent(itemId)}`
       : '/api/me/listening-sessions';
-    return this.fetchStatsJson(token, `${path}?page=${page}`);
+    return this.fetchJson(token, `${path}?page=${page}`);
   }
 
   async getMeProgress(token: string): Promise<Map<string, AbsUserProgress>> {
-    const res = await this.authorizedFetch(`${this.baseUrl}/api/me`, {
-      headers: this.headers(token),
+    const progress = await this.getUserProgress(token).catch((error) => {
+      if (!(error instanceof AbsHttpError)) throw error;
+      return [];
     });
-    if (!res.ok) return new Map();
-    const data = (await res.json()) as {
-      mediaProgress?: AbsUserProgress[];
-    };
     const map = new Map<string, AbsUserProgress>();
-    for (const p of data.mediaProgress ?? []) {
+    for (const p of progress) {
       map.set(p.libraryItemId, p);
     }
     return map;
@@ -637,7 +636,7 @@ export class AbsClient {
   }
 
   async getItems(token: string, libraryItemIds: string[]): Promise<AbsRawItem[]> {
-    const { libraryItems } = await this.fetchStatsJson<{ libraryItems: AbsRawItem[] }>(
+    const { libraryItems } = await this.fetchJson<{ libraryItems: AbsRawItem[] }>(
       token, '/api/items/batch/get', {
         method: 'POST',
         body: JSON.stringify({ libraryItemIds }),
@@ -660,9 +659,10 @@ export class AbsClient {
 
   async startPlayback(
     token: string,
-    itemId: string
+    itemId: string,
+    options: PlaybackOptions = {}
   ): Promise<PlaybackSession> {
-    const res = await this.authorizedFetch(`${this.baseUrl}/api/items/${itemId}/play`, {
+    const res = await this.authorizedFetch(`${this.baseUrl}/api/items/${encodeURIComponent(itemId)}/play`, {
       method: 'POST',
       headers: this.headers(token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
@@ -670,7 +670,8 @@ export class AbsClient {
           clientName: 'AudioStream',
           deviceId: 'audiostream-pwa',
         },
-        supportedMimeTypes: [
+        forceTranscode: options.forceTranscode,
+        supportedMimeTypes: options.supportedMimeTypes ?? [
           'audio/mp4',
           'audio/mpeg',
           'audio/aac',
@@ -680,8 +681,10 @@ export class AbsClient {
         ],
         mediaPlayer: 'html5',
       }),
+      signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new Error(`ABS play failed (${res.status})`);
     }
     const data = (await res.json()) as {
@@ -696,6 +699,14 @@ export class AbsClient {
       audioTracks?: AbsAudioTrack[];
     };
 
+    const tracks = data.audioTracks ?? [];
+    const isHls = tracks[0]?.mimeType === HLS_MIME_TYPE;
+    const hlsPath = `/hls/${data.id}/output.m3u8`;
+    if ((options.forceTranscode && !isHls) ||
+      (isHls && (!/^[\w-]+$/.test(data.id) || tracks.length !== 1 || tracks[0].contentUrl !== hlsPath))) {
+      await this.closeSession(token, data.id, {}).catch(() => {});
+      throw new Error('ABS did not provide a playable HLS stream');
+    }
     const duration = data.duration ?? 0;
     let currentTime = data.currentTime ?? 0;
     let positionUpdatedAt: number | undefined;
@@ -731,7 +742,14 @@ export class AbsClient {
       currentTime,
       positionUpdatedAt,
       chapters: data.chapters ?? [],
-      tracks: mapAudioTracks(data.libraryItemId, data.audioTracks ?? []),
+      tracks: isHls ? [{
+        index: 1,
+        ino: data.id,
+        startOffset: 0,
+        duration,
+        mimeType: HLS_MIME_TYPE,
+        streamUrl: hlsPath,
+      }] : mapAudioTracks(data.libraryItemId, tracks),
     };
   }
 
@@ -838,6 +856,13 @@ export class AbsClient {
     });
   }
 
+  fetchHlsFile(token: string, sessionId: string, file: string, range: string | undefined, signal: AbortSignal) {
+    return this.authorizedFetch(`${this.baseUrl}/hls/${encodeURIComponent(sessionId)}/${encodeURIComponent(file)}`, {
+      headers: this.headers(token, { 'Accept-Encoding': 'identity', ...(range ? { Range: range } : {}) }),
+      signal,
+    });
+  }
+
   async updateProgress(
     token: string,
     itemId: string,
@@ -871,18 +896,28 @@ export class AbsClient {
   }
 
   async listBookmarks(token: string, itemId: string): Promise<AudioBookmark[]> {
-    const res = await this.authorizedFetch(`${this.baseUrl}/api/me`, {
-      headers: this.headers(token),
-    });
-    if (!res.ok) {
-      throw new Error(`ABS list bookmarks failed (${res.status})`);
-    }
-    const data = (await res.json()) as {
-      bookmarks?: AudioBookmark[];
-    };
+    const data = await this.fetchUserData<{ bookmarks?: AudioBookmark[] }>(
+      token, `/api/me/bookmarks/${encodeURIComponent(itemId)}`
+    );
     return (data.bookmarks ?? [])
       .filter((b) => b.libraryItemId === itemId)
       .sort((a, b) => a.time - b.time);
+  }
+
+  private async getUserProgress(token: string): Promise<AbsUserProgress[]> {
+    const { mediaProgress } = await this.fetchUserData<{ mediaProgress?: AbsUserProgress[] }>(
+      token, '/api/me/progress'
+    );
+    return mediaProgress ?? [];
+  }
+
+  private async fetchUserData<T>(token: string, path: string): Promise<T> {
+    try {
+      return await this.fetchJson<T>(token, path);
+    } catch (error) {
+      if (!(error instanceof AbsHttpError) || ![404, 405, 501].includes(error.status)) throw error;
+      return this.fetchJson<T>(token, '/api/me');
+    }
   }
 
   async createBookmark(

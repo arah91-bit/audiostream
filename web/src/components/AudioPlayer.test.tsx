@@ -50,6 +50,118 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
   };
 }
 
+describe('AudioPlayer HLS fallback', () => {
+  it('shows that audio effects are unavailable for native WebKit HLS', async () => {
+    const direct = makeSession();
+    const session = { ...direct, tracks: [{ ...direct.tracks[0], mimeType: 'application/vnd.apple.mpegurl' }] };
+    const readApi = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ ok: true }));
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const vendor = vi.spyOn(window.navigator, 'vendor', 'get').mockReturnValue('Apple Computer, Inc.');
+    const nativeHls = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+    const player = render(<AudioPlayer session={session} onClose={vi.fn()} onUpdatePreferences={vi.fn()} expanded />);
+
+    try {
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Audio settings' })));
+      expect(screen.getByRole('status')).toHaveTextContent('Audio effects are unavailable for this stream in Safari.');
+    } finally {
+      player.unmount();
+      nativeHls.mockRestore();
+      vendor.mockRestore();
+      play.mockRestore();
+      readApi.mockRestore();
+    }
+  });
+
+  it.each([false, true])('replaces an unsupported direct stream or shows a playback error: %s', async (transcodeFails) => {
+    const direct = makeSession();
+    const hlsUrl = '/api/player/hls/sess-hls/signature/output.m3u8';
+    const requests: string[] = [];
+    const readApi = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      requests.push(String(url));
+      if (url === '/api/player/session/sess-1/close') {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ currentTime: 1300.25 });
+      }
+      if (url === '/api/player/item-1/play') {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ forceTranscode: true });
+        if (transcodeFails) return Response.json({ error: 'Failed to transcode' }, { status: 502 });
+        return Response.json({ session: {
+          ...direct, sessionId: 'sess-hls', currentTime: 1300.25,
+          tracks: [{ ...direct.tracks[0], ino: 'sess-hls', streamUrl: hlsUrl, mimeType: 'application/vnd.apple.mpegurl' }],
+        } });
+      }
+      return Response.json({ ok: true });
+    });
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const canPlayType = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType')
+      .mockImplementation((type) => type === 'application/vnd.apple.mpegurl' ? 'maybe' : '');
+    const player = render(<AudioPlayer session={direct} onClose={vi.fn()} />);
+    const audio = player.container.querySelector('audio')!;
+
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+      });
+      audio.currentTime = 1300.25;
+      fireEvent.timeUpdate(audio);
+      Object.defineProperty(audio, 'error', { configurable: true, value: { code: 4 } });
+      fireEvent.error(audio);
+
+      if (transcodeFails) {
+        expect(await screen.findByRole('alert')).toHaveTextContent('This audiobook could not be played');
+      } else {
+        await waitFor(() => expect(player.container.querySelector('audio')).toHaveAttribute('src', hlsUrl));
+        const hlsAudio = player.container.querySelector('audio')!;
+        Object.defineProperty(hlsAudio, 'error', { value: null });
+        fireEvent.loadedMetadata(hlsAudio);
+        expect(hlsAudio.currentTime).toBe(1300.25);
+      }
+      expect(requests.slice(0, 2)).toEqual(['/api/player/session/sess-1/close', '/api/player/item-1/play']);
+    } finally {
+      player.unmount();
+      canPlayType.mockRestore();
+      play.mockRestore();
+      readApi.mockRestore();
+    }
+  });
+});
+
+it('seeks to a fractional chapter boundary and saves that precise bookmark', async () => {
+  const readApi = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (url === '/api/items/item-1/bookmarks') {
+      if (init?.method !== 'POST') return Response.json({ bookmarks: [] });
+      return Response.json({ bookmark: { libraryItemId: 'item-1', createdAt: 1, ...JSON.parse(String(init.body)) } });
+    }
+    return Response.json({ ok: true });
+  });
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const chapterStart = 2400.375;
+  const session = makeSession();
+  session.chapters[1].end = chapterStart;
+  session.chapters[2].start = chapterStart;
+  const player = render(<AudioPlayer session={session} onClose={vi.fn()} expanded />);
+  const audio = player.container.querySelector('audio')!;
+
+  try {
+    fireEvent.loadedMetadata(audio);
+    fireEvent.click(screen.getByRole('button', { name: 'Chapters' }));
+    fireEvent.click(screen.getByRole('button', { name: /Chapter 2: Mist/ }));
+    expect(audio.currentTime).toBe(chapterStart);
+    expect(screen.getByRole('slider', { name: 'Book progress' })).toHaveValue(String(chapterStart));
+    fireEvent.click(screen.getByRole('button', { name: 'Bookmarks' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add bookmark' }));
+    await waitFor(() => expect(readApi).toHaveBeenCalledWith(
+      '/api/items/item-1/bookmarks',
+      expect.objectContaining({ body: expect.stringContaining('"time":2400.375') })
+    ));
+  } finally {
+    player.unmount();
+    play.mockRestore();
+    readApi.mockRestore();
+  }
+});
+
 describe('AudioPlayer session sync', () => {
   it.each(['paused', 'cached'])('adopts newer Audiobookshelf progress before playing a %s book', async (mode) => {
     const cached = mode === 'cached';
