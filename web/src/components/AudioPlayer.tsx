@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import {
   Bookmark,
   CheckCircle2,
   ChevronDown,
   Download,
+  Gauge,
   ListMusic,
   ListOrdered,
   Loader2,
+  Lock,
   Moon,
   Pause,
   Play,
@@ -15,6 +17,7 @@ import {
   SkipBack,
   SkipForward,
   Trash2,
+  Unlock,
   X,
 } from 'lucide-react';
 import {
@@ -34,10 +37,21 @@ import {
   type AmbientAccent,
 } from '../ambientColor';
 import { api, formatTimestamp } from '../api';
-import type { ActivePlaybackState } from './BottomNav';
 import { PlayQueueList } from './PlayQueueList';
 
+export interface ActivePlaybackState {
+  playing: boolean;
+  globalTime: number;
+  speed: number;
+}
+
+export interface AudioPlayerControls {
+  resume: () => void;
+}
+
 interface Props {
+  ref?: Ref<AudioPlayerControls>;
+  listenerId?: string;
   session: PlaybackSession;
   onClose: () => void;
   autoPlay?: boolean;
@@ -68,10 +82,69 @@ interface Props {
   }) => void;
 }
 
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
-const SLEEP_PRESETS_MINUTES = [15, 30, 45, 60];
+const MAX_PLAYBACK_SPEED = 3.5;
+const SPEEDS = [0.5, 1, 1.25, 1.5, 2, 3, 3.5];
+const SLEEP_PRESETS_MINUTES = [10, 15, 30, 45, 60];
+
+function readBookSpeed(key: string | null): number | null {
+  if (!key) return null;
+  try {
+    const value = Number(localStorage.getItem(key));
+    return value >= 0.5 && value <= MAX_PLAYBACK_SPEED ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function rangeStyle(percent: number): CSSProperties {
+  return { '--range-fill': `${Math.max(0, Math.min(100, percent))}%` } as CSSProperties;
+}
+
+function PlayerSheet({
+  title,
+  children,
+  onDismiss,
+}: {
+  title: string;
+  children: ReactNode;
+  onDismiss: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onCancel={(event) => {
+        event.preventDefault();
+        onDismiss();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onDismiss();
+      }}
+      className="player-sheet"
+    >
+      <div className="flex min-h-0 flex-col">
+        <header className="flex shrink-0 items-center justify-between gap-4 px-5 pt-2">
+          <h3 className="listening-title text-2xl">{title}</h3>
+          <button type="button" onClick={onDismiss} aria-label={`Close ${title}`} className="grid size-12 shrink-0 place-items-center rounded-full text-[var(--text-secondary)]">
+            <X aria-hidden="true" className="size-5" />
+          </button>
+        </header>
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-5 pt-2 pb-6">
+          {children}
+        </div>
+      </div>
+    </dialog>
+  );
+}
 
 export function AudioPlayer({
+  ref,
+  listenerId,
   session,
   onClose,
   autoPlay = true,
@@ -96,12 +169,20 @@ export function AudioPlayer({
   onOfflineProgress,
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const minimizeButton = useRef<HTMLButtonElement>(null);
+  const miniLauncher = useRef<HTMLButtonElement>(null);
+  const wasExpanded = useRef(false);
   const [internalExpanded, setInternalExpanded] = useState(false);
   const expanded = controlledExpanded ?? internalExpanded;
   const setExpanded = (next: boolean) => {
     setInternalExpanded(next);
     onExpandedChange?.(next);
   };
+  useEffect(() => {
+    if (expanded) minimizeButton.current?.focus();
+    else if (wasExpanded.current) miniLauncher.current?.focus();
+    wasExpanded.current = expanded;
+  }, [expanded]);
 
   const skipBackSeconds = preferences?.skipBackSeconds ?? 15;
   const skipForwardSeconds = preferences?.skipForwardSeconds ?? 30;
@@ -119,23 +200,57 @@ export function AudioPlayer({
   const [bookmarkSaving, setBookmarkSaving] = useState(false);
   const [showSpeedPicker, setShowSpeedPicker] = useState(false);
   const [showSleepPicker, setShowSleepPicker] = useState(false);
+  const [controlsLocked, setControlsLocked] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [globalTime, setGlobalTime] = useState(session.currentTime);
-  const [speed, setSpeed] = useState(preferences?.defaultSpeed ?? 1);
+  const defaultSpeed = preferences?.defaultSpeed ?? 1;
+  const speedKey = listenerId
+    ? `audiostream:book-speed:${encodeURIComponent(listenerId)}:${encodeURIComponent(session.libraryItemId)}`
+    : null;
+  const [speed, setSpeed] = useState(() => readBookSpeed(speedKey) ?? defaultSpeed);
+  const [rememberSpeed, setRememberSpeed] = useState(() => readBookSpeed(speedKey) !== null);
   useEffect(() => {
-    if (preferences?.defaultSpeed !== undefined) {
-      setSpeed(preferences.defaultSpeed);
-    }
-  }, [preferences?.defaultSpeed]);
+    const saved = readBookSpeed(speedKey);
+    setSpeed(saved ?? defaultSpeed);
+    setRememberSpeed(saved !== null);
+  }, [speedKey, session.sessionId, defaultSpeed]);
   const [sleepUntilMs, setSleepUntilMs] = useState<number | null>(null);
-  const [sleepEndOfChapter, setSleepEndOfChapter] = useState(false);
+  const [sleepChapter, setSleepChapter] = useState<{ end: number; next: boolean } | null>(null);
+  const [sleepMinutes, setSleepMinutes] = useState('');
+  const [sleepRemaining, setSleepRemaining] = useState(0);
   const [ambient, setAmbient] = useState<AmbientAccent>(() =>
     getFallbackAmbientAccent(session.coverUrl)
   );
 
   const lastSyncTimeRef = useRef(Date.now());
   const pendingSeekRef = useRef<number | null>(null);
+  const currentChapterButton = useRef<HTMLButtonElement>(null);
+  const syncLatestRef = useRef<() => void>(() => {});
+
+  function saveBookSpeed(value: number | null) {
+    if (!speedKey) return;
+    try {
+      if (value === null) localStorage.removeItem(speedKey);
+      else localStorage.setItem(speedKey, String(value));
+    } catch {
+      // Keep the selected speed for the current session when storage is unavailable.
+    }
+  }
+
+  function selectSpeed(value: number) {
+    setSpeed(value);
+    if (rememberSpeed) saveBookSpeed(value);
+  }
+
+  function adjustSpeed(change: number) {
+    const value = Math.min(MAX_PLAYBACK_SPEED, Math.max(0.5, speed + change));
+    selectSpeed(Math.round(value * 20) / 20);
+  }
+
+  useEffect(() => {
+    if (showChapters) currentChapterButton.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [showChapters]);
 
   useEffect(() => {
     let cancelled = false;
@@ -335,16 +450,23 @@ export function AudioPlayer({
     syncProgress(clamped);
   }
 
+  async function resume() {
+    if (!audioRef.current?.paused) return;
+    try {
+      await audioRef.current.play();
+      setNeedsTapToPlay(false);
+    } catch {
+      setNeedsTapToPlay(true);
+    }
+  }
+
+  useImperativeHandle(ref, () => ({ resume: () => void resume() }), []);
+
   async function togglePlay() {
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
-      try {
-        await audio.play();
-        setNeedsTapToPlay(false);
-      } catch {
-        setNeedsTapToPlay(true);
-      }
+      await resume();
     } else {
       audio.pause();
       syncProgress(globalTime);
@@ -354,6 +476,7 @@ export function AudioPlayer({
   // Initialize playback when session changes
   useEffect(() => {
     setGlobalTime(session.currentTime);
+    setControlsLocked(false);
     lastSyncTimeRef.current = Date.now();
     const audio = audioRef.current;
     if (!audio || !activeTrack) return;
@@ -381,6 +504,7 @@ export function AudioPlayer({
   // Apply playback speed
   useEffect(() => {
     if (audioRef.current) {
+      audioRef.current.preservesPitch = true;
       audioRef.current.playbackRate = speed;
     }
   }, [speed]);
@@ -389,31 +513,51 @@ export function AudioPlayer({
     onPlaybackStateChange?.({
       playing,
       globalTime,
-      duration: session.duration,
+      speed,
     });
-  }, [playing, globalTime, session.duration, onPlaybackStateChange]);
+  }, [playing, globalTime, speed, onPlaybackStateChange]);
+
+  useEffect(() => {
+    syncLatestRef.current = () => syncProgress(globalTime);
+  });
 
   // Periodic sync every 15s while playing
   useEffect(() => {
     if (!playing) return;
     const id = setInterval(() => {
-      syncProgress(globalTime);
+      syncLatestRef.current();
     }, 15000);
     return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, globalTime]);
+  }, [playing, session.sessionId]);
 
-  // Sleep timer check
   useEffect(() => {
-    if (!sleepUntilMs || !playing) return;
-    const id = setInterval(() => {
-      if (Date.now() >= sleepUntilMs) {
+    if (sleepUntilMs === null) return;
+    function updateCountdown() {
+      if (sleepUntilMs === null) return;
+      const remaining = Math.max(0, Math.ceil((sleepUntilMs - Date.now()) / 1000));
+      setSleepRemaining(remaining);
+      if (remaining === 0) {
         audioRef.current?.pause();
         setSleepUntilMs(null);
       }
-    }, 1000);
+    }
+    updateCountdown();
+    const id = setInterval(updateCountdown, 1000);
     return () => clearInterval(id);
-  }, [sleepUntilMs, playing]);
+  }, [sleepUntilMs]);
+
+  function startSleepCountdown(minutes: number) {
+    setSleepChapter(null);
+    setSleepUntilMs(Date.now() + minutes * 60_000);
+    setSleepRemaining(minutes * 60);
+    setShowSleepPicker(false);
+  }
+
+  function sleepAtChapterEnd(end: number, next: boolean) {
+    setSleepUntilMs(null);
+    setSleepChapter({ end, next });
+    setShowSleepPicker(false);
+  }
 
   // Lock-screen mediaSession controls
   useEffect(() => {
@@ -513,16 +657,19 @@ export function AudioPlayer({
     ? Math.max(0, Math.min(chapterDuration, globalTime - activeChapter.start))
     : 0;
 
-  const sleepLabel = sleepEndOfChapter
-    ? 'Ch. End'
+  const sleepLabel = sleepChapter
+    ? sleepChapter.next ? 'Next ch.' : 'Ch. End'
     : sleepUntilMs
-      ? `${Math.max(1, Math.ceil((sleepUntilMs - Date.now()) / 60000))}m`
+      ? formatTimestamp(sleepRemaining)
       : 'Sleep';
+  const nextChapter = activeChapterIndex >= 0 ? session.chapters[activeChapterIndex + 1] : undefined;
 
   const progressPct =
     session.duration > 0
       ? Math.min(100, (globalTime / session.duration) * 100)
       : 0;
+  const bookRemaining = Math.max(0, session.duration - globalTime) / speed;
+  const chapterRemaining = Math.max(0, chapterDuration - chapterElapsed) / speed;
 
   return (
     <>
@@ -541,15 +688,16 @@ export function AudioPlayer({
         }}
         onTimeUpdate={() => {
           if (!audioRef.current || !activeTrack) return;
+          if (pendingSeekRef.current !== null && audioRef.current.readyState === 0 && audioRef.current.currentTime === 0) return;
           const nextGlobal =
             activeTrack.startOffset + audioRef.current.currentTime;
           if (
-            sleepEndOfChapter &&
-            activeChapter &&
-            nextGlobal >= activeChapter.end - 0.5
+            sleepChapter &&
+            nextGlobal >= sleepChapter.end - 0.5
           ) {
             audioRef.current.pause();
-            setSleepEndOfChapter(false);
+            setSleepChapter(null);
+            syncProgress(nextGlobal);
           }
           setGlobalTime(nextGlobal);
 
@@ -586,12 +734,61 @@ export function AudioPlayer({
         }}
       />
 
+      {!expanded && (
+        <section
+          aria-label="Mini-player"
+          className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 mx-auto max-w-lg px-2 pb-1 sm:px-0"
+        >
+          <div className="relative flex min-h-16 items-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] py-1 pl-2 pr-1 shadow-lg">
+            <div aria-hidden="true" className="absolute inset-x-0 top-0 h-0.5 bg-[var(--border-subtle)]">
+              <div className="h-full" style={{ width: `${progressPct}%`, backgroundColor: ambient.primary }} />
+            </div>
+            <button
+              ref={miniLauncher}
+              type="button"
+              onClick={() => setExpanded(true)}
+              aria-label={`Now Playing: ${session.title}`}
+              className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left"
+            >
+              <img src={session.coverUrl} alt="" className="size-11 shrink-0 rounded-lg object-cover" />
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold">{session.title}</span>
+                <span className="block truncate text-xs text-[var(--text-secondary)]">
+                  {activeChapter?.title ?? `${formatTimestamp(bookRemaining)} left`}
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={controlsLocked}
+              onClick={() => seekToGlobal(globalTime - skipBackSeconds)}
+              aria-label={`Back ${skipBackSeconds} seconds`}
+              className="relative grid size-12 shrink-0 place-items-center rounded-xl disabled:opacity-40"
+            >
+              <RotateCcw aria-hidden="true" className="size-7" />
+              <span aria-hidden="true" className="absolute mt-1 text-[9px] font-bold tabular-nums">{skipBackSeconds}</span>
+            </button>
+            <button
+              type="button"
+              disabled={controlsLocked}
+              onClick={() => void togglePlay()}
+              aria-label={playing ? 'Pause' : 'Play'}
+              className="grid size-12 shrink-0 place-items-center rounded-xl disabled:opacity-40"
+            >
+              {playing ? <Pause className="size-5 fill-current" /> : <Play className="ml-0.5 size-5 fill-current" />}
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Full Screen Player */}
       {expanded && (
         <div
           role="dialog"
+          aria-modal="true"
           aria-label="Now Playing"
           className="fixed inset-0 z-50 bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden"
+          style={{ '--player-accent': ambient.primary } as CSSProperties}
         >
           <div
             data-testid="now-playing-backdrop"
@@ -602,24 +799,25 @@ export function AudioPlayer({
             }}
           />
 
-          <div className="relative z-10 flex items-center justify-between px-5 py-4">
+          <div className="relative z-10 flex min-h-14 shrink-0 items-center justify-between gap-2 px-4 sm:px-6">
             <button
+              ref={minimizeButton}
               onClick={() => setExpanded(false)}
-              className="p-2 -ml-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="-ml-1 grid size-12 shrink-0 place-items-center rounded-xl text-[var(--text-secondary)]"
               aria-label="Minimize"
             >
               <ChevronDown className="w-6 h-6" />
             </button>
-            <span className="text-xs font-medium uppercase tracking-widest text-[var(--text-secondary)]">
+            <span className="min-w-0 truncate text-sm font-medium text-[var(--text-secondary)]">
               Now Playing
             </span>
-            <div className="flex items-center gap-1 -mr-2">
+            <div className="-mr-1 flex shrink-0 items-center">
               {onDownload && (
                 <button
                   type="button"
                   onClick={() => onDownload(session.libraryItemId)}
                   disabled={downloading || isDownloaded}
-                  className="p-2 cursor-pointer disabled:opacity-75"
+                  className="grid size-12 place-items-center rounded-xl disabled:opacity-75"
                   style={{
                     color: isDownloaded ? '#10b981' : 'var(--text-secondary)',
                   }}
@@ -646,7 +844,7 @@ export function AudioPlayer({
                   setShowBookmarks(false);
                   setShowQueue((s) => !s);
                 }}
-                className="relative p-2 cursor-pointer"
+                className="relative grid size-12 place-items-center rounded-xl"
                 style={{
                   color: showQueue ? ambient.primary : 'var(--text-secondary)',
                 }}
@@ -667,626 +865,656 @@ export function AudioPlayer({
                 )}
               </button>
               <button
-                onClick={() => {
-                  setShowChapters(false);
-                  setShowQueue(false);
-                  setShowBookmarks((s) => !s);
-                }}
-                className="p-2 cursor-pointer"
-                style={{
-                  color: showBookmarks ? ambient.primary : 'var(--text-secondary)',
-                }}
-                aria-label="Bookmarks"
+                type="button"
+                onClick={() => setControlsLocked((locked) => !locked)}
+                aria-pressed={controlsLocked}
+                aria-label={controlsLocked ? 'Unlock playback controls' : 'Lock playback controls'}
+                className="grid size-12 shrink-0 place-items-center rounded-xl text-[var(--text-secondary)]"
               >
-                <Bookmark className="w-5 h-5" />
-              </button>
-              <button
-                onClick={() => {
-                  setShowBookmarks(false);
-                  setShowQueue(false);
-                  setShowChapters((s) => !s);
-                }}
-                className="p-2 cursor-pointer"
-                style={{
-                  color: showChapters ? ambient.primary : 'var(--text-secondary)',
-                }}
-                aria-label="Chapters"
-              >
-                <ListMusic className="w-5 h-5" />
+                {controlsLocked ? <Lock className="size-5" /> : <Unlock className="size-5" />}
               </button>
             </div>
           </div>
 
-          {showQueue ? (
-            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
-                  Up Next ({queue.length})
-                </h3>
-                {queue.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onClearQueue?.()}
-                    aria-label="Clear queue"
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-red-400 cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-
-              {onAddToQueue && (
-                <div className="space-y-2">
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const trimmed = queueSearchQuery.trim();
-                      if (!trimmed) {
-                        setQueueSearchResults(null);
-                        return;
-                      }
-                      setQueueSearching(true);
-                      void api
-                        .search(trimmed)
-                        .then((res) => setQueueSearchResults(res.items))
-                        .catch(() => setQueueSearchResults([]))
-                        .finally(() => setQueueSearching(false));
-                    }}
-                    className="flex gap-2"
-                  >
-                    <input
-                      type="search"
-                      value={queueSearchQuery}
-                      onChange={(e) => {
-                        setQueueSearchQuery(e.target.value);
-                        if (!e.target.value.trim()) {
-                          setQueueSearchResults(null);
-                        }
-                      }}
-                      placeholder="Search catalog to add..."
-                      aria-label="Search catalog to add to queue"
-                      className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                    />
+          {showQueue && (
+            <PlayerSheet title="Play Queue" onDismiss={() => setShowQueue(false)}>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
+                    Up Next ({queue.length})
+                  </h3>
+                  {queue.length > 0 && (
                     <button
-                      type="submit"
-                      disabled={queueSearching}
-                      style={{
-                        backgroundColor: ambient.primary,
-                        color: 'var(--accent-contrast)',
-                      }}
-                      className="rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
+                      type="button"
+                      onClick={() => onClearQueue?.()}
+                      aria-label="Clear queue"
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-red-400 cursor-pointer"
                     >
-                      {queueSearching ? 'Searching...' : 'Search'}
+                      Clear
                     </button>
-                  </form>
-
-                  {queueSearchResults && (
-                    <div className="space-y-1.5 rounded-xl bg-[var(--bg-surface)]/50 border border-[var(--border-subtle)] p-2">
-                      {queueSearchResults.length === 0 ? (
-                        <p className="text-xs text-[var(--text-muted)] py-2 text-center">
-                          No matching books found.
-                        </p>
-                      ) : (
-                        queueSearchResults.slice(0, 6).map((book) => {
-                          const alreadyQueued = queue.some(
-                            (q) => q.book.id === book.id
-                          );
-                          return (
-                            <div
-                              key={book.id}
-                              className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-2"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                                  {book.title}
-                                </p>
-                                <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                                  {book.authors[0] ?? 'Unknown Author'}
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                disabled={alreadyQueued}
-                                onClick={() => {
-                                  onAddToQueue(book, book.defaultEdition);
-                                  setQueueSearchResults(null);
-                                  setQueueSearchQuery('');
-                                }}
-                                aria-label={`Add ${book.title} to queue`}
-                                className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40 cursor-pointer shrink-0"
-                              >
-                                {alreadyQueued ? 'In Queue' : '+ Queue'}
-                              </button>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
                   )}
                 </div>
-              )}
 
-              {queue.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)] py-8 text-center">
-                  Play queue is empty. Add books with + Queue or start a series.
-                </p>
-              ) : (
-                <PlayQueueList
-                  queue={queue}
-                  onPlayQueueItem={(item) => {
-                    onPlayQueueItem?.(item);
-                    setShowQueue(false);
-                  }}
-                  onReorderQueue={onReorderQueue}
-                  onRemoveFromQueue={onRemoveFromQueue}
-                />
-              )}
-            </div>
-          ) : showBookmarks ? (
-            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
-                  Bookmarks ({bookmarks.length})
-                </h3>
-                <span className="text-xs text-[var(--text-muted)]">
-                  Now at {formatTimestamp(globalTime)}
-                </span>
-              </div>
-
-              <form onSubmit={handleCreateBookmark} className="flex gap-2">
-                <input
-                  type="text"
-                  value={bookmarkTitle}
-                  onChange={(e) => setBookmarkTitle(e.target.value)}
-                  placeholder={`Note at ${formatTimestamp(globalTime)}`}
-                  aria-label="Bookmark title"
-                  className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={bookmarkSaving}
-                  aria-label="Add bookmark"
-                  style={{
-                    backgroundColor: ambient.primary,
-                    color: 'var(--accent-contrast)',
-                  }}
-                  className="rounded-xl px-4 py-2.5 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
-                >
-                  {bookmarkSaving ? 'Saving...' : 'Save'}
-                </button>
-              </form>
-
-              {bookmarkError && (
-                <p className="text-xs text-red-400">{bookmarkError}</p>
-              )}
-
-              {bookmarksLoading ? (
-                <p className="text-xs text-[var(--text-muted)] py-4 text-center">
-                  Loading bookmarks...
-                </p>
-              ) : bookmarks.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)] py-4 text-center">
-                  No bookmarks yet
-                </p>
-              ) : (
-                <div className="space-y-1.5">
-                  {bookmarks.map((bm) => (
-                    <div
-                      key={`${bm.libraryItemId}-${bm.time}`}
-                      className="rounded-xl bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] flex items-center gap-2 pr-2"
+                {onAddToQueue && (
+                  <div className="space-y-2">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = queueSearchQuery.trim();
+                        if (!trimmed) {
+                          setQueueSearchResults(null);
+                          return;
+                        }
+                        setQueueSearching(true);
+                        void api
+                          .search(trimmed)
+                          .then((res) => setQueueSearchResults(res.items))
+                          .catch(() => setQueueSearchResults([]))
+                          .finally(() => setQueueSearching(false));
+                      }}
+                      className="flex gap-2"
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          seekToGlobal(bm.time);
-                          setShowBookmarks(false);
-                        }}
-                        className="flex-1 text-left px-4 py-3 flex items-center justify-between gap-3 cursor-pointer min-w-0"
-                      >
-                        <span className="text-sm font-medium truncate text-[var(--text-primary)]">
-                          {bm.title}
-                        </span>
-                        <span
-                          className="text-xs font-medium shrink-0"
-                          style={{ color: ambient.primary }}
-                        >
-                          {formatTimestamp(bm.time)}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteBookmark(bm.time)}
-                        aria-label={`Delete bookmark ${bm.title}`}
-                        className="p-2 text-[var(--text-muted)] hover:text-red-400 cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : showChapters ? (
-            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-1.5">
-              <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
-                Chapters ({session.chapters.length})
-              </h3>
-              {session.chapters.map((ch) => {
-                const isCurrent = activeChapter?.id === ch.id;
-                return (
-                  <button
-                    key={ch.id}
-                    onClick={() => {
-                      seekToGlobal(ch.start);
-                      setShowChapters(false);
-                    }}
-                    className={`w-full text-left rounded-xl px-4 py-3 flex items-center justify-between gap-3 cursor-pointer border ${
-                      isCurrent
-                        ? 'text-[var(--text-primary)]'
-                        : 'bg-[var(--bg-surface)]/80 border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-elevated)]'
-                    }`}
-                    style={
-                      isCurrent
-                        ? {
-                            backgroundColor: ambient.soft,
-                            borderColor: ambient.primary,
+                      <input
+                        type="search"
+                        value={queueSearchQuery}
+                        onChange={(e) => {
+                          setQueueSearchQuery(e.target.value);
+                          if (!e.target.value.trim()) {
+                            setQueueSearchResults(null);
                           }
-                        : undefined
-                    }
-                  >
-                    <span className="text-sm font-medium truncate">
-                      {ch.title}
-                    </span>
-                    <span className="text-xs text-[var(--text-secondary)] shrink-0">
-                      {formatTimestamp(ch.start)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="relative z-10 flex-1 flex flex-col justify-between px-6 pb-8 max-w-md w-full mx-auto">
-              <div className="flex-1 flex items-center justify-center py-3">
-                <img
-                  src={session.coverUrl}
-                  alt={session.title}
-                  className="w-60 h-60 sm:w-72 sm:h-72 rounded-3xl object-cover border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-                  style={{
-                    boxShadow: `0 24px 60px -12px ${ambient.glow}`,
-                  }}
-                />
-              </div>
+                        }}
+                        placeholder="Search catalog to add..."
+                        aria-label="Search catalog to add to queue"
+                        className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={queueSearching}
+                        style={{
+                          backgroundColor: ambient.primary,
+                          color: 'var(--accent-contrast)',
+                        }}
+                        className="rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
+                      >
+                        {queueSearching ? 'Searching...' : 'Search'}
+                      </button>
+                    </form>
 
-              <div>
-                <div className="text-center mb-5">
-                  <h2 className="text-xl font-bold text-[var(--text-primary)] line-clamp-2">
-                    {session.title}
-                  </h2>
-                  <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 mt-1">
-                    {sessionAuthors.length > 0 ? (
-                      sessionAuthors.map((author) =>
-                        onSelectAuthor ? (
-                          <button
-                            key={author}
-                            type="button"
-                            onClick={() => {
-                              setExpanded(false);
-                              onSelectAuthor(author);
-                            }}
-                            className="text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline cursor-pointer"
-                          >
-                            {author}
-                          </button>
+                    {queueSearchResults && (
+                      <div className="space-y-1.5 rounded-xl bg-[var(--bg-surface)]/50 border border-[var(--border-subtle)] p-2">
+                        {queueSearchResults.length === 0 ? (
+                          <p className="text-xs text-[var(--text-muted)] py-2 text-center">
+                            No matching books found.
+                          </p>
                         ) : (
-                          <span
-                            key={author}
-                            className="text-sm text-[var(--text-secondary)]"
-                          >
-                            {author}
-                          </span>
-                        )
-                      )
-                    ) : (
-                      <span className="text-sm text-[var(--text-secondary)]">
-                        {session.authorName}
-                      </span>
+                          queueSearchResults.slice(0, 6).map((book) => {
+                            const alreadyQueued = queue.some(
+                              (q) => q.book.id === book.id
+                            );
+                            return (
+                              <div
+                                key={book.id}
+                                className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                                    {book.title}
+                                  </p>
+                                  <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                                    {book.authors[0] ?? 'Unknown Author'}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={alreadyQueued}
+                                  onClick={() => {
+                                    onAddToQueue(book, book.defaultEdition);
+                                    setQueueSearchResults(null);
+                                    setQueueSearchQuery('');
+                                  }}
+                                  aria-label={`Add ${book.title} to queue`}
+                                  className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40 cursor-pointer shrink-0"
+                                >
+                                  {alreadyQueued ? 'In Queue' : '+ Queue'}
+                                </button>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
                     )}
                   </div>
-                  {sessionSeries.length > 0 && (
-                    <div className="flex flex-wrap items-center justify-center gap-1.5 mt-1.5">
-                      {sessionSeries.map((s) =>
-                        onSelectSeries ? (
-                          <button
-                            key={`${s.title}-${s.seq ?? ''}`}
-                            type="button"
-                            onClick={() => {
-                              setExpanded(false);
-                              onSelectSeries(s.title);
-                            }}
-                            className="inline-flex items-center rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 transition cursor-pointer"
-                          >
-                            {s.title}
-                            {s.seq ? ` #${s.seq}` : ''}
-                          </button>
-                        ) : (
-                          <span
-                            key={`${s.title}-${s.seq ?? ''}`}
-                            className="inline-flex items-center rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
-                          >
-                            {s.title}
-                            {s.seq ? ` #${s.seq}` : ''}
-                          </span>
-                        )
-                      )}
-                    </div>
-                  )}
-                  {activeChapter && (
-                    <p
-                      className="text-xs font-medium mt-1 truncate"
-                      style={{ color: ambient.primary }}
-                    >
-                      {activeChapter.title}
-                    </p>
-                  )}
+                )}
+
+                {queue.length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)] py-8 text-center">
+                    Play queue is empty. Add books with + Queue or start a series.
+                  </p>
+                ) : (
+                  <PlayQueueList
+                    queue={queue}
+                    onPlayQueueItem={(item) => {
+                      onPlayQueueItem?.(item);
+                      setShowQueue(false);
+                    }}
+                    onReorderQueue={onReorderQueue}
+                    onRemoveFromQueue={onRemoveFromQueue}
+                  />
+                )}
+              </div>
+            </PlayerSheet>
+          )}
+          {showBookmarks && (
+            <PlayerSheet title="Bookmarks" onDismiss={() => setShowBookmarks(false)}>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
+                    Bookmarks ({bookmarks.length})
+                  </h3>
+                  <span className="text-xs text-[var(--text-muted)]">
+                    Now at {formatTimestamp(globalTime)}
+                  </span>
                 </div>
 
-                {/* Chapter & Total Book Scrubbers */}
-                <div className="space-y-3 mb-5">
-                  {activeChapter && (
-                    <div>
-                      <div className="flex justify-between text-[11px] text-[var(--text-secondary)] mb-1">
-                        <span className="truncate pr-2">Chapter</span>
-                        <span className="font-mono shrink-0">
-                          {formatTimestamp(chapterElapsed)} / -
-                          {formatTimestamp(
-                            Math.max(0, chapterDuration - chapterElapsed)
-                          )}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        aria-label="Chapter progress"
-                        min={0}
-                        max={chapterDuration}
-                        value={chapterElapsed}
-                        onChange={(e) =>
-                          seekToGlobal(
-                            activeChapter.start + Number(e.target.value)
-                          )
-                        }
-                        style={{ accentColor: ambient.primary }}
-                        className="w-full cursor-pointer"
-                      />
-                    </div>
-                  )}
-
-                  <div>
-                    <input
-                      type="range"
-                      aria-label="Book progress"
-                      min={0}
-                      max={Math.max(1, session.duration)}
-                      value={globalTime}
-                      onChange={(e) => seekToGlobal(Number(e.target.value))}
-                      style={{ accentColor: ambient.primary }}
-                      className="w-full cursor-pointer"
-                    />
-                    <div className="flex justify-between text-xs text-[var(--text-secondary)] mt-1 font-mono">
-                      <span>{formatTimestamp(globalTime)}</span>
-                      <span>
-                        -{formatTimestamp(Math.max(0, session.duration - globalTime))}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Transport */}
-                <div className="flex items-center justify-center gap-4 mb-6">
+                <form onSubmit={handleCreateBookmark} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={bookmarkTitle}
+                    onChange={(e) => setBookmarkTitle(e.target.value)}
+                    placeholder={`Note at ${formatTimestamp(globalTime)}`}
+                    aria-label="Bookmark title"
+                    className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
                   <button
-                    type="button"
-                    onClick={handlePreviousChapter}
-                    disabled={session.chapters.length === 0}
-                    className="p-2.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
-                    aria-label="Previous chapter"
-                  >
-                    <SkipBack className="w-5 h-5" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => seekToGlobal(globalTime - skipBackSeconds)}
-                    className="p-2.5 text-[var(--text-primary)] cursor-pointer flex flex-col items-center"
-                    aria-label={`Back ${skipBackSeconds} seconds`}
-                  >
-                    <RotateCcw className="w-7 h-7" />
-                    <span className="text-[10px] font-semibold mt-0.5">
-                      {skipBackSeconds}s
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void togglePlay()}
+                    type="submit"
+                    disabled={bookmarkSaving}
+                    aria-label="Add bookmark"
                     style={{
                       backgroundColor: ambient.primary,
                       color: 'var(--accent-contrast)',
                     }}
-                    className="w-16 h-16 rounded-full flex items-center justify-center shadow-xl cursor-pointer"
-                    aria-label={playing ? 'Pause' : 'Play'}
+                    className="rounded-xl px-4 py-2.5 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
                   >
-                    {playing ? (
-                      <Pause className="w-7 h-7 fill-current" />
-                    ) : (
-                      <Play className="w-7 h-7 fill-current ml-0.5" />
-                    )}
+                    {bookmarkSaving ? 'Saving...' : 'Save'}
                   </button>
+                </form>
 
-                  <button
-                    type="button"
-                    onClick={() => seekToGlobal(globalTime + skipForwardSeconds)}
-                    className="p-2.5 text-[var(--text-primary)] cursor-pointer flex flex-col items-center"
-                    aria-label={`Forward ${skipForwardSeconds} seconds`}
-                  >
-                    <RotateCw className="w-7 h-7" />
-                    <span className="text-[10px] font-semibold mt-0.5">
-                      {skipForwardSeconds}s
-                    </span>
-                  </button>
+                {bookmarkError && (
+                  <p className="text-xs text-red-400">{bookmarkError}</p>
+                )}
 
-                  <button
-                    type="button"
-                    onClick={handleNextChapter}
-                    disabled={
-                      activeChapterIndex < 0 ||
-                      activeChapterIndex >= session.chapters.length - 1
-                    }
-                    className="p-2.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
-                    aria-label="Next chapter"
-                  >
-                    <SkipForward className="w-5 h-5" />
-                  </button>
-                </div>
-
-                {/* Speed & Sleep Pickers */}
-                {showSpeedPicker && (
-                  <div
-                    role="region"
-                    aria-label="Playback speed"
-                    className="mb-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 space-y-2.5"
-                  >
-                    <div className="flex flex-wrap gap-1.5 justify-center">
-                      {SPEEDS.map((s) => {
-                        const active = Math.abs(speed - s) < 0.01;
-                        return (
-                          <button
-                            key={s}
-                            type="button"
-                            onClick={() => {
-                              setSpeed(s);
-                              setShowSpeedPicker(false);
-                            }}
-                            style={
-                              active
-                                ? {
-                                    backgroundColor: ambient.soft,
-                                    borderColor: ambient.primary,
-                                    color: ambient.primary,
-                                  }
-                                : undefined
-                            }
-                            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border cursor-pointer ${
-                              active
-                                ? ''
-                                : 'bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)]'
-                            }`}
+                {bookmarksLoading ? (
+                  <p className="text-xs text-[var(--text-muted)] py-4 text-center">
+                    Loading bookmarks...
+                  </p>
+                ) : bookmarks.length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)] py-4 text-center">
+                    No bookmarks yet
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {bookmarks.map((bm) => (
+                      <div
+                        key={`${bm.libraryItemId}-${bm.time}`}
+                        className="rounded-xl bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] flex items-center gap-2 pr-2"
+                      >
+                        <button
+                          type="button"
+                          disabled={controlsLocked}
+                          onClick={() => {
+                            seekToGlobal(bm.time);
+                            setShowBookmarks(false);
+                          }}
+                          className="flex-1 text-left px-4 py-3 flex items-center justify-between gap-3 cursor-pointer min-w-0"
+                        >
+                          <span className="text-sm font-medium truncate text-[var(--text-primary)]">
+                            {bm.title}
+                          </span>
+                          <span
+                            className="text-xs font-medium shrink-0 tabular-nums player-tint"
                           >
-                            {s}x
-                          </button>
-                        );
-                      })}
+                            {formatTimestamp(bm.time)}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBookmark(bm.time)}
+                          aria-label={`Delete bookmark ${bm.title}`}
+                          className="p-2 text-[var(--text-muted)] hover:text-red-400 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </PlayerSheet>
+          )}
+          {showChapters && (
+            <PlayerSheet title="Chapters" onDismiss={() => setShowChapters(false)}>
+              <div className="space-y-1.5">
+                <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
+                  Chapters ({session.chapters.length})
+                </h3>
+                {session.chapters.map((ch) => {
+                  const isCurrent = activeChapter?.id === ch.id;
+                  return (
+                    <button
+                      key={ch.id}
+                      ref={isCurrent ? currentChapterButton : undefined}
+                      type="button"
+                      disabled={controlsLocked}
+                      aria-current={isCurrent ? 'true' : undefined}
+                      onClick={() => {
+                        seekToGlobal(ch.start);
+                        setShowChapters(false);
+                      }}
+                      className={`w-full text-left rounded-xl px-4 py-3 flex items-center justify-between gap-3 cursor-pointer border ${
+                        isCurrent
+                          ? 'text-[var(--text-primary)]'
+                          : 'bg-[var(--bg-surface)]/80 border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-elevated)]'
+                      }`}
+                      style={
+                        isCurrent
+                          ? {
+                              backgroundColor: ambient.soft,
+                              borderColor: ambient.primary,
+                            }
+                          : undefined
+                      }
+                    >
+                      <span className="text-sm font-medium truncate">
+                        {ch.title}
+                      </span>
+                      <span className="text-xs text-[var(--text-secondary)] shrink-0 tabular-nums">
+                        {formatTimestamp(Math.max(0, ch.end - ch.start))}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </PlayerSheet>
+          )}
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pb-5 sm:px-6">
+            <div className="flex min-h-[8rem] flex-1 items-center justify-center py-2">
+              <img
+                src={session.coverUrl}
+                alt={session.title}
+                className="player-cover aspect-square rounded-xl object-cover border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                style={{
+                  boxShadow: `0 24px 60px -12px ${ambient.glow}`,
+                }}
+              />
+            </div>
+
+            <div className="w-full max-w-md mx-auto pt-2">
+              <div className="text-center mb-2">
+                <h2 className="listening-title text-2xl sm:text-3xl leading-tight line-clamp-2">
+                  {session.title}
+                </h2>
+                <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 mt-1">
+                  {sessionAuthors.length > 0 ? (
+                    sessionAuthors.map((author) =>
+                      onSelectAuthor ? (
+                        <button
+                          key={author}
+                          type="button"
+                          onClick={() => {
+                            setExpanded(false);
+                            onSelectAuthor(author);
+                          }}
+                          className="text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline cursor-pointer"
+                        >
+                          {author}
+                        </button>
+                      ) : (
+                        <span
+                          key={author}
+                          className="text-sm text-[var(--text-secondary)]"
+                        >
+                          {author}
+                        </span>
+                      )
+                    )
+                  ) : (
+                    <span className="text-sm text-[var(--text-secondary)]">
+                      {session.authorName}
+                    </span>
+                  )}
+                </div>
+                {sessionSeries.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 mt-1.5">
+                    {sessionSeries.map((s) =>
+                      onSelectSeries ? (
+                        <button
+                          key={`${s.title}-${s.seq ?? ''}`}
+                          type="button"
+                          onClick={() => {
+                            setExpanded(false);
+                            onSelectSeries(s.title);
+                          }}
+                          className="inline-flex items-center rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 transition cursor-pointer"
+                        >
+                          {s.title}
+                          {s.seq ? ` #${s.seq}` : ''}
+                        </button>
+                      ) : (
+                        <span
+                          key={`${s.title}-${s.seq ?? ''}`}
+                          className="inline-flex items-center rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+                        >
+                          {s.title}
+                          {s.seq ? ` #${s.seq}` : ''}
+                        </span>
+                      )
+                    )}
+                  </div>
+                )}
+                {activeChapter && (
+                  <button
+                    type="button"
+                    onClick={() => setShowChapters(true)}
+                    className="player-tint max-w-full min-h-11 text-sm font-medium truncate"
+                  >
+                    {activeChapter.title}
+                  </button>
+                )}
+              </div>
+
+              {/* Chapter & Total Book Scrubbers */}
+              <div className="space-y-1 mb-3">
+                {activeChapter && (
+                  <div>
+                    <div className="flex justify-between text-[11px] text-[var(--text-secondary)] mb-1">
+                      <span className="truncate pr-2">Chapter</span>
+                      <span className="tabular-nums shrink-0">
+                        {formatTimestamp(chapterElapsed)} / -
+                        {formatTimestamp(chapterRemaining)}
+                      </span>
                     </div>
                     <input
                       type="range"
-                      aria-label="Fine playback speed"
-                      min={0.5}
-                      max={3}
-                      step={0.05}
-                      value={speed}
-                      onChange={(e) => setSpeed(Number(e.target.value))}
-                      style={{ accentColor: ambient.primary }}
-                      className="w-full cursor-pointer"
+                      aria-label="Chapter progress"
+                      disabled={controlsLocked}
+                      min={0}
+                      max={chapterDuration}
+                      value={chapterElapsed}
+                      onChange={(e) =>
+                        seekToGlobal(
+                          activeChapter.start + Number(e.target.value)
+                        )
+                      }
+                      style={rangeStyle(chapterElapsed / chapterDuration * 100)}
+                      className="player-range w-full cursor-pointer disabled:cursor-default disabled:opacity-50"
                     />
                   </div>
                 )}
 
-                {showSleepPicker && (
-                  <div
-                    role="region"
-                    aria-label="Sleep timer"
-                    className="mb-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 flex flex-wrap gap-1.5 justify-center"
-                  >
-                    {SLEEP_PRESETS_MINUTES.map((mins) => (
-                      <button
-                        key={mins}
-                        type="button"
-                        onClick={() => {
-                          setSleepEndOfChapter(false);
-                          setSleepUntilMs(Date.now() + mins * 60 * 1000);
-                          setShowSleepPicker(false);
-                        }}
-                        className="rounded-lg px-3 py-1.5 text-xs font-semibold border bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
-                      >
-                        {mins}m
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSleepUntilMs(null);
-                        setSleepEndOfChapter(true);
-                        setShowSleepPicker(false);
-                      }}
-                      className="rounded-lg px-3 py-1.5 text-xs font-semibold border bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
-                    >
-                      End of Chapter
-                    </button>
-                    {(sleepUntilMs || sleepEndOfChapter) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSleepUntilMs(null);
-                          setSleepEndOfChapter(false);
-                          setShowSleepPicker(false);
-                        }}
-                        className="rounded-lg px-3 py-1.5 text-xs font-semibold border border-red-500/40 text-red-400 cursor-pointer"
-                      >
-                        Off
-                      </button>
-                    )}
+                <div>
+                  <input
+                    type="range"
+                    aria-label="Book progress"
+                    disabled={controlsLocked}
+                    min={0}
+                    max={Math.max(1, session.duration)}
+                    value={globalTime}
+                    onChange={(e) => seekToGlobal(Number(e.target.value))}
+                    style={rangeStyle(progressPct)}
+                    className="player-range w-full cursor-pointer disabled:cursor-default disabled:opacity-50"
+                  />
+                  <div className="flex justify-between gap-2 text-xs text-[var(--text-secondary)] tabular-nums">
+                    <span>{formatTimestamp(globalTime)}</span>
+                    <span>{Math.floor(progressPct)}% of book</span>
+                    <span>
+                      -{formatTimestamp(bookRemaining)}
+                    </span>
                   </div>
-                )}
-
-                {/* Speed & Sleep */}
-                <div className="flex items-center justify-between px-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowSleepPicker(false);
-                      setShowSpeedPicker((v) => !v);
-                    }}
-                    className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
-                  >
-                    {speed}x Speed
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowSpeedPicker(false);
-                      setShowSleepPicker((v) => !v);
-                    }}
-                    style={
-                      sleepUntilMs || sleepEndOfChapter
-                        ? {
-                            backgroundColor: ambient.soft,
-                            borderColor: ambient.primary,
-                            color: ambient.primary,
-                          }
-                        : undefined
-                    }
-                    className={`rounded-xl border px-4 py-2 text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-                      sleepUntilMs || sleepEndOfChapter
-                        ? ''
-                        : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Moon className="w-3.5 h-3.5" />
-                    {sleepLabel}
-                  </button>
                 </div>
               </div>
+
+              {/* Transport */}
+              <div className="player-transport flex items-center justify-center mb-4">
+                <button
+                  type="button"
+                  onClick={handlePreviousChapter}
+                  disabled={controlsLocked || session.chapters.length === 0}
+                  className="grid size-12 shrink-0 place-items-center rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+                  aria-label="Previous chapter"
+                >
+                  <SkipBack className="w-5 h-5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => seekToGlobal(globalTime - skipBackSeconds)}
+                  disabled={controlsLocked}
+                  className="relative grid size-[52px] shrink-0 place-items-center rounded-xl cursor-pointer disabled:opacity-40"
+                  aria-label={`Back ${skipBackSeconds} seconds`}
+                >
+                  <RotateCcw className="size-8" />
+                  <span aria-hidden="true" className="absolute mt-1 text-[9px] font-bold tabular-nums">
+                    {skipBackSeconds}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void togglePlay()}
+                  disabled={controlsLocked}
+                  className="grid size-[70px] shrink-0 place-items-center rounded-full bg-[var(--text-primary)] text-[var(--bg-app)] shadow-xl cursor-pointer disabled:opacity-60"
+                  aria-label={playing ? 'Pause' : 'Play'}
+                >
+                  {playing ? (
+                    <Pause className="w-7 h-7 fill-current" />
+                  ) : (
+                    <Play className="size-7 fill-current ml-0.5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => seekToGlobal(globalTime + skipForwardSeconds)}
+                  disabled={controlsLocked}
+                  className="relative grid size-[52px] shrink-0 place-items-center rounded-xl cursor-pointer disabled:opacity-40"
+                  aria-label={`Forward ${skipForwardSeconds} seconds`}
+                >
+                  <RotateCw className="size-8" />
+                  <span aria-hidden="true" className="absolute mt-1 text-[9px] font-bold tabular-nums">
+                    {skipForwardSeconds}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleNextChapter}
+                  disabled={
+                    controlsLocked || activeChapterIndex < 0 ||
+                    activeChapterIndex >= session.chapters.length - 1
+                  }
+                  className="grid size-12 shrink-0 place-items-center rounded-xl text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+                  aria-label="Next chapter"
+                >
+                  <SkipForward className="w-5 h-5" />
+                </button>
+              </div>
+
+              {showSpeedPicker && (
+                <PlayerSheet title="Playback speed" onDismiss={() => setShowSpeedPicker(false)}>
+                <div className="space-y-4">
+                  <div className="flex flex-wrap gap-1.5 justify-center">
+                    {SPEEDS.map((s) => {
+                      const active = Math.abs(speed - s) < 0.01;
+                      return (
+                        <button
+                          key={s}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => {
+                            selectSpeed(s);
+                            setShowSpeedPicker(false);
+                          }}
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: ambient.soft,
+                                  borderColor: ambient.primary,
+                                }
+                              : undefined
+                          }
+                          className={`min-h-12 min-w-12 rounded-xl px-2.5 text-xs font-semibold border cursor-pointer ${
+                            active
+                              ? ''
+                              : 'bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {s}x
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <output className="block text-center text-2xl tabular-nums">{speed}x</output>
+                  <div className="flex items-center gap-3">
+                    <button type="button" aria-label="Decrease speed" className="player-sheet-button min-w-12" disabled={speed <= 0.5} onClick={() => adjustSpeed(-0.05)}>−</button>
+                    <input
+                      type="range"
+                      aria-label="Fine playback speed"
+                      min={0.5}
+                      max={MAX_PLAYBACK_SPEED}
+                      step={0.05}
+                      value={speed}
+                      onChange={(e) => selectSpeed(Number(e.target.value))}
+                      style={rangeStyle((speed - 0.5) / (MAX_PLAYBACK_SPEED - 0.5) * 100)}
+                      className="player-range min-w-0 flex-1 cursor-pointer"
+                    />
+                    <button type="button" aria-label="Increase speed" className="player-sheet-button min-w-12" disabled={speed >= MAX_PLAYBACK_SPEED} onClick={() => adjustSpeed(0.05)}>+</button>
+                  </div>
+                  {speedKey && (
+                    <label className="flex min-h-12 items-center gap-3 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={rememberSpeed}
+                        onChange={(event) => {
+                          const remember = event.target.checked;
+                          setRememberSpeed(remember);
+                          saveBookSpeed(remember ? speed : null);
+                        }}
+                      />
+                      Remember speed for this book
+                    </label>
+                  )}
+                </div>
+                </PlayerSheet>
+              )}
+
+              {showSleepPicker && (
+                <PlayerSheet title="Sleep timer" onDismiss={() => setShowSleepPicker(false)}>
+                  <div className="grid grid-cols-3 gap-2">
+                    {SLEEP_PRESETS_MINUTES.map((minutes) => (
+                      <button
+                        key={minutes}
+                        type="button"
+                        className="player-sheet-button"
+                        onClick={() => startSleepCountdown(minutes)}
+                      >
+                        {minutes}m
+                      </button>
+                    ))}
+                  </div>
+                  <form
+                    className="mt-4 flex flex-wrap items-end gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const minutes = Number(sleepMinutes);
+                      if (Number.isInteger(minutes) && minutes >= 1 && minutes <= 1440) {
+                        startSleepCountdown(minutes);
+                      }
+                    }}
+                  >
+                    <label className="min-w-0 flex-1 text-sm text-[var(--text-secondary)]">
+                      Custom minutes
+                      <input
+                        type="number"
+                        min={1}
+                        max={1440}
+                        required
+                        value={sleepMinutes}
+                        onChange={(event) => setSleepMinutes(event.target.value)}
+                        className="mt-1 block min-h-12 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 text-[var(--text-primary)]"
+                      />
+                    </label>
+                    <button type="submit" className="player-sheet-button">Start timer</button>
+                  </form>
+                  {activeChapter && (
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      <button type="button" className="player-sheet-button" onClick={() => sleepAtChapterEnd(activeChapter.end, false)}>
+                        End of Chapter
+                      </button>
+                      <button type="button" disabled={!nextChapter} className="player-sheet-button" onClick={() => nextChapter && sleepAtChapterEnd(nextChapter.end, true)}>
+                        End of Next Chapter
+                      </button>
+                    </div>
+                  )}
+                  {(sleepUntilMs !== null || sleepChapter) && (
+                    <button
+                      type="button"
+                      className="player-sheet-button mt-3 w-full"
+                      onClick={() => {
+                        setSleepUntilMs(null);
+                        setSleepChapter(null);
+                        setShowSleepPicker(false);
+                      }}
+                    >
+                      Turn off timer
+                    </button>
+                  )}
+                </PlayerSheet>
+              )}
+
+              {needsTapToPlay && (
+                <p role="status" className="mb-2 text-center text-xs text-[var(--text-secondary)]">Tap Play to start listening.</p>
+              )}
+              <div className="grid grid-cols-4 gap-1 border-t border-[var(--border-subtle)] pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSpeedPicker(true)}
+                  className="player-dock-button"
+                  aria-label={`${speed}x Speed`}
+                  data-active={speed !== 1}
+                >
+                  <Gauge aria-hidden="true" className="size-5" />
+                  <span>{speed}x Speed</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSleepPicker(true)}
+                  className="player-dock-button"
+                  aria-label={sleepUntilMs || sleepChapter ? `Sleep timer, ${sleepLabel}` : 'Sleep timer'}
+                  data-active={Boolean(sleepUntilMs || sleepChapter)}
+                >
+                  <Moon aria-hidden="true" className="size-5" />
+                  <span>{sleepLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBookmarks(true)}
+                  className="player-dock-button"
+                >
+                  <Bookmark aria-hidden="true" className="size-5" />
+                  <span>Bookmarks</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={session.chapters.length === 0}
+                  onClick={() => setShowChapters(true)}
+                  className="player-dock-button"
+                >
+                  <ListMusic aria-hidden="true" className="size-5" />
+                  <span>Chapters</span>
+                </button>
+              </div>
             </div>
-          )}
+          </div>
         </div>
       )}
     </>

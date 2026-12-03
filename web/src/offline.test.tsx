@@ -341,20 +341,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       within(mistbornDialog).getByRole('button', { name: /^Play$/i })
     );
 
-    // Open Now Playing via bottom nav and download directly from Now Playing
-    await waitFor(() =>
-      expect(
-        screen.getByRole('button', {
-          name: /Now Playing: Mistborn: The Final Empire/i,
-        })
-      ).toBeInTheDocument()
-    );
-    await user.click(
-      screen.getByRole('button', {
-        name: /Now Playing: Mistborn: The Final Empire/i,
-      })
-    );
-
+    // Download directly from Now Playing
     const npDownloadBtn = await screen.findByRole('button', {
       name: /Download for offline/i,
     });
@@ -394,18 +381,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
         name: /Play Mistborn: The Final Empire offline/i,
       })
     );
-    await waitFor(() =>
-      expect(
-        screen.getByRole('button', {
-          name: /Now Playing: Mistborn: The Final Empire/i,
-        })
-      ).toBeInTheDocument()
-    );
-    await user.click(
-      screen.getByRole('button', {
-        name: /Now Playing: Mistborn: The Final Empire/i,
-      })
-    );
+    await screen.findByRole('dialog', { name: 'Now Playing' });
 
     // Skip forward while offline -> queues playback_progress mutation
     await user.click(

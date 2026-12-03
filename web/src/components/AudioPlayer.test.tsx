@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type {
@@ -143,10 +143,10 @@ describe('AudioPlayer Now Playing sheet', () => {
     // Sleep timer: preset + End of Chapter
     await user.click(screen.getByRole('button', { name: /sleep/i }));
     await user.click(screen.getByRole('button', { name: '45m' }));
-    expect(screen.getByRole('button', { name: /45m/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /(?:45:00|44:59)/ })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /45m/i }));
-    await user.click(screen.getByRole('button', { name: /end of chapter/i }));
+    await user.click(screen.getByRole('button', { name: /(?:45:00|44:59)/ }));
+    await user.click(screen.getByRole('button', { name: /^end of chapter$/i }));
     expect(screen.getByRole('button', { name: /ch\. end/i })).toBeInTheDocument();
 
     // Simulate playback reaching end of Chapter 1 (2400s) -> pauses & clears sleep timer
@@ -157,11 +157,12 @@ describe('AudioPlayer Now Playing sheet', () => {
 
     // Chapters drawer lists all chapters and jumps to selected chapter
     await user.click(screen.getByRole('button', { name: /^chapters$/i }));
-    expect(screen.getByText('Prologue')).toBeInTheDocument();
-    expect(screen.getByText('Chapter 1: Ash')).toBeInTheDocument();
-    expect(screen.getByText('Chapter 2: Mist')).toBeInTheDocument();
+    const chapters = within(screen.getByRole('dialog', { name: 'Chapters' }));
+    expect(chapters.getByText('Prologue')).toBeInTheDocument();
+    expect(chapters.getByText('Chapter 1: Ash')).toBeInTheDocument();
+    expect(chapters.getByText('Chapter 2: Mist')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /prologue/i }));
+    await user.click(chapters.getByRole('button', { name: /prologue/i }));
     expect(audio.currentTime).toBe(0);
     // Drawer closed back to main player
     expect(screen.getByLabelText(/book progress/i)).toBeInTheDocument();
@@ -489,6 +490,30 @@ describe('AudioPlayer Now Playing sheet', () => {
 
     expect(audio.playbackRate).toBe(1.75);
     expect(screen.getByRole('button', { name: /1\.75x speed/i })).toBeInTheDocument();
+  });
+
+  it('restores a remembered speed for the same listener and book', async () => {
+    const user = userEvent.setup();
+    const session = makeSession();
+    const preferences = makePreferences({ defaultSpeed: 1 });
+    const onClose = vi.fn();
+    const { rerender, container } = render(
+      <AudioPlayer listenerId="reader" session={session} preferences={preferences} expanded onClose={onClose} />
+    );
+
+    await user.click(screen.getByRole('button', { name: '1x Speed' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Remember speed for this book' }));
+    await user.click(screen.getByRole('button', { name: '3.5x' }));
+
+    rerender(
+      <AudioPlayer listenerId="another-reader" session={session} preferences={preferences} expanded onClose={onClose} />
+    );
+    expect(container.querySelector('audio')?.playbackRate).toBe(1);
+
+    rerender(
+      <AudioPlayer listenerId="reader" session={session} preferences={preferences} expanded onClose={onClose} />
+    );
+    expect(container.querySelector('audio')?.playbackRate).toBe(3.5);
   });
 
   it('searches the catalog inside the Queue drawer and adds a CatalogBook to the queue', async () => {

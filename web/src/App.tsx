@@ -27,15 +27,11 @@ import {
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
-import { api, formatDuration } from './api';
-import { AudioPlayer } from './components/AudioPlayer';
+import { api, formatDuration, formatTimestamp } from './api';
+import { AudioPlayer, type ActivePlaybackState, type AudioPlayerControls } from './components/AudioPlayer';
 import { BookDetailModal } from './components/BookDetailModal';
 import { CatalogCollectionView } from './components/CatalogCollectionView';
-import {
-  BottomNav,
-  type ActivePlaybackState,
-  type NavTab,
-} from './components/BottomNav';
+import { BottomNav, type NavTab } from './components/BottomNav';
 import { BrowseView } from './components/BrowseView';
 import { CatalogCard } from './components/CatalogCard';
 import { LoginView } from './components/LoginView';
@@ -206,11 +202,13 @@ export function App() {
   const [sessionAutoPlay, setSessionAutoPlay] = useState(true);
   const [lastPlayedItemId, setLastPlayedItemId] = useState<string | null>(null);
   const [playerExpanded, setPlayerExpanded] = useState(false);
+  const playerControls = useRef<AudioPlayerControls>(null);
   const [playbackState, setPlaybackState] = useState<ActivePlaybackState>({
     playing: false,
     globalTime: 0,
-    duration: 0,
+    speed: 1,
   });
+  const [resuming, setResuming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -818,7 +816,7 @@ export function App() {
       setPlaybackState({
         playing: false,
         globalTime: nextSession.currentTime,
-        duration: nextSession.duration,
+        speed: preferences.defaultSpeed,
       });
       setSelectedBook(null);
       if (options?.expandPlayer !== false) {
@@ -1602,6 +1600,22 @@ export function App() {
     }
   }
 
+  async function resumeFromHome(item: LibraryItem) {
+    if (session?.libraryItemId === item.id && playerControls.current) {
+      playerControls.current.resume();
+      setPlayerExpanded(true);
+      return;
+    }
+
+    setResuming(true);
+    const started = await playLibraryItem(item.id, libraryItemToCatalogBook(item));
+    setResuming(false);
+    if (!started && navigator.onLine !== false) {
+      setNotice('Could not resume playback. Try again.');
+      setTimeout(() => setNotice(null), 2500);
+    }
+  }
+
   async function refreshHome() {
     try {
       const feed = await api.home();
@@ -1697,9 +1711,15 @@ export function App() {
     return <LoginView onSuccess={setUser} />;
   }
 
+  const [resumeItem, ...otherListening] = [...(home?.continueListening ?? [])]
+    .sort((a, b) => (b.progress?.lastUpdate ?? 0) - (a.progress?.lastUpdate ?? 0));
+
   return (
-    <div className="min-h-dvh bg-[var(--bg-app)] text-[var(--text-primary)] pb-28 transition-colors duration-200">
-      <main className="max-w-5xl mx-auto px-4 pt-[calc(env(safe-area-inset-top)+1rem)] space-y-6">
+    <div
+      className="min-h-dvh bg-[var(--bg-app)] text-[var(--text-primary)] transition-colors duration-200"
+      style={{ paddingBottom: `calc(${session ? 148 : 88}px + env(safe-area-inset-bottom))` }}
+    >
+      <main inert={playerExpanded} className="max-w-5xl mx-auto px-4 pt-[calc(env(safe-area-inset-top)+1rem)] space-y-6">
         {catalogView ? (
           <CatalogCollectionView
             type={catalogView.type}
@@ -1748,13 +1768,30 @@ export function App() {
               </div>
             ) : (
               <div className="space-y-8">
-                {home && home.continueListening.length > 0 && (
-                  <section>
-                    <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
+                {resumeItem && (
+                  <section aria-labelledby="continue-listening">
+                    <h2 id="continue-listening" className="text-lg font-bold mb-3">
                       Continue Listening
                     </h2>
+                    <LibraryCard
+                      item={resumeItem}
+                      playback={session?.libraryItemId === resumeItem.id ? playbackState : undefined}
+                      onClick={() => setSelectedBook(libraryItemToCatalogBook(resumeItem))}
+                      onSelectAuthor={handleSelectAuthor}
+                      onSelectSeries={handleSelectSeries}
+                      onResume={() => void resumeFromHome(resumeItem)}
+                      resuming={resuming}
+                    />
+                  </section>
+                )}
+
+                {otherListening.length > 0 && (
+                  <section>
+                    <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
+                      In Progress
+                    </h2>
                     <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-                      {home.continueListening.map((item) => (
+                      {otherListening.map((item) => (
                         <LibraryCard
                           key={item.id}
                           item={item}
@@ -1859,7 +1896,8 @@ export function App() {
       {notice && (
         <div
           role="status"
-          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] shadow-lg"
+          className="fixed left-1/2 -translate-x-1/2 z-40 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] shadow-lg"
+          style={{ bottom: `calc(${session ? 140 : 76}px + env(safe-area-inset-bottom))` }}
         >
           {notice}
         </div>
@@ -1920,6 +1958,9 @@ export function App() {
 
       {session && (
         <AudioPlayer
+          key={session.sessionId}
+          ref={playerControls}
+          listenerId={user.id}
           session={session}
           autoPlay={sessionAutoPlay}
           preferences={preferences}
@@ -1956,13 +1997,14 @@ export function App() {
         />
       )}
 
-      <BottomNav
-        activeTab={activeTab}
-        onSelectTab={handleSelectTab}
-        session={session}
-        playback={playbackState}
-        onOpenNowPlaying={handleOpenNowPlaying}
-      />
+      {!playerExpanded && (
+        <BottomNav
+          activeTab={activeTab}
+          onSelectTab={handleSelectTab}
+          hasSession={Boolean(session)}
+          onOpenNowPlaying={handleOpenNowPlaying}
+        />
+      )}
     </div>
   );
 }
@@ -2003,23 +2045,72 @@ function CatalogShelf({
 
 function LibraryCard({
   item,
+  playback,
   onClick,
   onSelectAuthor,
   onSelectSeries,
+  onResume,
+  resuming,
 }: {
   item: LibraryItem;
+  playback?: ActivePlaybackState;
   onClick: () => void;
   onSelectAuthor?: (author: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
+  onResume?: () => void;
+  resuming?: boolean;
 }) {
-  const pct = item.progress
-    ? Math.min(100, Math.round(item.progress.progress * 100))
+  const currentTime = playback?.globalTime ?? item.progress?.currentTime ?? 0;
+  const pct = item.duration > 0
+    ? Math.max(0, Math.min(100, Math.round(currentTime / item.duration * 100)))
     : 0;
   const primarySeries = item.seriesName?.trim()
     ? parseSeriesLabel(item.seriesName.split(',')[0])
     : null;
   const hasKnownAuthor =
     Boolean(item.authorName) && item.authorName !== 'Unknown Author';
+
+  if (onResume) {
+    const left = Math.max(0, item.duration - currentTime) / (playback?.speed ?? 1);
+    return (
+      <div className="resume-card grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-center gap-3 rounded-3xl border border-[var(--border-subtle)] p-3 sm:grid-cols-[minmax(0,13rem)_minmax(0,1fr)] sm:gap-8 sm:p-6">
+        <img src={item.coverUrl} alt="" className="aspect-square w-full rounded-xl bg-[var(--bg-app)] object-cover shadow-lg" />
+        <div className="min-w-0">
+          <button type="button" onClick={onClick} className="block text-left">
+            <span className="listening-title line-clamp-2 text-xl leading-tight sm:text-4xl">{item.title}</span>
+          </button>
+          {hasKnownAuthor && onSelectAuthor && (
+            <button type="button" onClick={() => onSelectAuthor(item.authorName)} className="block max-w-full truncate py-1 text-left text-sm text-[var(--text-secondary)] hover:underline">
+              {item.authorName}
+            </button>
+          )}
+          {primarySeries && onSelectSeries && (
+            <button type="button" onClick={() => onSelectSeries(primarySeries.title)} className="block max-w-full truncate text-left text-xs text-[var(--text-secondary)] hover:underline">
+              {primarySeries.title}{primarySeries.seq ? ` #${primarySeries.seq}` : ''}
+            </button>
+          )}
+          <div className="mt-3">
+            <div role="progressbar" aria-label="Book progress" aria-valuenow={pct} className="h-0.5 overflow-hidden rounded-full bg-[var(--border-subtle)]">
+              <div className="h-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
+            </div>
+            <p className="mt-1.5 text-xs tabular-nums text-[var(--text-secondary)]">
+              {pct}% listened <span aria-hidden="true">·</span> {formatTimestamp(left)} left
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onResume}
+            disabled={resuming}
+            aria-label={`${playback?.playing ? 'Open Now Playing for' : 'Resume'} ${item.title}`}
+            className="mt-3 inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-[var(--text-primary)] px-4 text-sm font-semibold text-[var(--bg-app)] disabled:opacity-60"
+          >
+            {resuming ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4 fill-current" />}
+            {playback?.playing ? 'Now Playing' : 'Resume'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-36 sm:w-40 shrink-0 text-left group">

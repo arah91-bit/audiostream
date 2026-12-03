@@ -5,7 +5,7 @@ import {
   type HomeRow,
   type LibraryItem,
 } from '@audiostream/shared';
-import type { AbsClient } from '../clients/abs.js';
+import type { AbsClient, AbsUserProgress } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import { toAbsMatchCandidates } from './catalog.js';
 import {
@@ -13,10 +13,6 @@ import {
   normalizeKey,
   type AbsMatchCandidate,
 } from './grouping.js';
-
-function cleanSeriesTitle(seriesName: string): string {
-  return parseSeriesLabel(seriesName).title;
-}
 
 function slugify(value: string): string {
   return normalizeKey(value).replace(/\s+/g, '-').slice(0, 48) || 'row';
@@ -30,25 +26,28 @@ function toAbsCandidates(items: LibraryItem[]): AbsMatchCandidate[] {
   }));
 }
 
-function parseSeq(book: CatalogBook, seriesTitle: string): number {
-  const target = normalizeKey(seriesTitle);
-  const match = book.series.find((s) => normalizeKey(s.title) === target);
-  if (!match?.seq) return Number.MAX_SAFE_INTEGER;
+function parseSeq(book: CatalogBook, normalizedSeries: string): number {
+  const match = book.series.find((s) => normalizeKey(s.title) === normalizedSeries);
+  if (!match?.seq) return Infinity;
   const parsed = Number.parseFloat(match.seq);
-  return Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
+  return Number.isFinite(parsed) ? parsed : Infinity;
+}
+
+function primarySeries(item: LibraryItem) {
+  return parseSeriesLabel(item.seriesName?.split(',')[0] ?? '');
 }
 
 async function gatherHistorySeeds(
   abs: AbsClient,
   token: string,
-  continueListening: LibraryItem[]
+  continueListening: LibraryItem[],
+  progress: Map<string, AbsUserProgress>
 ): Promise<LibraryItem[]> {
   const seenIds = new Set(continueListening.map((item) => item.id));
   const seeds = [...continueListening];
 
-  const progressMap = await abs.getMeProgress(token).catch(() => new Map());
-  const recentIds = [...progressMap.values()]
-    .filter((p) => !seenIds.has(p.libraryItemId))
+  const recentIds = [...progress.values()]
+    .filter((p) => !seenIds.has(p.libraryItemId) && (p.currentTime > 0 || p.isFinished))
     .sort((a, b) => b.lastUpdate - a.lastUpdate)
     .slice(0, 3)
     .map((p) => p.libraryItemId);
@@ -65,7 +64,10 @@ async function gatherHistorySeeds(
     }
   }
 
-  return seeds;
+  return seeds.sort(
+    (a, b) => (progress.get(b.id)?.lastUpdate ?? b.progress?.lastUpdate ?? 0)
+      - (progress.get(a.id)?.lastUpdate ?? a.progress?.lastUpdate ?? 0)
+  );
 }
 
 interface RecommendationSpec {
@@ -75,17 +77,19 @@ interface RecommendationSpec {
   excludeTitleKey: string;
   excludeLibraryId: string;
   seriesFilter?: string;
+  afterSequence?: number;
+  genre?: string;
 }
 
 function buildRecommendationSpecs(seeds: LibraryItem[]): RecommendationSpec[] {
   const specs: RecommendationSpec[] = [];
   const usedIds = new Set<string>();
 
-  const firstSeriesSeed = seeds.find(
-    (s) => s.seriesName && cleanSeriesTitle(s.seriesName).length > 0
-  );
-  if (firstSeriesSeed?.seriesName) {
-    const seriesTitle = cleanSeriesTitle(firstSeriesSeed.seriesName);
+  const firstSeriesSeed = seeds.find((item) => primarySeries(item).title);
+  if (firstSeriesSeed) {
+    const series = primarySeries(firstSeriesSeed);
+    const seriesTitle = series.title;
+    const sequence = Number.parseFloat(series.seq ?? '');
     const id = `rec-series-${slugify(seriesTitle)}`;
     usedIds.add(id);
     specs.push({
@@ -95,6 +99,7 @@ function buildRecommendationSpecs(seeds: LibraryItem[]): RecommendationSpec[] {
       excludeTitleKey: normalizeKey(firstSeriesSeed.title),
       excludeLibraryId: firstSeriesSeed.id,
       seriesFilter: seriesTitle,
+      afterSequence: Number.isFinite(sequence) ? sequence : undefined,
     });
   }
 
@@ -117,6 +122,7 @@ function buildRecommendationSpecs(seeds: LibraryItem[]): RecommendationSpec[] {
 
   const topSeed = seeds[0];
   if (topSeed?.title) {
+    const genre = topSeed.genres?.find((value) => value.trim())?.trim();
     const id = `rec-similar-${slugify(topSeed.title)}`;
     if (!usedIds.has(id)) {
       usedIds.add(id);
@@ -124,6 +130,7 @@ function buildRecommendationSpecs(seeds: LibraryItem[]): RecommendationSpec[] {
         id,
         title: `Because you listened to ${topSeed.title}`,
         query: topSeed.title,
+        genre,
         excludeTitleKey: normalizeKey(topSeed.title),
         excludeLibraryId: topSeed.id,
       });
@@ -138,11 +145,19 @@ async function resolveRecommendationRow(
   abs: AbsClient,
   spokarr: SpokarrClient,
   token: string,
-  baseAbsCandidates: AbsMatchCandidate[]
+  baseAbsCandidates: AbsMatchCandidate[],
+  progress: Map<string, AbsUserProgress>
 ): Promise<HomeRow | null> {
+  const catalogSearch = async () => {
+    if (spec.genre) {
+      const genreResults = await spokarr.search('', 20, { genre: spec.genre }).catch(() => []);
+      if (genreResults.length > 0) return genreResults;
+    }
+    return spokarr.search(spec.query, 20).catch(() => []);
+  };
   const [spokarrRaw, absRaw] = await Promise.all([
-    spokarr.search(spec.query, 20).catch(() => []),
-    abs.searchLibrary(token, spec.query).catch(() => []),
+    catalogSearch(),
+    abs.searchLibrary(token, spec.genre ?? spec.query).catch(() => []),
   ]);
 
   const absCandidates: AbsMatchCandidate[] = [
@@ -153,14 +168,22 @@ async function resolveRecommendationRow(
   let items = groupCatalogBooks(spokarrRaw, absCandidates).filter(
     (book) =>
       normalizeKey(book.title) !== spec.excludeTitleKey &&
-      book.libraryItemId !== spec.excludeLibraryId
+      book.libraryItemId !== spec.excludeLibraryId &&
+      !(book.libraryItemId && progress.get(book.libraryItemId)?.isFinished)
   );
 
   if (spec.seriesFilter) {
     const seriesTitle = spec.seriesFilter;
-    items = [...items].sort(
-      (a, b) => parseSeq(a, seriesTitle) - parseSeq(b, seriesTitle)
-    );
+    const seriesKey = normalizeKey(seriesTitle);
+    const afterSequence = spec.afterSequence;
+    items = items
+      .filter((book) => {
+        if (!book.series.some((series) => normalizeKey(series.title) === seriesKey)) return false;
+        if (afterSequence === undefined) return true;
+        const sequence = parseSeq(book, seriesKey);
+        return Number.isFinite(sequence) && sequence > afterSequence;
+      })
+      .sort((a, b) => parseSeq(a, seriesKey) - parseSeq(b, seriesKey));
   }
 
   const sliced = items.slice(0, 15);
@@ -182,22 +205,24 @@ export async function buildHomeFeed(
   spokarr: SpokarrClient,
   token: string
 ): Promise<HomeFeed> {
-  const [shelves, discoverRaw] = await Promise.all([
+  const [shelves, discoverRaw, progress] = await Promise.all([
     abs.getHomeShelves(token),
     spokarr.discover().catch(() => []),
+    abs.getMeProgress(token).catch(() => new Map<string, AbsUserProgress>()),
   ]);
 
   const historySeeds = await gatherHistorySeeds(
     abs,
     token,
-    shelves.continueListening
+    shelves.continueListening,
+    progress
   );
   const baseAbsCandidates = toAbsCandidates(historySeeds);
 
   const specs = buildRecommendationSpecs(historySeeds);
   const resolvedRows = await Promise.all(
     specs.map((spec) =>
-      resolveRecommendationRow(spec, abs, spokarr, token, baseAbsCandidates)
+      resolveRecommendationRow(spec, abs, spokarr, token, baseAbsCandidates, progress)
     )
   );
   const recommendationRows = resolvedRows.filter(

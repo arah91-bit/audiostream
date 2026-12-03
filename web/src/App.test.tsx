@@ -436,41 +436,35 @@ describe('App phone-first shell, navigation, and themes', () => {
     );
   });
 
-  it('displays active cover thumbnail and progress ring in center Now Playing launcher and opens full-screen player', async () => {
-    stubApiFetch({ skipBackSeconds: 10, skipForwardSeconds: 45, defaultSpeed: 1.5 });
+  it('resumes from Home and keeps playback controls available in the mini-player', async () => {
+    const { fetchMock } = stubApiFetch({ skipBackSeconds: 10, skipForwardSeconds: 45, defaultSpeed: 1.5 });
     const user = userEvent.setup();
 
     render(<App />);
 
-    const bookCard = await screen.findByText('Mistborn: The Final Empire');
-    await user.click(bookCard);
-    const detailDialog = await screen.findByRole('dialog', {
-      name: 'Mistborn: The Final Empire',
-    });
     await user.click(
-      within(detailDialog).getByRole('button', { name: /^Play$/i })
+      await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' })
     );
 
-    // Clicking Play on the book card immediately opens full-screen Now Playing
     const dialog = await screen.findByRole('dialog', { name: /now playing/i });
     expect(dialog).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /back 10 seconds/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /forward 45 seconds/i })).toBeInTheDocument();
     expect(screen.getByText('1.5x Speed')).toBeInTheDocument();
 
-    const nowPlayingBtn = await screen.findByRole('button', {
+    await user.click(within(dialog).getByRole('button', { name: /minimize/i }));
+    const miniPlayer = screen.getByRole('region', { name: 'Mini-player' });
+    const nowPlayingBtn = within(miniPlayer).getByRole('button', {
       name: /now playing: mistborn: the final empire/i,
     });
-    expect(nowPlayingBtn).toBeInTheDocument();
-    expect(screen.getByTestId('now-playing-progress-ring')).toBeInTheDocument();
-    expect(screen.getByTestId('now-playing-state-badge')).toBeInTheDocument();
-
     const thumb = nowPlayingBtn.querySelector('img');
     expect(thumb).toHaveAttribute('src', '/api/covers/item-1');
-
-    // Minimizing and clicking center launcher re-opens full-screen Now Playing sheet
-    await user.click(screen.getByRole('button', { name: /minimize/i }));
-    expect(screen.queryByRole('dialog', { name: /now playing/i })).not.toBeInTheDocument();
+    expect(within(miniPlayer).getByRole('button', { name: 'Play' })).toBeInTheDocument();
+    await user.click(within(miniPlayer).getByRole('button', { name: 'Back 10 seconds' }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/api\/player\/session\/.*\/sync$/),
+      expect.objectContaining({ method: 'POST' })
+    );
     await user.click(nowPlayingBtn);
     expect(await screen.findByRole('dialog', { name: /now playing/i })).toBeInTheDocument();
   });
@@ -1493,13 +1487,8 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     });
     await user.click(within(bookDialog).getByRole('button', { name: /^Play$/i }));
 
-    // Open Now Playing -> Queue drawer
-    const nowPlayingBtn = await screen.findByRole('button', {
-      name: /^Now Playing:/i,
-    });
-    await user.click(nowPlayingBtn);
-
-    const queueBtn = await screen.findByRole('button', { name: /^queue/i });
+    const nowPlaying = await screen.findByRole('dialog', { name: 'Now Playing' });
+    const queueBtn = within(nowPlaying).getByRole('button', { name: /^queue/i });
     await user.click(queueBtn);
 
     // Remaining series books (#2 Words of Radiance, #3 Oathbringer) are auto-enqueued in order
@@ -1532,6 +1521,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     });
 
     // Minimize player and replay The Way of Kings -> queue stays empty
+    await user.click(screen.getByRole('button', { name: 'Close Play Queue' }));
     await user.click(screen.getByRole('button', { name: /minimize/i }));
     await user.click(
       screen.getAllByRole('button', { name: /The Way of Kings/i })[0]
@@ -1541,9 +1531,8 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     });
     await user.click(within(replayDialog).getByRole('button', { name: /^Play$/i }));
 
-    await user.click(
-      await screen.findByRole('button', { name: /^Now Playing:/i })
-    );
+    const replayPlayer = await screen.findByRole('dialog', { name: 'Now Playing' });
+    await user.click(within(replayPlayer).getByRole('button', { name: /^queue/i }));
     expect(
       screen.getByText(/Play queue is empty/i)
     ).toBeInTheDocument();

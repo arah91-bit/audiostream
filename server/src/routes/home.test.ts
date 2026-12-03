@@ -131,6 +131,7 @@ describe('GET /api/home (app.inject)', () => {
             authorName: 'Brandon Sanderson',
             narratorName: 'Michael Kramer',
             seriesName: 'Mistborn #1',
+            genres: ['Epic Fantasy'],
             duration: 86400,
             coverUrl: '/api/covers/abs-mistborn-1',
             progress: {
@@ -194,6 +195,20 @@ describe('GET /api/home (app.inject)', () => {
         if (q === 'Mistborn') {
           return [
             {
+              asin: 'B002PRE001',
+              title: 'Mistborn Prequel',
+              authors: ['Brandon Sanderson'],
+              series: [{ title: 'Mistborn', seq: '0.5' }],
+              minutes: 680,
+            },
+            {
+              asin: 'B002UNR001',
+              title: 'Unrelated Search Hit',
+              authors: ['Another Author'],
+              series: [{ title: 'Another Series', seq: '9' }],
+              minutes: 600,
+            },
+            {
               asin: 'B002V0Q001',
               title: 'Mistborn: The Final Empire',
               authors: ['Brandon Sanderson'],
@@ -239,7 +254,7 @@ describe('GET /api/home (app.inject)', () => {
             },
           ];
         }
-        if (q === 'Mistborn: The Final Empire') {
+        if (q === '') {
           return [
             {
               asin: 'B002V0Q001',
@@ -312,6 +327,7 @@ describe('GET /api/home (app.inject)', () => {
     expect(similarRow.items.map((b: { title: string }) => b.title)).toEqual([
       'The Name of the Wind',
     ]);
+    expect(spokarr.search).toHaveBeenCalledWith('', 20, { genre: 'Epic Fantasy' });
   });
 
   it('falls back to getMeProgress history when continueListening is empty and tolerates Spokarr errors', async () => {
