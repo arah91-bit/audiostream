@@ -33,6 +33,7 @@ function isTerminalGrabStatus(status: GrabJob['status']): boolean {
 
 export class GrabOrchestrator {
   private jobs = new Map<string, Map<string, InternalJob>>();
+  private seriesQueues = new Map<string, Promise<void>>();
   private stopped = false;
 
   constructor(
@@ -71,6 +72,7 @@ export class GrabOrchestrator {
       for (const entry of jobs.values()) entry.wakePoll?.();
     }
     this.jobs.clear();
+    this.seriesQueues.clear();
   }
 
   subscribe(userId: string, jobId: string, listener: JobListener): () => void {
@@ -85,6 +87,21 @@ export class GrabOrchestrator {
     };
   }
 
+  trackSavedGrab(userId: string, jobId: string, onUpdate: JobListener): void {
+    let finished = false;
+    let unsubscribe: (() => void) | undefined;
+    unsubscribe = this.subscribe(userId, jobId, (updated) => {
+      try {
+        onUpdate(updated);
+        finished = isTerminalGrabStatus(updated.status);
+      } catch {
+        finished = true;
+      }
+      if (finished) unsubscribe?.();
+    });
+    if (finished) unsubscribe();
+  }
+
   private emit(entry: InternalJob, patch: Partial<GrabJob>) {
     entry.job = { ...entry.job, ...patch };
     for (const listener of entry.listeners) {
@@ -92,12 +109,12 @@ export class GrabOrchestrator {
     }
   }
 
-  async startGrab(
+  startGrab(
     title: string,
     asins: string[],
     requestedByUsername: string,
-    options: { userId: string; absToken?: string; authors?: string[] }
-  ): Promise<GrabJob> {
+    options: { userId: string; absToken?: string; authors?: string[]; seriesGrabOrder?: number }
+  ): GrabJob {
     const normalizedAsins = asins.map((a) => a.trim().toUpperCase());
     const jobs = this.jobsFor(options.userId);
     const id = makeGrabJobId(normalizedAsins);
@@ -108,19 +125,22 @@ export class GrabOrchestrator {
       return existing.job;
     }
 
+    const seriesGrabOrder = options.seriesGrabOrder;
+    const queued = seriesGrabOrder !== undefined;
     const entry: InternalJob = {
       job: {
         id,
         title,
         asins: normalizedAsins,
-        status: 'searching',
+        status: queued ? 'queued' : 'searching',
         progress: 0,
-        message: 'Searching for audiobook…',
+        message: queued ? 'Queued' : 'Searching for audiobook…',
         libraryItemId: null,
+        ...(queued ? { seriesGrabOrder } : {}),
       },
       listeners: new Set(),
       notifiedFailure: false,
-      running: true,
+      running: !queued,
       absToken: options.absToken,
       authors: options.authors ?? [],
       triggeredIncrementalScan: false,
@@ -128,8 +148,45 @@ export class GrabOrchestrator {
 
     jobs.set(id, entry);
 
-    void this.runJob(entry, requestedByUsername, true);
+    if (queued) {
+      const userId = options.userId;
+      const previous = this.seriesQueues.get(userId) ?? Promise.resolve();
+      const next = previous.then(async () => {
+        if (this.stopped) return;
+        entry.running = true;
+        this.emit(entry, { status: 'searching', message: 'Searching for audiobook…' });
+        await this.runJob(entry, requestedByUsername, true);
+      });
+      this.seriesQueues.set(userId, next);
+      void next.then(() => {
+        if (this.seriesQueues.get(userId) === next) this.seriesQueues.delete(userId);
+      });
+    } else {
+      void this.runJob(entry, requestedByUsername, true);
+    }
     return entry.job;
+  }
+
+  restoreSeriesGrabs(
+    items: SavedBook[],
+    onUpdate: (book: CatalogBook, job: GrabJob) => SavedBook,
+    userId: string,
+    absToken?: string,
+    username = 'rehydrated'
+  ): void {
+    const pending = items.flatMap(({ book, unstartedGrab: job }) =>
+      job?.seriesGrabOrder !== undefined && !isTerminalGrabStatus(job.status)
+        ? [{ book, job, order: job.seriesGrabOrder }]
+        : []
+    ).sort((a, b) => a.order - b.order);
+
+    for (const { book, job, order } of pending) {
+      if (this.jobs.get(userId)?.has(job.id)) continue;
+      const restored = this.startGrab(job.title, job.asins, username, {
+        userId, absToken, authors: book.authors, seriesGrabOrder: order,
+      });
+      this.trackSavedGrab(userId, restored.id, (updated) => onUpdate(book, updated));
+    }
   }
 
   /**
@@ -224,6 +281,7 @@ export class GrabOrchestrator {
       return items;
     }
 
+    this.restoreSeriesGrabs(items, onUpdate, userId, absToken);
     const next: SavedBook[] = [];
     for (const item of items) {
       const grab = item.unstartedGrab;

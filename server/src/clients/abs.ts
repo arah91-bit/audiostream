@@ -475,12 +475,9 @@ export class AbsClient {
 
     const missingTitles = finishedBooks.filter((book) => !book.title);
     if (missingTitles.length > 0) {
-      const { libraryItems } = await this.fetchJson<{ libraryItems: AbsRawItem[] }>(
-        token, '/api/items/batch/get', {
-          method: 'POST',
-          body: JSON.stringify({ libraryItemIds: missingTitles.map((book) => book.libraryItemId) }),
-        }
-      ).catch(() => ({ libraryItems: [] }));
+      const libraryItems = await this.getItems(
+        token, missingTitles.map((book) => book.libraryItemId)
+      ).catch(() => []);
       const titles = new Map(libraryItems.map((item) => [item.id, item.media?.metadata?.title]));
       for (const book of missingTitles) {
         book.title = titles.get(book.libraryItemId) ?? null;
@@ -644,6 +641,16 @@ export class AbsClient {
       results?: AbsRawItem[];
     };
     return data.results ?? [];
+  }
+
+  async getItems(token: string, libraryItemIds: string[]): Promise<AbsRawItem[]> {
+    const { libraryItems } = await this.fetchJson<{ libraryItems: AbsRawItem[] }>(
+      token, '/api/items/batch/get', {
+        method: 'POST',
+        body: JSON.stringify({ libraryItemIds }),
+      }
+    );
+    return libraryItems;
   }
 
   async getItem(token: string, itemId: string): Promise<LibraryItem | null> {

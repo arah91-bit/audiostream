@@ -173,6 +173,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ title, asins, ...(book ? { book } : {}) }),
     }),
+  grabSeries: (series: string, bookIds?: string[]) =>
+    jsonFetch<{ jobs: { book: CatalogBook; job: GrabJob }[] }>(
+      '/api/jobs/grab-series',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          series,
+          ...(bookIds !== undefined ? { bookIds } : {}),
+        }),
+      }
+    ),
   getJob: (jobId: string) =>
     jsonFetch<{ job: GrabJob }>(`/api/jobs/${encodeURIComponent(jobId)}`),
   getSaved: () => jsonFetch<{ items: SavedBook[] }>('/api/saved'),

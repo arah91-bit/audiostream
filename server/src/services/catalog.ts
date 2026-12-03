@@ -5,10 +5,11 @@ import {
 } from '@audiostream/shared';
 import {
   normalizeAbsMetadata,
+  type AbsClient,
   type AbsRawItem,
   type AbsUserProgress,
 } from '../clients/abs.js';
-import type { SpokarrBook } from '../clients/spokarr.js';
+import type { SpokarrBook, SpokarrClient } from '../clients/spokarr.js';
 import {
   groupCatalogBooks,
   normalizeKey,
@@ -244,4 +245,24 @@ export function sortSeriesCatalogBooks(
     if (seqA !== seqB) return seqA - seqB;
     return a.title.localeCompare(b.title);
   });
+}
+
+
+export async function loadSeriesCatalog(
+  abs: AbsClient,
+  spokarr: SpokarrClient,
+  token: string,
+  series: string,
+  progressMap: Promise<Map<string, AbsUserProgress>> = Promise.resolve(new Map())
+): Promise<CatalogBook[]> {
+  const [absRaw, spokarrRaw, progress] = await Promise.all([
+    abs.searchLibrary(token, series).catch(() => []),
+    spokarr.search(series, 100).catch(() => []),
+    progressMap,
+  ]);
+  const filtered = filterSeriesCatalogInputs(series, spokarrRaw, absRaw);
+  return sortSeriesCatalogBooks(
+    mergeAndAnnotateCatalog(filtered.spokarr, filtered.abs, progress),
+    series
+  );
 }
