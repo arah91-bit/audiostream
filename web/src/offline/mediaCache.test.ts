@@ -385,3 +385,42 @@ it('serves suffix ranges and rejects unsatisfiable ranges on an older entry with
   expect(unsatisfiable.status).toBe(416);
   expect(unsatisfiable.headers.get('Content-Range')).toBe('bytes */12');
 });
+
+it('keeps a concurrent retry playable when an earlier attempt rolls back', async () => {
+  vi.stubGlobal('Blob', Blob);
+  vi.stubGlobal('caches', createCacheStorage());
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  const secondTrackUrl = '/api/player/stream/item-1/ino-2';
+  const session = {
+    ...legacyDownload.session,
+    tracks: [
+      ...legacyDownload.session.tracks,
+      { ...legacyDownload.session.tracks[0], index: 1, ino: 'ino-2', streamUrl: secondTrackUrl },
+    ],
+  };
+  let failSecondTrack!: (response: Response) => void;
+  const failedTrack = new Promise<Response>((resolve) => { failSecondTrack = resolve; });
+  let secondTrackRequests = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/download-session')) return Response.json({ session });
+    if (url.endsWith('/ino-2')) {
+      return ++secondTrackRequests === 1 ? failedTrack : new Response('second');
+    }
+    return new Response('first');
+  });
+  await setLastKnownUser(alice);
+  await writeOfflineSnapshot(alice.id, { downloads: [] });
+
+  const first = downloadLibraryItem(alice.id, book, 'item-1').catch((error) => error);
+  await vi.waitFor(() => expect(secondTrackRequests).toBe(1));
+  const retry = downloadLibraryItem(alice.id, book, 'item-1');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  failSecondTrack(new Response(null, { status: 503 }));
+  expect(await first).toBeInstanceOf(Error);
+  await retry;
+
+  const worker = startWorker(async () => new Response(null, { status: 503 }));
+  await worker.ready();
+  expect(await (await worker.fetch(trackUrl)).text()).toBe('first');
+  expect(await (await worker.fetch(secondTrackUrl)).text()).toBe('second');
+});

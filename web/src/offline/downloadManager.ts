@@ -37,7 +37,38 @@ export function formatBytes(bytes: number): string {
   return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }
 
-export async function downloadLibraryItem(
+const pendingMediaWrites = new Map<string, Promise<unknown>>();
+
+async function serializeMediaWrite<T>(
+  userId: string,
+  libraryItemId: string,
+  write: () => Promise<T>
+): Promise<T> {
+  const key = JSON.stringify([audioCacheName(userId), libraryItemId]);
+  // Web Locks coordinate tabs. Keep a local queue for browsers without them.
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return await navigator.locks.request(key, write);
+  }
+  const previous = pendingMediaWrites.get(key);
+  const next = (previous ? previous.catch(() => {}) : Promise.resolve()).then(write);
+  pendingMediaWrites.set(key, next);
+  return next.finally(() => {
+    if (pendingMediaWrites.get(key) === next) pendingMediaWrites.delete(key);
+  });
+}
+
+export function downloadLibraryItem(
+  userId: string,
+  book: CatalogBook,
+  libraryItemId: string,
+  onProgress?: (percent: number) => void
+): Promise<OfflineDownloadRecord> {
+  return serializeMediaWrite(userId, libraryItemId, () =>
+    storeLibraryItem(userId, book, libraryItemId, onProgress)
+  );
+}
+
+async function storeLibraryItem(
   userId: string,
   book: CatalogBook,
   libraryItemId: string,
@@ -148,7 +179,14 @@ export async function downloadLibraryItem(
   return record;
 }
 
-export async function removeDownloadedItem(
+export function removeDownloadedItem(
+  userId: string,
+  libraryItemId: string
+): Promise<OfflineDownloadRecord[]> {
+  return serializeMediaWrite(userId, libraryItemId, () => deleteStoredLibraryItem(userId, libraryItemId));
+}
+
+async function deleteStoredLibraryItem(
   userId: string,
   libraryItemId: string
 ): Promise<OfflineDownloadRecord[]> {
