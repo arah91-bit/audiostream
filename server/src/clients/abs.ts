@@ -941,6 +941,22 @@ export class AbsClient {
     return (await res.json()) as AudioBookmark;
   }
 
+  async renameBookmark(token: string, itemId: string, time: number, title: string): Promise<AudioBookmark> {
+    const res = await this.authorizedFetch(
+      `${this.baseUrl}/api/me/item/${encodeURIComponent(itemId)}/bookmark`,
+      {
+        method: 'PATCH',
+        headers: this.headers(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ time, title }),
+      }
+    );
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new AbsHttpError(res.status);
+    }
+    return (await res.json()) as AudioBookmark;
+  }
+
   async deleteBookmark(
     token: string,
     itemId: string,

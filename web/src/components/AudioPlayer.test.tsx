@@ -9,6 +9,7 @@ import type {
   UserPreferences,
 } from '@audiostream/shared';
 import { AudioPlayer } from './AudioPlayer';
+import { BookDetailModal } from './BookDetailModal';
 
 function makeSession(overrides?: Partial<PlaybackSession>): PlaybackSession {
   return {
@@ -49,6 +50,113 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
     ...overrides,
   };
 }
+
+describe('AudioPlayer stream recovery', () => {
+  it('reloads a stalled stream and resumes at the last audible position', async () => {
+    vi.useFakeTimers();
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const player = render(<AudioPlayer session={makeSession()} onClose={vi.fn()} />);
+    const audio = player.container.querySelector('audio')!;
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+        audio.currentTime = 1315.75;
+        fireEvent.timeUpdate(audio);
+        fireEvent.waiting(audio);
+        fireEvent.stalled(audio);
+        await vi.advanceTimersByTimeAsync(11000);
+      });
+      expect(screen.getByRole('status')).toHaveTextContent('Reconnecting…');
+      expect(load).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        audio.currentTime = 0;
+        fireEvent.timeUpdate(audio);
+        fireEvent.loadedMetadata(audio);
+        fireEvent.playing(audio);
+      });
+      expect(audio.currentTime).toBe(1315.75);
+      expect(play).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('Reconnecting…')).toBeNull();
+    } finally {
+      player.unmount();
+      request.mockRestore();
+      load.mockRestore();
+      play.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+  it('stops retrying a broken stream and lets the listener try again', async () => {
+    vi.useFakeTimers();
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const player = render(<AudioPlayer session={makeSession()} onClose={vi.fn()} />);
+    const audio = player.container.querySelector('audio')!;
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+        audio.currentTime = 1320.5;
+        fireEvent.timeUpdate(audio);
+        Object.defineProperty(audio, 'error', { configurable: true, value: { code: 2 } });
+        fireEvent.error(audio);
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect(screen.getByRole('alert')).toHaveTextContent('The audio stream stopped responding.');
+      expect(load).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+        await vi.advanceTimersByTimeAsync(1000);
+        Object.defineProperty(audio, 'error', { value: null });
+        fireEvent.loadedMetadata(audio);
+        fireEvent.playing(audio);
+      });
+      expect(audio.currentTime).toBe(1320.5);
+      expect(play).toHaveBeenCalledTimes(5);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.queryByText('Reconnecting…')).toBeNull();
+    } finally {
+      player.unmount();
+      request.mockRestore();
+      load.mockRestore();
+      play.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not trigger Reconnecting or play() when stalled while autoPlay is false', async () => {
+    vi.useFakeTimers();
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const player = render(<AudioPlayer session={makeSession()} autoPlay={false} onClose={vi.fn()} />);
+    const audio = player.container.querySelector('audio')!;
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.waiting(audio);
+        fireEvent.stalled(audio);
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(screen.queryByText('Reconnecting…')).toBeNull();
+      expect(load).not.toHaveBeenCalled();
+      expect(play).not.toHaveBeenCalled();
+    } finally {
+      player.unmount();
+      request.mockRestore();
+      load.mockRestore();
+      play.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('AudioPlayer HLS fallback', () => {
   it('shows that audio effects are unavailable for native WebKit HLS', async () => {
@@ -110,6 +218,7 @@ describe('AudioPlayer HLS fallback', () => {
 
       if (transcodeFails) {
         expect(await screen.findByRole('alert')).toHaveTextContent('This audiobook could not be played');
+        expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
       } else {
         await waitFor(() => expect(player.container.querySelector('audio')).toHaveAttribute('src', hlsUrl));
         const hlsAudio = player.container.querySelector('audio')!;
@@ -118,6 +227,58 @@ describe('AudioPlayer HLS fallback', () => {
         expect(hlsAudio.currentTime).toBe(1300.25);
       }
       expect(requests.slice(0, 2)).toEqual(['/api/player/session/sess-1/close', '/api/player/item-1/play']);
+    } finally {
+      player.unmount();
+      canPlayType.mockRestore();
+      play.mockRestore();
+      readApi.mockRestore();
+    }
+  });
+
+  it('recovers via Try Again after an unrecoverable HLS fallback failure', async () => {
+    const direct = makeSession();
+    const hlsUrl = '/api/player/hls/sess-hls/signature/output.m3u8';
+    let playAttempts = 0;
+    const readApi = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/player/item-1/play') {
+        playAttempts += 1;
+        if (playAttempts === 1) return Response.json({ error: 'Failed to transcode' }, { status: 502 });
+        return Response.json({ session: {
+          ...direct, sessionId: 'sess-hls', currentTime: 1300.25,
+          tracks: [{ ...direct.tracks[0], ino: 'sess-hls', streamUrl: hlsUrl, mimeType: 'application/vnd.apple.mpegurl' }],
+        } });
+      }
+      return Response.json({ ok: true });
+    });
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const canPlayType = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType')
+      .mockImplementation((type) => type === 'application/vnd.apple.mpegurl' ? 'maybe' : '');
+    const player = render(<AudioPlayer session={direct} onClose={vi.fn()} />);
+    const audio = player.container.querySelector('audio')!;
+
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+      });
+      audio.currentTime = 1300.25;
+      fireEvent.timeUpdate(audio);
+      Object.defineProperty(audio, 'error', { configurable: true, value: { code: 4 } });
+      fireEvent.error(audio);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('This audiobook could not be played');
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+      });
+
+      await waitFor(() => expect(player.container.querySelector('audio')).toHaveAttribute('src', hlsUrl));
+      const hlsAudio = player.container.querySelector('audio')!;
+      Object.defineProperty(hlsAudio, 'error', { value: null });
+      fireEvent.loadedMetadata(hlsAudio);
+      fireEvent.playing(hlsAudio);
+      expect(hlsAudio.currentTime).toBe(1300.25);
+      expect(screen.queryByRole('alert')).toBeNull();
     } finally {
       player.unmount();
       canPlayType.mockRestore();
@@ -898,6 +1059,141 @@ describe('AudioPlayer Now Playing sheet', () => {
 
     unmount();
     expect(handlers.get('seekto')).toBeNull();
+  });
+
+  it('quick bookmarks the current audio position without changing playback', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/items/item-1/bookmarks' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        expect(body).toEqual({ time: 1300.75, title: 'Bookmark at 21:40' });
+        return Response.json({ bookmark: { libraryItemId: 'item-1', ...body, createdAt: 1700000000000 } });
+      }
+      return Response.json({ ok: true });
+    });
+    const { container } = render(<AudioPlayer session={makeSession()} expanded onClose={vi.fn()} />);
+    const audio = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(audio);
+    fireEvent.play(audio);
+    audio.currentTime = 1300.75;
+    fireEvent.timeUpdate(audio);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Quick Bookmark' }));
+
+    expect(await screen.findByRole('status', { name: 'Quick Bookmark' })).toHaveTextContent('Bookmark saved');
+    expect(audio.currentTime).toBe(1300.75);
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Book progress')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
+  });
+
+  it('renames a bookmark and keeps its chapter context', async () => {
+    const bookmark = { libraryItemId: 'item-1', title: 'Opening scene', time: 1215, createdAt: 1700000000000 };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/items/item-1/bookmarks/1215' && init?.method === 'PATCH') {
+        const { title } = JSON.parse(String(init.body));
+        return Response.json({ bookmark: { ...bookmark, title } });
+      }
+      return Response.json({ bookmarks: [bookmark] });
+    });
+    const user = userEvent.setup();
+    render(<AudioPlayer session={makeSession()} expanded onClose={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Bookmarks' }));
+    expect(await screen.findByText('Opening scene')).toBeInTheDocument();
+    expect(screen.getByText('Chapter 1: Ash')).toBeInTheDocument();
+    expect(screen.getByText('0:15')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Rename bookmark Opening scene' }));
+    const title = screen.getByLabelText('Rename bookmark');
+    await user.clear(title);
+    await user.type(title, 'Bridge Four');
+    await user.click(screen.getByRole('button', { name: 'Save bookmark title' }));
+
+    expect(await screen.findByText('Bridge Four')).toBeInTheDocument();
+    expect(screen.getByText('0:15')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/items/item-1/bookmarks/1215', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ title: 'Bridge Four' }),
+    }));
+  });
+
+  it('previews eight seconds across tracks without seeking or syncing the active PlaybackSession', async () => {
+    const bookmark = { libraryItemId: 'item-1', title: 'Track boundary', time: 1198, createdAt: 1700000000000 };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ bookmarks: [bookmark] }));
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause');
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const tracks = [
+      { index: 0, ino: 'first', startOffset: 0, duration: 1200, mimeType: 'audio/mpeg', streamUrl: '/first' },
+      { index: 1, ino: 'second', startOffset: 1200, duration: 2400, mimeType: 'audio/mpeg', streamUrl: '/second' },
+    ];
+    const { container } = render(<AudioPlayer session={makeSession({ tracks })} expanded onClose={vi.fn()} />);
+    const active = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(active);
+    const ready = await screen.findByRole('button', { name: 'Bookmarks' });
+    fireEvent.click(ready);
+    play.mockClear();
+    pause.mockClear();
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview bookmark Track boundary' }));
+
+    const preview = [...container.querySelectorAll('audio')].find((audio) => audio !== active)!;
+    fireEvent.loadedMetadata(preview);
+    expect(preview).toHaveAttribute('src', '/first');
+    expect(preview.currentTime).toBe(1198);
+    expect(play.mock.contexts).toEqual([preview]);
+
+    fireEvent.ended(preview);
+    fireEvent.loadedMetadata(preview);
+    expect(preview).toHaveAttribute('src', '/second');
+    expect(preview.currentTime).toBe(0);
+    preview.currentTime = 5.9;
+    fireEvent.timeUpdate(preview);
+    expect(screen.getByRole('button', { name: 'Stop preview Track boundary' })).toBeInTheDocument();
+    preview.currentTime = 6;
+    fireEvent.timeUpdate(preview);
+    expect(screen.getByRole('button', { name: 'Preview bookmark Track boundary' })).toBeInTheDocument();
+    expect(pause.mock.contexts).toEqual([preview]);
+    expect(active.currentTime).toBe(100);
+    expect(active).toHaveAttribute('src', '/second');
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/sync'))).toHaveLength(0);
+  });
+
+  it('shares a CatalogBook note between its detail sheet and Now Playing', async () => {
+    const session = makeSession({ title: 'Mistborn: The Final Empire (Dramatized Adaptation) (Part 1 of 2)' });
+    const edition = {
+      asins: [], primaryAsin: 'item-1', title: session.title, narrators: [],
+      isGraphicAudio: true, isUnabridged: true, isUsaRegion: true, releaseDate: null,
+      minutes: 60, partCount: 2, coverUrl: null, libraryItemId: 'item-1',
+    };
+    const book: CatalogBook = {
+      id: 'brandonsanderson::mistbornthefinalempire', title: 'Mistborn: The Final Empire',
+      subtitle: null, authors: ['Brandon Sanderson'], series: [], summary: null,
+      coverUrl: null, inLibrary: true, libraryItemId: 'item-1', defaultEdition: edition, editions: [edition],
+    };
+    let note: { bookId: string; text: string; updatedAt: number } | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (!String(url).startsWith('/api/book-notes?')) return Response.json({ sessions: [], total: 0 });
+      expect(String(url)).toBe('/api/book-notes?bookId=brandonsanderson%3A%3Amistbornthefinalempire');
+      if (init?.method === 'PUT') note = { bookId: book.id, text: JSON.parse(String(init.body)).text, updatedAt: 123 };
+      if (init?.method === 'DELETE') {
+        note = null;
+        return Response.json({ ok: true });
+      }
+      return Response.json({ note });
+    });
+    const user = userEvent.setup();
+    const detail = render(<BookDetailModal
+      book={book} activeGrab={null} onClose={vi.fn()} onPlayLibraryItem={vi.fn()} onGrabEdition={vi.fn()}
+    />);
+    await user.click(screen.getByRole('button', { name: 'Notes' }));
+    await user.type(await screen.findByRole('textbox', { name: 'Personal note' }), 'Bridge Four notes');
+    await user.click(screen.getByRole('button', { name: 'Save note' }));
+    expect(await screen.findByText('Note saved')).toBeInTheDocument();
+    detail.unmount();
+
+    render(<AudioPlayer session={session} expanded onClose={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Notes' }));
+    expect(await screen.findByRole('textbox', { name: 'Personal note' })).toHaveValue('Bridge Four notes');
+    await user.click(screen.getByRole('button', { name: 'Delete note' }));
+    expect(await screen.findByText('Note deleted')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Personal note' })).toHaveValue('');
   });
 
   it('opens Bookmarks drawer, creates at current timestamp, taps to seek, and deletes bookmarks', async () => {

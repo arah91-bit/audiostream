@@ -28,7 +28,16 @@ import {
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
-import { api, ApiError, AUTH_EXPIRED_EVENT, formatDuration, PLAYBACK_UNAVAILABLE } from './api';
+import {
+  api,
+  ApiError,
+  AUTH_EXPIRED_EVENT,
+  checkHealth,
+  formatDuration,
+  NETWORK_FAILURE_EVENT,
+  NETWORK_RECOVERED_EVENT,
+  PLAYBACK_UNAVAILABLE,
+} from './api';
 import { AudioPlayer } from './components/AudioPlayer';
 import { BookDetailModal } from './components/BookDetailModal';
 import { CatalogCollectionView } from './components/CatalogCollectionView';
@@ -60,6 +69,8 @@ import {
 } from './offline/offlineStore';
 import { flushOfflineSync, offlineSyncRetryDelay } from './offline/syncManager';
 import { getStoredTheme, useTheme } from './theme';
+
+const GRAB_SSE_WATCHDOG_MS = 60_000;
 
 function makeDefaultPreferences(): UserPreferences {
   return {
@@ -227,6 +238,7 @@ export function App() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [activeGrab, setActiveGrab] = useState<GrabJob | null>(null);
   const [session, setSession] = useState<PlaybackSession | null>(null);
+  const [playingBook, setPlayingBook] = useState<CatalogBook | null>(null);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const [livePlayback, setLivePlayback] = useState<{
@@ -371,21 +383,64 @@ export function App() {
     };
   }, [syncUserId, isOnline, hasPendingSync]);
 
+  const connectivityCheckRef = useRef<Promise<boolean> | null>(null);
+  const verifyConnectivity = useCallback(async () => {
+    if (connectivityCheckRef.current) return connectivityCheckRef.current;
+    const check = (async () => {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 5000);
+      try {
+        const ok = await checkHealth(controller.signal);
+        if (ok) {
+          setIsOnline((wasOnline) => {
+            if (!wasOnline) void reconnectSyncRef.current();
+            return true;
+          });
+          return true;
+        }
+      } finally {
+        window.clearTimeout(timeout);
+      }
+      setIsOnline(false);
+      return false;
+    })().finally(() => {
+      connectivityCheckRef.current = null;
+    });
+    connectivityCheckRef.current = check;
+    return check;
+  }, []);
+
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
-      void performReconnectSync();
+      void reconnectSyncRef.current();
     };
     const handleOffline = () => {
-      setIsOnline(false);
+      void verifyConnectivity();
+    };
+    const handleNetworkFailure = () => {
+      void verifyConnectivity();
+    };
+    const handleNetworkRecovered = () => {
+      setIsOnline((wasOnline) => {
+        if (!wasOnline) {
+          void reconnectSyncRef.current();
+          return true;
+        }
+        return wasOnline;
+      });
     };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener(NETWORK_FAILURE_EVENT, handleNetworkFailure);
+    window.addEventListener(NETWORK_RECOVERED_EVENT, handleNetworkRecovered);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener(NETWORK_FAILURE_EVENT, handleNetworkFailure);
+      window.removeEventListener(NETWORK_RECOVERED_EVENT, handleNetworkRecovered);
     };
-  }, [performReconnectSync]);
+  }, [verifyConnectivity]);
 
   const checkAuth = useCallback(async () => {
     setAuthChecked(false);
@@ -883,6 +938,7 @@ export function App() {
     const launchSession = (nextSession: PlaybackSession) => {
       setSessionAutoPlay(options?.autoPlay !== false);
       setSession(nextSession);
+      setPlayingBook(book ?? null);
       if (nextSession.sessionId.startsWith('offline-')) {
         setOfflineSessionLaunch((previous) => previous + 1);
       }
@@ -1453,16 +1509,43 @@ export function App() {
       grabCleanupRef.current?.();
     }
 
-    const es = new EventSource(`/api/jobs/${job.id}/events`, {
-      withCredentials: true,
-    });
-    if (!background) {
-      eventSourceRef.current = es;
-    }
-
+    let es: EventSource | null = null;
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
     let pollingInFlight = false;
+
+    const clearWatchdog = () => {
+      if (watchdogTimer !== null) {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
+    };
+
+    const closeStream = () => {
+      clearWatchdog();
+      if (!es) return;
+      es.removeEventListener?.('heartbeat', resetWatchdog);
+      es.onopen = null;
+      es.onmessage = null;
+      es.onerror = null;
+      es.close();
+      if (!background && eventSourceRef.current === es) {
+        eventSourceRef.current = null;
+      }
+      es = null;
+    };
+
+    const resetWatchdog = () => {
+      if (settled) return;
+      clearWatchdog();
+      watchdogTimer = setTimeout(() => {
+        if (settled) return;
+        closeStream();
+        void pollOnce();
+        connectStream();
+      }, GRAB_SSE_WATCHDOG_MS);
+    };
 
     const cleanup = () => {
       if (settled) return;
@@ -1473,7 +1556,7 @@ export function App() {
       }
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnlinePoll);
-      es.close();
+      closeStream();
       if (background && preGrabCleanupsRef.current.get(job.id) === cleanup) {
         preGrabCleanupsRef.current.delete(job.id);
       } else if (!background && grabCleanupRef.current === cleanup) {
@@ -1553,7 +1636,7 @@ export function App() {
       pollingInFlight = true;
       try {
         const res = await api.getJob(job.id);
-        applyGrabUpdate(res.job);
+        if (res.job) applyGrabUpdate(res.job);
       } catch {
         // Keep polling while active; transient network or restart window will recover
       } finally {
@@ -1590,15 +1673,31 @@ export function App() {
       grabCleanupRef.current = cleanup;
     }
 
-    es.onmessage = (ev) => {
-      const updated = JSON.parse(ev.data) as GrabJob;
-      applyGrabUpdate(updated);
-    };
+    function connectStream() {
+      if (settled) return;
+      closeStream();
+      const next = new EventSource(`/api/jobs/${job.id}/events`, {
+        withCredentials: true,
+      });
+      es = next;
+      if (!background) {
+        eventSourceRef.current = next;
+      }
+      next.onopen = resetWatchdog;
+      next.addEventListener?.('heartbeat', resetWatchdog);
+      next.onmessage = (ev) => {
+        resetWatchdog();
+        const updated = JSON.parse(ev.data) as GrabJob;
+        applyGrabUpdate(updated);
+      };
+      next.onerror = () => {
+        closeStream();
+        ensureFallbackPolling();
+      };
+      resetWatchdog();
+    }
 
-    es.onerror = () => {
-      es.close();
-      ensureFallbackPolling();
-    };
+    connectStream();
   }
 
   async function handleGrabEdition(
@@ -2123,6 +2222,7 @@ export function App() {
         <AudioPlayer
           key={session.sessionId.startsWith('offline-') ? offlineSessionLaunch : session.sessionId}
           session={session}
+          book={playingBook}
           liveUpdate={livePlayback?.session === session ? livePlayback.event : undefined}
           autoPlay={sessionAutoPlay}
           preferences={preferences}
@@ -2141,7 +2241,7 @@ export function App() {
           onBookEnded={handleBookEnded}
           onFinished={handlePlaybackFinished}
           onRestart={async () => {
-            await playLibraryItem(session.libraryItemId, null, {
+            await playLibraryItem(session.libraryItemId, playingBook, {
               skipAutoSeries: true,
               expandPlayer: playerExpanded,
               preferCached: session.sessionId.startsWith('offline-'),

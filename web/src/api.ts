@@ -3,6 +3,7 @@ import type {
   AuthorCatalogResponse,
   AuthSessionsResponse,
   AuthUser,
+  BookNote,
   BrowseCategoryResponse,
   BrowseFeed,
   CatalogBook,
@@ -32,6 +33,8 @@ import type {
 } from '@audiostream/shared';
 
 export const AUTH_EXPIRED_EVENT = 'audiostream:auth-expired';
+export const NETWORK_FAILURE_EVENT = 'audiostream:network-failure';
+export const NETWORK_RECOVERED_EVENT = 'audiostream:network-recovered';
 export const PLAYBACK_UNAVAILABLE = 'This audiobook could not be played. A compatible audio stream is unavailable.';
 
 function getSupportedAudioTypes() {
@@ -48,21 +51,51 @@ export class ApiError extends Error {
   }
 }
 
+export async function checkHealth(signal?: AbortSignal): Promise<boolean> {
+  try {
+    const res = await fetch('/api/health', {
+      cache: 'no-store',
+      credentials: 'include',
+      signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    credentials: 'include',
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    const aborted =
+      init?.signal?.aborted ||
+      (error instanceof DOMException && error.name === 'AbortError');
+    if (!aborted && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event(NETWORK_FAILURE_EVENT));
+    }
+    throw error;
+  }
   if (!res.ok) {
+    if (res.status >= 502 && res.status <= 504 && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event(NETWORK_FAILURE_EVENT));
+    }
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     if (res.status === 401 && err.error === 'Audiobookshelf session expired') {
       window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
     }
     throw new ApiError(err.error ?? `Request failed (${res.status})`, res.status);
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(NETWORK_RECOVERED_EVENT));
   }
   return (await res.json()) as T;
 }
@@ -247,11 +280,24 @@ export const api = {
         body: JSON.stringify({ title, time }),
       }
     ),
+  renameBookmark: (itemId: string, time: number, title: string) =>
+    jsonFetch<{ bookmark: AudioBookmark }>(
+      `/api/items/${encodeURIComponent(itemId)}/bookmarks/${encodeURIComponent(String(time))}`,
+      { method: 'PATCH', body: JSON.stringify({ title }) }
+    ),
   deleteBookmark: (itemId: string, time: number) =>
     jsonFetch<{ ok: boolean }>(
       `/api/items/${encodeURIComponent(itemId)}/bookmarks/${encodeURIComponent(String(time))}`,
       { method: 'DELETE' }
     ),
+  getBookNote: (bookId: string, signal?: AbortSignal) =>
+    jsonFetch<{ note: BookNote | null }>(`/api/book-notes?bookId=${encodeURIComponent(bookId)}`, { signal }),
+  saveBookNote: (bookId: string, text: string) =>
+    jsonFetch<{ note: BookNote }>(`/api/book-notes?bookId=${encodeURIComponent(bookId)}`, {
+      method: 'PUT', body: JSON.stringify({ text }),
+    }),
+  deleteBookNote: (bookId: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/book-notes?bookId=${encodeURIComponent(bookId)}`, { method: 'DELETE' }),
   getQueue: () => jsonFetch<PlayQueueState>('/api/queue'),
   addToQueue: (
     book: CatalogBook,
