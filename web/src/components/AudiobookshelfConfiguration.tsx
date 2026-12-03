@@ -11,9 +11,9 @@ export function AudiobookshelfConfiguration({
   configuration: ConfigurationView;
   onSaved(configuration: ConfigurationView): void;
 }) {
-  const { absUrl, absLibraryId } = configuration.settings;
+  const { absUrl = '', absLibraryId = '' } = configuration.settings;
   const hasKey = configuration.secretsConfigured.absApiKey;
-  const connection = configuration.connections.audiobookshelf;
+  const connection = configuration.connections?.audiobookshelf;
   const [url, setUrl] = useState<string>();
   const [libraryId, setLibraryId] = useState<string>();
   const [apiKey, setApiKey] = useState('');

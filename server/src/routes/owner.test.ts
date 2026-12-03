@@ -194,12 +194,19 @@ it('verifies the owner-selected audiobook library and keeps listener playback an
   const headers = { authorization: 'Bearer ' + host('establish') };
   const url = '/api/owner/configuration';
   const absUrl = 'http://books.test/shelf';
+  const replacementUrl = 'http://replacement.test';
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const authorization = new Headers(init?.headers).get('authorization');
     switch (String(input)) {
       case absUrl + '/api/libraries/audiobooks':
         expect(authorization).toBe('Bearer owner-check');
         return Response.json({ id: 'audiobooks', mediaType: 'book' });
+      case absUrl + '/api/libraries/other-audiobooks':
+        expect(authorization).toBe('Bearer owner-check');
+        return Response.json({ library: { id: 'other-audiobooks', mediaType: 'book' } });
+      case replacementUrl + '/api/libraries/other-audiobooks':
+        expect(authorization).toBe('Bearer replacement-check');
+        return Response.json({ id: 'other-audiobooks', mediaType: 'book' });
       case absUrl + '/api/libraries/podcasts':
         expect(authorization).toBe('Bearer owner-check');
         return Response.json({ id: 'podcasts', mediaType: 'podcast' });
@@ -242,6 +249,12 @@ it('verifies the owner-selected audiobook library and keeps listener playback an
   });
   expect(login.statusCode).toBe(200);
   const listener = { cookie: SESSION_COOKIE_NAME + '=' + login.cookies[0]!.value };
+  writeFileSync(join(directory, 'config.json'), JSON.stringify({ absUrl, absLibraryId: 'other-audiobooks' }));
+  await expect.poll(async () => (await app.inject({ url, headers })).json(), { timeout: 3000 }).toMatchObject({
+    settings: { absLibraryId: 'other-audiobooks' },
+    diagnostic: null,
+  });
+
   expect((await app.inject({ method: 'POST', url: '/api/player/book-1/play', headers: listener })).statusCode).toBe(200);
   expect((await app.inject({
     method: 'POST', url: '/api/items/book-1/progress', headers: listener,
@@ -250,4 +263,14 @@ it('verifies the owner-selected audiobook library and keeps listener playback an
   expect(fetch).toHaveBeenCalledWith(absUrl + '/api/me/progress/book-1', expect.objectContaining({
     method: 'PATCH', body: expect.stringContaining('"currentTime":27'),
   }));
-});
+
+  const replacement = await app.inject({
+    method: 'PATCH', url, headers,
+    payload: { absUrl: replacementUrl, absApiKey: 'replacement-check' },
+  });
+  expect(replacement.statusCode).toBe(200);
+  const before = fetch.mock.calls.length;
+  expect((await app.inject({ method: 'POST', url: '/api/player/book-1/play', headers: listener })).statusCode).toBe(401);
+  expect((await app.inject({ url: '/api/auth/me', headers: listener })).statusCode).toBe(401);
+  expect(fetch).toHaveBeenCalledTimes(before);
+}, 10_000);
