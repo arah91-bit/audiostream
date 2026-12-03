@@ -15,6 +15,7 @@ import { SavedStore } from './db/saved-store.js';
 import { openDatabase } from './db/sqlite.js';
 import { audiobookshelfConnection, audiobookshelfSettings } from './lib/audiobookshelf-connection.js';
 import { InstallationConfiguration, listenerUrlSetting } from './lib/installation-configuration.js';
+import { pushbulletConnection, pushbulletSetting } from './lib/pushbullet-connection.js';
 import { OwnerAccess } from './lib/owner-access.js';
 import { spokarrConnection, spokarrSettings } from './lib/spokarr-connection.js';
 import { registerOwnerConfigurationRoutes } from './routes/owner-configuration.js';
@@ -65,13 +66,30 @@ export async function buildApp(
     config.dbPath,
     [
       listenerUrlSetting,
+      {
+        name: 'sessionSecret',
+        file: 'secrets.json',
+        defaultValue: config.sessionSecret,
+        restartRequired: true,
+        parse(value) {
+          if (typeof value !== 'string' || !value.trim() || value.length > 4096) {
+            throw new Error('Enter a nonempty session secret up to 4096 characters.');
+          }
+          return value;
+        },
+      },
+      pushbulletSetting(config.pushbulletApiKey),
       ...audiobookshelfSettings(config.absUrl, config.absLibraryId),
       ...spokarrSettings(config.spokarrUrl, config.spokarrAdminUser, config.spokarrAdminPass),
     ],
     (diagnostic) => app.log.warn(diagnostic, 'Rejected installation configuration'),
     undefined,
-    [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection])],
+    [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection],
+    undefined,
+    (settings) => app.log.info({ settings }, 'Restart AudioStream to apply these settings'),
   );
+  await configuration.initialize();
+  config.sessionSecret = configuration.snapshot().sessionSecret;
   config.listenerUrl = configuration.snapshot().listenerUrl;
   configuration.subscribe((settings) => {
     config.listenerUrl = settings.listenerUrl;
@@ -97,7 +115,7 @@ export async function buildApp(
       spokarr.setConnection(spokarrUrl, spokarrAdminUser, spokarrAdminPass);
     });
   }
-  const alerts = new PushbulletAlerts(config.pushbulletApiKey, db);
+  const alerts = new PushbulletAlerts(() => configuration.snapshot().pushbulletApiKey ?? '', db);
   const orchestrator = new GrabOrchestrator(
     spokarr,
     alerts,

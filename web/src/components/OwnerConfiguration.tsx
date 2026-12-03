@@ -2,7 +2,14 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { ConfigurationView } from '@audiostream/shared';
 import { api } from '../api';
 import { AudiobookshelfConfiguration } from './AudiobookshelfConfiguration';
+import { InstallationSecrets } from './InstallationSecrets';
 import { SpokarrConfiguration } from './SpokarrConfiguration';
+
+const serviceNames: Record<string, string> = {
+  audiobookshelf: 'Audiobookshelf',
+  spokarr: 'Spokarr',
+  pushbullet: 'Pushbullet',
+};
 
 export function OwnerConfiguration() {
   const [configuration, setConfiguration] = useState<ConfigurationView | null>(null);
@@ -51,6 +58,7 @@ export function OwnerConfiguration() {
 
   const listenerUrl = configuration?.settings.listenerUrl ?? '';
   const diagnostic = configuration?.diagnostic;
+  const candidateChecks = Object.entries(configuration?.candidateConnections ?? {});
 
   return (
     <div className="mt-6 space-y-6">
@@ -59,9 +67,21 @@ export function OwnerConfiguration() {
       {diagnostic && (
         <div role="alert" className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <p>AudioStream kept the last valid configuration.</p>
-          <p className="mt-1 break-words text-sm">
-            <code>{diagnostic.file}</code> · <code>{diagnostic.setting}</code> · {diagnostic.message}
-          </p>
+          {candidateChecks.length ? (
+            <ul aria-label="File edit connection checks" className="mt-1 space-y-1 text-sm">
+              {candidateChecks.map(([service, result]) => (
+                <li key={service} className="break-words">
+                  {serviceNames[service] ?? service} · {result.status === 'unavailable'
+                    ? <><code>{result.diagnostic.file}</code> · <code>{result.diagnostic.setting}</code> · {result.diagnostic.message}</>
+                    : 'Connection check passed'}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 break-words text-sm">
+              <code>{diagnostic.file}</code> · <code>{diagnostic.setting}</code> · {diagnostic.message}
+            </p>
+          )}
         </div>
       )}
       {configuration && (
@@ -116,8 +136,14 @@ export function OwnerConfiguration() {
           )}
         </section>
       )}
+      {configuration && (
+        <p role="status" className="text-sm text-[var(--text-secondary)]">
+          {configuration.ready ? 'Setup ready' : 'Setup requires a verified Audiobookshelf and Spokarr connection.'}
+        </p>
+      )}
       {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <SpokarrConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
     </div>
   );
 }

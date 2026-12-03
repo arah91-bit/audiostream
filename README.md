@@ -48,7 +48,7 @@ To configure the address from the Docker host, edit `/app/data/config.json` in t
 }
 ```
 
-AudioStream applies a valid file edit while it is running. If an edit fails validation, the dashboard and `docker compose logs audiostream` show which file and setting need attention. The last valid configuration stays in use across restarts. Keep the hidden last-valid files with the rest of the data directory when backing it up.
+AudioStream applies a valid file edit while it is running. If an edit fails validation, the dashboard and `docker compose logs audiostream` show which file and setting need attention. The last valid configuration stays in use across restarts. Keep the hidden protected configuration checkpoint with the rest of the data directory when backing it up.
 
 ## Connect Audiobookshelf
 
@@ -78,6 +78,36 @@ In the owner dashboard, enter the Spokarr URL as seen by the AudioStream contain
 From the Docker host, set `spokarrUrl` in `/app/data/config.json` in the mounted data directory. Set `spokarrAdminUser` and `spokarrAdminPass` in `/app/data/secrets.json` and keep its permissions at `0600`. Keep the other entries in both JSON objects.
 
 The dashboard and `docker compose logs audiostream` report failed connection checks. During a Spokarr outage, listeners can still play audiobooks from Audiobookshelf. AudioStream resumes polling existing requests when Spokarr returns, and listeners can retry GrabJobs that failed to start using their current sign-in.
+
+## Manage the installation from files
+
+The dashboard reports Audiobookshelf and Spokarr separately. Setup is ready after both checks pass. To check from the Docker host, use the bearer token from [Establish owner access](#establish-owner-access).
+
+```sh
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer $OWNER_TOKEN" \
+  http://localhost:5058/api/owner/configuration
+docker compose logs --tail=100 audiostream
+```
+
+The configuration response includes `ready`, per-service `connections`, a rejected edit's `diagnostic` and any `candidateConnections` from its checks, and any `restartRequired` fields. The service's `/api/health` endpoint reports whether AudioStream itself is running.
+
+Edit the JSON objects in the mounted data directory. Use `docker compose exec audiostream sh` to access a named volume from inside the container, or edit the files on the host if you configured a bind mount. Keep existing keys when changing one setting. Keep `secrets.json` at mode `0600` and owned by the account running AudioStream. When replacing a URL and credentials together, save both files and wait for validation after the second save. You can also submit the related keys in a single authenticated `PATCH /api/owner/configuration` request. Once a connection has been configured, keep all its required fields and replace them as needed.
+
+| File | Setting | Applies |
+| --- | --- | --- |
+| `config.json` | `listenerUrl` | Immediately after validation. Public-facing HTTP or HTTPS address for links and QR codes. |
+| `config.json` | `absUrl` | After checking the Audiobookshelf URL as seen by the container. |
+| `config.json` | `absLibraryId` | After verifying that the selected library contains audiobooks. |
+| `secrets.json` | `absApiKey` | After verifying that the key can read the selected library. |
+| `config.json` | `spokarrUrl` | After checking the Spokarr URL as seen by the container. |
+| `secrets.json` | `spokarrAdminUser`, `spokarrAdminPass` | After verifying that the service account can sign in and read requests. Use an account that can submit and approve requests. |
+| `secrets.json` | `pushbulletApiKey` | After verifying the optional Pushbullet access token. Use `""` or **Disable Pushbullet alerts** to turn off notifications. |
+| `secrets.json` | `sessionSecret` | On restart. AudioStream generates a persistent secret on first setup. Use `openssl rand -hex 32` to generate a replacement. After restart, listeners sign in again. |
+
+When validation rejects a candidate, correct the indicated file and field. For a session-secret replacement, wait until the dashboard, configuration response, or logs indicate that a restart is required, then run `docker compose restart audiostream`. Dashboard fields show which credentials are configured. The secret values themselves are in the protected file.
+
+The Compose host controls the published `AUDIOSTREAM_PORT`, mounted storage, and image tag. The container's bootstrap environment sets `PORT` (internal HTTP port, default `5058`), `DB_PATH` (default `/app/data/audiostream.db` in the image, with installation files alongside it), and `NODE_ENV` (`production` in the image). Changes to that environment require recreating the service. Match the Compose port mapping if changing the internal port, and keep the database and installation files on persistent storage. Listener preferences are managed by each listener in the player.
 
 ## Upgrade when you choose
 

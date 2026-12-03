@@ -9,6 +9,7 @@ async function sendPushbulletAlert(
     const res = await fetch('https://api.pushbullet.com/v2/pushes', {
       method: 'POST',
       signal: AbortSignal.timeout(10_000),
+      redirect: 'error',
       headers: {
         'Access-Token': apiKey,
         'Content-Type': 'application/json',
@@ -33,12 +34,12 @@ export class PushbulletAlerts {
   private readonly inFlight = new Map<string | symbol, Promise<void>>();
 
   constructor(
-    private readonly apiKey: string,
+    private readonly apiKey: () => string,
     private readonly db: DatabaseSync
   ) {}
 
   get enabled(): boolean {
-    return Boolean(this.apiKey);
+    return Boolean(this.apiKey());
   }
 
   async drain(): Promise<void> {
@@ -46,13 +47,14 @@ export class PushbulletAlerts {
   }
 
   async send(title: string, body: string, deliveryKey?: string): Promise<void> {
-    if (!this.enabled) return;
+    const apiKey = this.apiKey();
+    if (!apiKey) return;
 
     const key = deliveryKey ?? Symbol();
     const inFlight = this.inFlight.get(key);
     if (inFlight) return inFlight;
 
-    const delivery = this.deliver(title, body, deliveryKey).finally(() => {
+    const delivery = this.deliver(apiKey, title, body, deliveryKey).finally(() => {
       this.inFlight.delete(key);
     });
     this.inFlight.set(key, delivery);
@@ -60,6 +62,7 @@ export class PushbulletAlerts {
   }
 
   private async deliver(
+    apiKey: string,
     title: string,
     body: string,
     deliveryKey?: string
@@ -74,7 +77,7 @@ export class PushbulletAlerts {
         return;
       }
 
-      const delivered = await sendPushbulletAlert(this.apiKey, title, body);
+      const delivered = await sendPushbulletAlert(apiKey, title, body);
       if (delivered && deliveryKey) {
         this.db.prepare(
           'INSERT OR IGNORE INTO delivered_grab_failure_alerts (delivery_key) VALUES (?)'
