@@ -119,13 +119,16 @@ function createIndexedDb() {
   };
 }
 
+const shellCacheName = `audiostream-shell-v2:${'a'.repeat(64)}`;
+
 function startWorker(fetch: typeof globalThis.fetch) {
   let handleFetch: (event: {
     request: Request;
     respondWith: (response: Promise<Response>) => void;
   }) => void;
   let activation: Promise<void>;
-  runInNewContext(readFileSync('public/sw.js', 'utf8'), {
+  runInNewContext(readFileSync('sw.js', 'utf8'), {
+    __AUDIOSTREAM_SHELL__: { cacheName: shellCacheName, assets: {} },
     self: {
       addEventListener(name: string, callback: typeof handleFetch) {
         if (name === 'fetch') handleFetch = callback;
@@ -165,7 +168,7 @@ it('removes obsolete AudioStream caches during activation and preserves other ca
   vi.stubGlobal('indexedDB', createIndexedDb());
 
   const currentCaches = [
-    'audiostream-shell-v1',
+    shellCacheName,
     'audiostream-audio-v1',
     'audiostream-audio-v2:u1',
     'audiostream-audio-v2:u2',
@@ -174,7 +177,7 @@ it('removes obsolete AudioStream caches during activation and preserves other ca
     'audiostream-audio-tools-v1',
   ];
   await Promise.all(
-    [...currentCaches, 'audiostream-shell-v0', 'audiostream-audio-v0'].map((name) =>
+    [...currentCaches, 'audiostream-shell-v1', `audiostream-shell-v2:${'b'.repeat(64)}`, 'audiostream-audio-v0'].map((name) =>
       caches.open(name)
     )
   );

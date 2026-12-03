@@ -293,7 +293,8 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     await user.click(screen.getByRole('button', { name: /close/i }));
     await user.click(screen.getByRole('button', { name: 'Saved' }));
 
-    expect(await screen.findByText(/Offline ready/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Downloaded ·/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Offline ready/i)).not.toBeInTheDocument();
     expect(screen.getByText('The Way of Kings')).toBeInTheDocument();
 
     // Navigate to Settings -> Offline Storage shows usage and one-tap Remove
@@ -469,7 +470,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     await user.click(screen.getByRole('button', { name: 'Saved' }));
     await user.click(
       await screen.findByRole('button', {
-        name: /Play Mistborn: The Final Empire offline/i,
+        name: /Play Mistborn: The Final Empire/i,
       })
     );
     await screen.findByRole('dialog', { name: 'Now Playing' });

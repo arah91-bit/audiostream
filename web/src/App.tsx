@@ -1341,7 +1341,7 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
         void refreshStorageUsage(next);
         return next;
       });
-      setNotice(`Downloaded "${record.book.title}" for offline playback.`);
+      setNotice(`Downloaded "${record.book.title}".`);
       setTimeout(() => setNotice(null), 2500);
     } catch {
       setNotice('Failed to download audiobook for offline playback.');
