@@ -4,8 +4,13 @@ export interface ConfigurationDiagnostic {
   message: string;
 }
 
+export type InstallationConnectionStatus =
+  | { status: 'unconfigured' | 'checking' | 'connected' }
+  | { status: 'unavailable'; diagnostic: ConfigurationDiagnostic };
+
 export interface ConfigurationView {
   settings: Record<string, string>;
   secretsConfigured: Record<string, boolean>;
   diagnostic: ConfigurationDiagnostic | null;
+  connections: Record<string, InstallationConnectionStatus>;
 }

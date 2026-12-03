@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -12,6 +13,7 @@ import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
 import { openDatabase } from './db/sqlite.js';
+import { audiobookshelfConnection, audiobookshelfSettings } from './lib/audiobookshelf-connection.js';
 import { InstallationConfiguration, listenerUrlSetting } from './lib/installation-configuration.js';
 import { OwnerAccess } from './lib/owner-access.js';
 import { registerOwnerConfigurationRoutes } from './routes/owner-configuration.js';
@@ -58,15 +60,28 @@ export async function buildApp(
 
   await app.register(cookie);
 
-  const configuration = new InstallationConfiguration(config.dbPath, [listenerUrlSetting], (diagnostic) => {
-    app.log.warn(diagnostic, 'Rejected installation configuration');
-  });
+  const configuration = new InstallationConfiguration(
+    config.dbPath,
+    [listenerUrlSetting, ...audiobookshelfSettings(config.absUrl, config.absLibraryId)],
+    (diagnostic) => app.log.warn(diagnostic, 'Rejected installation configuration'),
+    undefined,
+    [audiobookshelfConnection],
+  );
   config.listenerUrl = configuration.snapshot().listenerUrl;
   configuration.subscribe((settings) => {
     config.listenerUrl = settings.listenerUrl;
   });
 
-  const abs = options.abs ?? new AbsClient(config.absUrl, config.absLibraryId);
+  // Pin the endpoint to the lifetime of each request and any grab it starts.
+  const requestConfiguration = new AsyncLocalStorage<Readonly<Record<string, string>>>();
+  const absSettings = () => requestConfiguration.getStore() ?? configuration.snapshot();
+  if (!options.abs) {
+    config.absSessionServer = () => absSettings().absUrl;
+    app.addHook('onRequest', (_request, _reply, done) => {
+      requestConfiguration.run(configuration.snapshot(), done);
+    });
+  }
+  const abs = options.abs ?? new AbsClient(config.absUrl, config.absLibraryId, absSettings);
   const spokarr =
     options.spokarr ??
     new SpokarrClient(

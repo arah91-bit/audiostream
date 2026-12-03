@@ -18,12 +18,17 @@ declare module 'fastify' {
   }
 }
 
+export function matchesSessionServer(session: SessionPayload, config: AppConfig): boolean {
+  return !config.absSessionServer || (session.absServer ?? config.absUrl) === config.absSessionServer();
+}
+
 export function setSessionCookie(
   reply: FastifyReply,
   payload: SessionPayload,
   config: AppConfig
 ): void {
-  const sealed = sealSession(payload, config.sessionSecret);
+  const absServer = config.absSessionServer?.();
+  const sealed = sealSession({ ...payload, absServer }, config.sessionSecret);
   const request = reply.request;
   const secureRequest = request.protocol === 'https' || request.headers['x-forwarded-proto'] === 'https';
   const secureListenerUrl = config.listenerUrl ? config.listenerUrl.startsWith('https://') : config.nodeEnv === 'production';
@@ -51,14 +56,15 @@ export function makeSessionRenewal(abs: AbsClient) {
     if (!force && !expiresSoon(session.absToken)) return session;
     const token = session.refreshToken;
     if (!token) return null;
-    let refresh = refreshes.get(token);
+    const key = JSON.stringify([session.absServer, token]);
+    let refresh = refreshes.get(key);
     if (!refresh) {
       refresh = abs.refreshSession(token);
-      refreshes.set(token, refresh);
+      refreshes.set(key, refresh);
       // Concurrent requests may still carry the previous cookie after rotation.
       void refresh.then(
-        () => setTimeout(() => refreshes.delete(token), 10_000).unref(),
-        () => refreshes.delete(token)
+        () => setTimeout(() => refreshes.delete(key), 10_000).unref(),
+        () => refreshes.delete(key)
       );
     }
     const result = await refresh;
@@ -78,7 +84,7 @@ export function makeAuthGuard(config: AppConfig) {
       return;
     }
     const session = unsealSession(raw, config.sessionSecret);
-    if (!session) {
+    if (!session || !matchesSessionServer(session, config)) {
       reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
       reply.code(401).send({ error: 'Invalid session' });
       return;

@@ -5,6 +5,7 @@ export interface AppConfig {
   nodeEnv: string;
   listenerUrl?: string;
   absUrl: string;
+  absSessionServer?: () => string;
   absLibraryId: string;
   spokarrUrl: string;
   spokarrAdminUser: string;
