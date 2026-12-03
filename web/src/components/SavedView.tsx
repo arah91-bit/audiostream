@@ -1,63 +1,35 @@
 import {
-  AlertCircle,
   Bookmark,
   CheckCircle2,
   Download,
   HardDriveDownload,
-  Loader2,
+  ListMusic,
   Play,
   Trash2,
 } from 'lucide-react';
 import type {
   CatalogBook,
-  GrabJob,
   OfflineDownloadRecord,
+  PlayQueueItem,
   SavedBook,
 } from '@audiostream/shared';
 import { formatBytes } from '../offline/downloadManager';
+import { GrabProgressBar, GrabStatusPill, isGrabInProgress } from './GrabProgress';
+import { PlayQueueList } from './PlayQueueList';
 
 interface SavedViewProps {
   items: SavedBook[];
+  queue?: PlayQueueItem[];
   downloads?: OfflineDownloadRecord[];
   onSelectBook: (book: CatalogBook) => void;
   onPlayLibraryItem: (itemId: string) => void;
   onPlayDownload?: (itemId: string) => void;
   onToggleSave: (book: CatalogBook) => void;
+  onPlayQueueItem?: (item: PlayQueueItem) => void;
+  onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
+  onRemoveFromQueue?: (bookId: string) => void;
+  onClearQueue?: () => void;
   onRemoveDownload?: (libraryItemId: string) => void;
-}
-
-function GrabStatusPill({ grab }: { grab: GrabJob }) {
-  if (grab.status === 'ready') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500">
-        <CheckCircle2 className="w-3 h-3" />
-        Ready
-      </span>
-    );
-  }
-  if (grab.status === 'failed') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-red-500/15 border border-red-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-red-400">
-        <AlertCircle className="w-3 h-3" />
-        Failed
-      </span>
-    );
-  }
-  const label =
-    grab.status === 'processing'
-      ? 'Importing…'
-      : grab.status === 'downloading'
-        ? grab.progress > 0
-          ? `Downloading ${grab.progress}%`
-          : 'Downloading…'
-        : 'Searching…';
-
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] border border-[var(--accent)]/30 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
-      <Loader2 className="w-3 h-3 animate-spin" />
-      {label}
-    </span>
-  );
 }
 
 /**
@@ -66,11 +38,16 @@ function GrabStatusPill({ grab }: { grab: GrabJob }) {
  */
 export function SavedView({
   items,
+  queue = [],
   downloads = [],
   onSelectBook,
   onPlayLibraryItem,
   onPlayDownload = onPlayLibraryItem,
   onToggleSave,
+  onPlayQueueItem,
+  onReorderQueue,
+  onRemoveFromQueue,
+  onClearQueue,
   onRemoveDownload,
 }: SavedViewProps) {
   const grabItems = items.filter((item) => item.unstartedGrab !== null);
@@ -90,10 +67,7 @@ export function SavedView({
           <div className="space-y-2.5">
             {grabItems.map((item) => {
               const grab = item.unstartedGrab!;
-              const inProgress =
-                grab.status === 'searching' ||
-                grab.status === 'downloading' ||
-                grab.status === 'processing';
+              const inProgress = isGrabInProgress(grab);
               return (
                 <div
                   key={`grab-${item.id}`}
@@ -141,28 +115,51 @@ export function SavedView({
                     )}
                   </div>
 
-                  {inProgress && (
-                    <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
-                      <div
-                        className="h-full bg-[var(--accent)] transition-all duration-300"
-                        style={{
-                          width: `${
-                            grab.status === 'searching'
-                              ? 12
-                              : grab.status === 'processing'
-                                ? 95
-                                : Math.max(15, grab.progress)
-                          }%`,
-                        }}
-                      />
-                    </div>
-                  )}
+                  {inProgress && <GrabProgressBar grab={grab} />}
                 </div>
               );
             })}
           </div>
         </section>
       )}
+
+      <section className="space-y-3" aria-label="Play Queue">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
+            <ListMusic className="w-4 h-4" />
+            Play Queue ({queue.length})
+          </h2>
+          {queue.length > 0 && onClearQueue && (
+            <button
+              type="button"
+              onClick={onClearQueue}
+              aria-label="Clear queue"
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-red-400 cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        {queue.length === 0 ? (
+          <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 text-center space-y-1.5">
+            <ListMusic className="w-6 h-6 text-[var(--text-muted)] mx-auto" />
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              Play queue is empty
+            </p>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Add books with + Queue or start a series to line up what plays next.
+            </p>
+          </div>
+        ) : (
+          <PlayQueueList
+            queue={queue}
+            onPlayQueueItem={onPlayQueueItem}
+            onReorderQueue={onReorderQueue}
+            onRemoveFromQueue={onRemoveFromQueue}
+            itemSurfaceClassName="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 flex items-center gap-2.5"
+          />
+        )}
+      </section>
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)]">

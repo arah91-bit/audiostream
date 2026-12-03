@@ -1,4 +1,8 @@
-import { parseSeriesLabel, type CatalogBook } from '@audiostream/shared';
+import {
+  parseSeriesLabel,
+  splitGenreSegments,
+  type CatalogBook,
+} from '@audiostream/shared';
 import {
   normalizeAbsMetadata,
   type AbsClient,
@@ -11,6 +15,17 @@ import {
   normalizeKey,
   type AbsMatchCandidate,
 } from './grouping.js';
+
+export function dedupeAbsItems(items: AbsRawItem[]): AbsRawItem[] {
+  const seen = new Set<string>();
+  const out: AbsRawItem[] = [];
+  for (const item of items) {
+    if (!item || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
 
 export function toAbsMatchCandidates(items: AbsRawItem[]): AbsMatchCandidate[] {
   const seen = new Set<string>();
@@ -71,9 +86,13 @@ export function buildUnmatchedAbsCatalogBook(item: AbsRawItem): CatalogBook {
 export function mergeAndAnnotateCatalog(
   spokarrRaw: SpokarrBook[],
   absRaw: AbsRawItem[],
-  progressMap: Map<string, AbsUserProgress>
+  progressMap: Map<string, AbsUserProgress>,
+  extraAbsMatchItems: AbsRawItem[] = []
 ): CatalogBook[] {
-  const absCandidates = toAbsMatchCandidates(absRaw);
+  const absCandidates = toAbsMatchCandidates([
+    ...absRaw,
+    ...extraAbsMatchItems,
+  ]);
 
   const catalog = groupCatalogBooks(spokarrRaw, absCandidates);
   const matchedIds = new Set(
@@ -104,6 +123,14 @@ export function mergeAndAnnotateCatalog(
   });
 }
 
+function matchesEntityToken(rawValue: string, targetKey: string): boolean {
+  if (!targetKey) return false;
+  if (normalizeKey(rawValue) === targetKey) return true;
+  return rawValue
+    .split(/[,;/]+/)
+    .some((part) => normalizeKey(part) === targetKey);
+}
+
 export function filterAuthorCatalogInputs(
   authorName: string,
   spokarrRaw: SpokarrBook[],
@@ -111,11 +138,11 @@ export function filterAuthorCatalogInputs(
 ): { spokarr: SpokarrBook[]; abs: AbsRawItem[] } {
   const targetKey = normalizeKey(authorName);
   const spokarr = spokarrRaw.filter((b) =>
-    (b.authors ?? []).some((a) => normalizeKey(a) === targetKey)
+    (b.authors ?? []).some((a) => matchesEntityToken(a, targetKey))
   );
   const abs = absRaw.filter((item) =>
-    normalizeAbsMetadata(item.media?.metadata).authors.some(
-      (a) => normalizeKey(a) === targetKey
+    normalizeAbsMetadata(item.media?.metadata).authors.some((a) =>
+      matchesEntityToken(a, targetKey)
     )
   );
   return { spokarr, abs };
@@ -134,6 +161,63 @@ export function filterSeriesCatalogInputs(
     normalizeAbsMetadata(item.media?.metadata).series.some(
       (s) => normalizeKey(s.title) === targetKey
     )
+  );
+  return { spokarr, abs };
+}
+
+export function filterNarratorCatalogInputs(
+  narratorName: string,
+  spokarrRaw: SpokarrBook[],
+  absRaw: AbsRawItem[]
+): { spokarr: SpokarrBook[]; abs: AbsRawItem[] } {
+  const targetKey = normalizeKey(narratorName);
+  const spokarr = spokarrRaw.filter((b) =>
+    (b.narrators ?? []).some((n) => matchesEntityToken(n, targetKey))
+  );
+  const abs = absRaw.filter((item) =>
+    normalizeAbsMetadata(item.media?.metadata).narrators.some((n) =>
+      matchesEntityToken(n, targetKey)
+    )
+  );
+  return { spokarr, abs };
+}
+
+export function filterPublisherCatalogInputs(
+  publisherName: string,
+  spokarrRaw: SpokarrBook[],
+  absRaw: AbsRawItem[]
+): { spokarr: SpokarrBook[]; abs: AbsRawItem[] } {
+  const targetKey = normalizeKey(publisherName);
+  const spokarr = spokarrRaw.filter(
+    (b) => normalizeKey(b.publisher ?? '') === targetKey
+  );
+  const abs = absRaw.filter(
+    (item) =>
+      normalizeKey(normalizeAbsMetadata(item.media?.metadata).publisher ?? '') ===
+      targetKey
+  );
+  return { spokarr, abs };
+}
+
+function genreLabelsMatch(labels: string[], targetKey: string): boolean {
+  if (!targetKey) return false;
+  return labels.some((raw) => {
+    if (normalizeKey(raw) === targetKey) return true;
+    return splitGenreSegments(raw).some((seg) => normalizeKey(seg) === targetKey);
+  });
+}
+
+export function filterGenreCatalogInputs(
+  genreName: string,
+  spokarrRaw: SpokarrBook[],
+  absRaw: AbsRawItem[]
+): { spokarr: SpokarrBook[]; abs: AbsRawItem[] } {
+  const targetKey = normalizeKey(genreName);
+  const spokarr = spokarrRaw.filter((b) =>
+    genreLabelsMatch([...(b.categories ?? []), ...(b.genres ?? [])], targetKey)
+  );
+  const abs = absRaw.filter((item) =>
+    genreLabelsMatch(normalizeAbsMetadata(item.media?.metadata).genres, targetKey)
   );
   return { spokarr, abs };
 }

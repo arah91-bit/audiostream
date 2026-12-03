@@ -1189,4 +1189,28 @@ describe('AudioPlayer Now Playing sheet', () => {
     expect(onSelectSeries).toHaveBeenCalledWith("Vatta's War");
     expect(onExpandedChange).toHaveBeenCalledWith(false);
   });
+
+  it('opens paused without calling audio.play() when autoPlay is false', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    );
+
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play');
+
+    render(
+      <AudioPlayer
+        session={makeSession()}
+        preferences={makePreferences()}
+        expanded
+        autoPlay={false}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(playSpy).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('button', { name: 'Play' })
+    ).toBeInTheDocument();
+  });
 });

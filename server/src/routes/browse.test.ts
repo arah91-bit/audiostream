@@ -431,4 +431,111 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     expect(body2.nextOffset).toBe(5);
     expect(searchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('sorts browse category results across the full cached catalog by rating, length, release date, title, and inLibrary', async () => {
+    const config = makeTestConfig();
+    const books = [
+      {
+        asin: 'B001',
+        title: 'Gamma Relay',
+        authors: ['Author A'],
+        minutes: 600,
+        rating: 4.2,
+        release: '2021-05-01',
+        region: 'us',
+      },
+      {
+        asin: 'B002',
+        title: 'Alpha Station',
+        authors: ['Author B'],
+        minutes: 1800,
+        rating: 4.9,
+        release: '2025-11-10',
+        region: 'us',
+        status: { state: 'available', absId: 'abs-alpha' },
+      },
+      {
+        asin: 'B003',
+        title: 'Beta Colony',
+        authors: ['Author C'],
+        minutes: 300,
+        rating: 4.6,
+        release: '2023-02-15',
+        region: 'us',
+      },
+      {
+        asin: 'B004',
+        title: 'Delta Void',
+        authors: ['Author D'],
+        minutes: null,
+        rating: null,
+        release: null,
+        region: 'us',
+      },
+    ];
+
+    const searchMock = vi.fn().mockResolvedValue(books);
+    const spokarrStub = { search: searchMock } as unknown as SpokarrClient;
+    const absStub = {
+      getLibraryItems: vi.fn().mockResolvedValue([]),
+      searchLibrary: vi.fn().mockResolvedValue([]),
+    } as unknown as AbsClient;
+
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+      spokarr: spokarrStub,
+    });
+    apps.push(app);
+
+    const getTitles = async (sortParam: string) => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/browse/categories/sci-fi?sort=${sortParam}`,
+        headers: { cookie: authCookie(config) },
+      });
+      expect(res.statusCode).toBe(200);
+      return (res.json().items as { title: string }[]).map((b) => b.title);
+    };
+
+    expect(await getTitles('rating-desc')).toEqual([
+      'Alpha Station',
+      'Beta Colony',
+      'Gamma Relay',
+      'Delta Void',
+    ]);
+    expect(await getTitles('length-desc')).toEqual([
+      'Alpha Station',
+      'Gamma Relay',
+      'Beta Colony',
+      'Delta Void',
+    ]);
+    expect(await getTitles('length-asc')).toEqual([
+      'Beta Colony',
+      'Gamma Relay',
+      'Alpha Station',
+      'Delta Void',
+    ]);
+    expect(await getTitles('release-desc')).toEqual([
+      'Alpha Station',
+      'Beta Colony',
+      'Gamma Relay',
+      'Delta Void',
+    ]);
+    expect(await getTitles('title-asc')).toEqual([
+      'Alpha Station',
+      'Beta Colony',
+      'Delta Void',
+      'Gamma Relay',
+    ]);
+    expect(await getTitles('in-library')).toEqual([
+      'Alpha Station',
+      'Gamma Relay',
+      'Beta Colony',
+      'Delta Void',
+    ]);
+    // Served from categoryCache across all sort switches without refetching Spokarr
+    expect(searchMock).toHaveBeenCalledTimes(1);
+  });
 });
