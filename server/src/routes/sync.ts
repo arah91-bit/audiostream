@@ -57,6 +57,14 @@ export function registerSyncRoutes(
               typeof body.preferences.autoFinishNearEnd === 'boolean'
                 ? body.preferences.autoFinishNearEnd
                 : undefined,
+            autoDownloadNextOnWifi:
+              typeof body.preferences.autoDownloadNextOnWifi === 'boolean'
+                ? body.preferences.autoDownloadNextOnWifi
+                : undefined,
+            autoRemoveFinishedDownload:
+              typeof body.preferences.autoRemoveFinishedDownload === 'boolean'
+                ? body.preferences.autoRemoveFinishedDownload
+                : undefined,
           },
           body.preferences.updatedAt
         );

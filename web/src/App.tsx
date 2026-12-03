@@ -69,6 +69,11 @@ import {
   writeOfflineSnapshot,
 } from './offline/offlineStore';
 import { flushOfflineSync, offlineSyncRetryDelay } from './offline/syncManager';
+import {
+  isWifiAutoDownloadAllowed,
+  selectNextAutoDownloadItem,
+  type NetworkConnectionLike,
+} from './offline/queueDownloadPolicy';
 import { getStoredTheme, useTheme } from './theme';
 
 const GRAB_SSE_WATCHDOG_MS = 60_000;
@@ -80,6 +85,8 @@ function makeDefaultPreferences(): UserPreferences {
     skipForwardSeconds: 30,
     skipBackSeconds: 15,
     autoFinishNearEnd: true,
+    autoDownloadNextOnWifi: false,
+    autoRemoveFinishedDownload: false,
     updatedAt: 0,
   };
 }
@@ -287,7 +294,12 @@ export function App() {
   savedItemsRef.current = savedItems;
   const queueOverriddenRef = useRef<boolean>(queueOverridden);
   queueOverriddenRef.current = queueOverridden;
+  const preferencesRef = useRef<UserPreferences>(preferences);
+  preferencesRef.current = preferences;
+  const downloadsRef = useRef<OfflineDownloadRecord[]>(downloads);
+  downloadsRef.current = downloads;
   const preGrabbedBookIdsRef = useRef<Set<string>>(new Set());
+  const autoDownloadAttemptedRef = useRef<Set<string>>(new Set());
 
   const handleCancelDownload = useCallback(() => {
     downloadControllerRef.current?.abort();
@@ -313,13 +325,21 @@ export function App() {
     }
   }, []);
 
-  const refreshStorageUsage = useCallback(
-    async (nextDownloads: OfflineDownloadRecord[]) => {
-      const est = await getOfflineStorageEstimate(nextDownloads);
-      setStorageUsage(est);
-    },
-    []
-  );
+  useEffect(() => {
+    if (!user) {
+      setStorageUsage({ totalBytes: 0, downloadCount: 0 });
+      return;
+    }
+    let cancelled = false;
+    void getOfflineStorageEstimate(downloads).then((est) => {
+      if (!cancelled) {
+        setStorageUsage(est);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, downloads]);
 
   const syncControllerRef = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -483,7 +503,6 @@ export function App() {
     }
     setLastPlayedItemId(snap.lastPlayedItemId ?? null);
     setDownloads(snap.downloads);
-    void refreshStorageUsage(snap.downloads);
 
     const pending = readOfflineMutations(user.id);
     setPendingSyncCount(pending.length);
@@ -535,7 +554,7 @@ export function App() {
     }
     void refreshHome();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, loadPreferencesFromServer, refreshStorageUsage, refreshHome]);
+  }, [user, loadPreferencesFromServer, refreshHome]);
 
   useEffect(() => {
     if (!user) return;
@@ -1159,13 +1178,45 @@ export function App() {
     });
   }
 
+  function maybeAutoDownloadNextOnWifi() {
+    if (!user || downloadControllerRef.current) return;
+    if (preferencesRef.current.autoDownloadNextOnWifi !== true) return;
+
+    const nav =
+      typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { connection?: NetworkConnectionLike })
+        : undefined;
+    if (!isWifiAutoDownloadAllowed({ isOnline, connection: nav?.connection })) {
+      return;
+    }
+
+    const currentItemId = sessionRef.current?.libraryItemId ?? null;
+    const prefix = `${currentItemId ?? 'none'}:`;
+    const attemptedForSession = new Set(
+      Array.from(autoDownloadAttemptedRef.current)
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length))
+    );
+    const target = selectNextAutoDownloadItem(queueRef.current, {
+      currentLibraryItemId: currentItemId,
+      downloads: downloadsRef.current,
+      attemptedItemIds: attemptedForSession,
+    });
+    if (!target) return;
+
+    autoDownloadAttemptedRef.current.add(`${prefix}${target.libraryItemId}`);
+    void handleDownloadItem(target.libraryItemId, target.item.book);
+  }
+
   function handleNearEnd() {
     const nextItem = queueRef.current[0];
-    if (!nextItem) return;
-    maybePreGrabBook(
-      nextItem.book,
-      nextItem.edition ?? nextItem.book.defaultEdition
-    );
+    if (nextItem) {
+      maybePreGrabBook(
+        nextItem.book,
+        nextItem.edition ?? nextItem.book.defaultEdition
+      );
+    }
+    maybeAutoDownloadNextOnWifi();
   }
 
   function handleBookEnded() {
@@ -1348,14 +1399,10 @@ export function App() {
         setDownloadProgress,
         controller.signal
       );
-      setDownloads((prev) => {
-        const next = [
-          record,
-          ...prev.filter((d) => d.libraryItemId !== itemId),
-        ];
-        void refreshStorageUsage(next);
-        return next;
-      });
+      setDownloads((prev) => [
+        record,
+        ...prev.filter((d) => d.libraryItemId !== itemId),
+      ]);
       setNotice(`Downloaded "${record.book.title}" for offline playback.`);
       setTimeout(() => setNotice(null), 2500);
     } catch {
@@ -1376,7 +1423,6 @@ export function App() {
     if (!user) return;
     const next = await removeDownloadedItem(user.id, itemId);
     setDownloads(next);
-    void refreshStorageUsage(next);
     setNotice('Removed offline download.');
     setTimeout(() => setNotice(null), 2000);
   }
@@ -1413,20 +1459,40 @@ export function App() {
       continueListening: feed.continueListening.filter((item) => item.id !== itemId),
     };
     setHome(removeFinishedItem);
-    if (!user) return;
+    const activeUserId = userIdRef.current;
+    if (!activeUserId) return;
 
-    const snapshot = readOfflineSnapshot(user.id);
+    const snapshot = readOfflineSnapshot(activeUserId);
+    const shouldAutoRemove = preferencesRef.current.autoRemoveFinishedDownload === true;
+    const hasDownload = snapshot.downloads.some((download) => download.libraryItemId === itemId);
+
+    if (shouldAutoRemove && hasDownload) {
+      writeOfflineSnapshot(activeUserId, {
+        home: removeFinishedItem(snapshot.home),
+      });
+      setDownloads((prev) => prev.filter((download) => download.libraryItemId !== itemId));
+      void removeDownloadedItem(activeUserId, itemId).then((nextDownloads) => {
+        if (userIdRef.current === activeUserId) {
+          setDownloads(nextDownloads);
+        }
+      });
+      return;
+    }
+
     const nextDownloads = snapshot.downloads.map((download) =>
       download.libraryItemId === itemId
         ? { ...download, session: { ...download.session, currentTime: 0, positionUpdatedAt: Date.now() } }
         : download
     );
-    writeOfflineSnapshot(user.id, {
+    writeOfflineSnapshot(activeUserId, {
       home: removeFinishedItem(snapshot.home),
       downloads: nextDownloads,
     });
     setDownloads(nextDownloads);
   }
+
+  const handlePlaybackFinishedRef = useRef(handlePlaybackFinished);
+  handlePlaybackFinishedRef.current = handlePlaybackFinished;
 
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
     const now = Date.now();
@@ -1834,6 +1900,8 @@ export function App() {
     setQueue([]);
     setQueueOverridden(false);
     preGrabbedBookIdsRef.current.clear();
+    autoDownloadAttemptedRef.current.clear();
+    setDownloads([]);
     setActiveGrab(null);
     setSession(null);
     setLivePlayback(null);
@@ -1872,6 +1940,9 @@ export function App() {
             event.sessionId !== currentSession.sessionId)
         )) {
           setLivePlayback({ session: currentSession, event });
+        }
+        if (event.type === 'progress' && event.isFinished) {
+          handlePlaybackFinishedRef.current(event.libraryItemId);
         }
         if (homeTimer === undefined) {
           homeTimer = window.setTimeout(() => {
@@ -2288,7 +2359,12 @@ export function App() {
           isOnline={isOnline}
           downloadProgress={downloadProgress}
           onCancelDownload={handleCancelDownload}
-          onProgressUpdated={() => void refreshHome()}
+          onProgressUpdated={(itemId, update) => {
+            if (update.isFinished) {
+              handlePlaybackFinished(itemId);
+            }
+            void refreshHome();
+          }}
         />
       )}
 

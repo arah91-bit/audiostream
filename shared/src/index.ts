@@ -511,6 +511,8 @@ export interface UserPreferences {
   skipForwardSeconds: number;
   skipBackSeconds: number;
   autoFinishNearEnd?: boolean;
+  autoDownloadNextOnWifi?: boolean;
+  autoRemoveFinishedDownload?: boolean;
   sleepTimer?: SleepTimerPreferences;
   audioProcessing?: AudioProcessingPreferences;
   autoRewind?: AutoRewindPreferences;
@@ -525,6 +527,8 @@ export type UserPreferencesPatch = Partial<
     | 'skipForwardSeconds'
     | 'skipBackSeconds'
     | 'autoFinishNearEnd'
+    | 'autoDownloadNextOnWifi'
+    | 'autoRemoveFinishedDownload'
     | 'sleepTimer'
     | 'audioProcessing'
     | 'autoRewind'

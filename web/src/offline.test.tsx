@@ -574,3 +574,431 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     });
   });
 });
+
+describe('Queue Auto-Download on Wi-Fi & Smart Finished Cleanup', () => {
+  function setNavigatorConnection(connection: Record<string, unknown> | undefined) {
+    const value = connection
+      ? Object.assign(new EventTarget(), connection)
+      : undefined;
+    Object.defineProperty(navigator, 'connection', {
+      configurable: true,
+      value,
+    });
+  }
+
+  afterEach(() => {
+    setNavigatorOnline(true);
+    setNavigatorConnection(undefined);
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('auto-downloads the next owned PlayQueueItem near end on Wi-Fi while avoiding cellular and updates Settings storage usage', async () => {
+    const user = userEvent.setup();
+    const { mockCache } = makeMockCacheStorage();
+    setNavigatorOnline(true);
+    setNavigatorConnection({ type: 'cellular', effectiveType: '4g' });
+    localStorage.clear();
+
+    let prefs: UserPreferences = {
+      theme: 'dark',
+      defaultSpeed: 1,
+      skipForwardSeconds: 30,
+      skipBackSeconds: 15,
+      autoFinishNearEnd: true,
+      autoDownloadNextOnWifi: false,
+      autoRemoveFinishedDownload: false,
+      updatedAt: 1000,
+    };
+
+    const nextBook = {
+      id: 'brandonsanderson::wordsofradiance',
+      title: 'Words of Radiance',
+      subtitle: null,
+      authors: ['Brandon Sanderson'],
+      series: [{ title: 'Mistborn', seq: '2' }],
+      summary: null,
+      coverUrl: '/api/covers/item-2',
+      inLibrary: true,
+      libraryItemId: 'item-2',
+      defaultEdition: {
+        asins: ['B00HWF0MHW'],
+        primaryAsin: 'B00HWF0MHW',
+        title: 'Words of Radiance',
+        narrators: ['Michael Kramer'],
+        isGraphicAudio: false,
+        isUnabridged: true,
+        isUsaRegion: true,
+        releaseDate: '2014-03-04',
+        minutes: 2880,
+        partCount: 1,
+        coverUrl: '/api/covers/item-2',
+        libraryItemId: 'item-2',
+      },
+      editions: [],
+    };
+
+    const liveSession: PlaybackSession = {
+      sessionId: 'sess-live-1',
+      libraryItemId: 'item-1',
+      title: 'Mistborn: The Final Empire',
+      authorName: 'Brandon Sanderson',
+      narratorName: 'Michael Kramer',
+      coverUrl: '/api/covers/item-1',
+      duration: 3600,
+      currentTime: 900,
+      chapters: [{ id: 0, start: 0, end: 3600, title: 'Chapter 1' }],
+      tracks: [
+        {
+          index: 0,
+          ino: 'ino-1',
+          startOffset: 0,
+          duration: 3600,
+          mimeType: 'audio/mp4',
+          streamUrl: '/api/player/stream/item-1/ino-1',
+        },
+      ],
+    };
+
+    const nextDownloadSession: PlaybackSession = {
+      sessionId: 'sess-dl-2',
+      libraryItemId: 'item-2',
+      title: 'Words of Radiance',
+      authorName: 'Brandon Sanderson',
+      narratorName: 'Michael Kramer',
+      coverUrl: '/api/covers/item-2',
+      duration: 7200,
+      currentTime: 0,
+      chapters: [{ id: 0, start: 0, end: 7200, title: 'Chapter 1' }],
+      tracks: [
+        {
+          index: 0,
+          ino: 'ino-2',
+          startOffset: 0,
+          duration: 7200,
+          mimeType: 'audio/mp4',
+          streamUrl: '/api/player/stream/item-2/ino-2',
+          sizeBytes: 2048,
+        },
+      ],
+    };
+
+    const downloadSessionCalls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/me') {
+        return Response.json({ user: { id: 'u1', username: 'alice', type: 'user' } });
+      }
+      if (url === '/api/preferences') {
+        if (init?.method === 'PUT') {
+          const patch = JSON.parse(String(init.body ?? '{}')) as Partial<UserPreferences>;
+          prefs = { ...prefs, ...patch, updatedAt: Date.now() };
+        }
+        return Response.json({ preferences: prefs });
+      }
+      if (url === '/api/saved') return Response.json({ items: [] });
+      if (url === '/api/queue') {
+        return Response.json({
+          items: [
+            {
+              book: nextBook,
+              edition: nextBook.defaultEdition,
+              addedAt: 1000,
+              source: 'manual',
+            },
+          ],
+          overridden: true,
+          updatedAt: 1000,
+        } satisfies PlayQueueState);
+      }
+      if (url === '/api/home') return Response.json(makeHomeFeed());
+      if (url === '/api/player/item-1/play' && init?.method === 'POST') {
+        return Response.json({ session: liveSession });
+      }
+      if (url === '/api/player/item-2/download-session') {
+        downloadSessionCalls.push(url);
+        return Response.json({ session: nextDownloadSession });
+      }
+      if (url === '/api/player/download/item-2/ino-2') {
+        return new Response(new Uint8Array(2048), {
+          status: 200,
+          headers: { 'Content-Type': 'audio/mp4', 'Content-Length': '2048' },
+        });
+      }
+      if (url === '/api/covers/item-2') {
+        return new Response(new Uint8Array([1, 2]), { status: 200 });
+      }
+      return Response.json({});
+    });
+
+    const { container } = render(<App />);
+
+    await screen.findByText('Mistborn: The Final Empire');
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: /auto-download next queued book on wi-fi/i,
+      })
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Home' }));
+    await user.click(screen.getByText('Mistborn: The Final Empire'));
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Mistborn: The Final Empire',
+    });
+    await user.click(within(dialog).getByRole('button', { name: /^Play$/i }));
+
+    const audio = await waitFor(() => {
+      const el = container.querySelector('audio');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    fireEvent.loadedMetadata(audio);
+    fireEvent.play(audio);
+    fireEvent.playing(audio);
+
+    // Near-end on cellular -> must NOT auto-download
+    audio.currentTime = 3300;
+    fireEvent.timeUpdate(audio);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(downloadSessionCalls).toHaveLength(0);
+
+    // Switch to Wi-Fi -> near-end auto-downloads next owned PlayQueueItem
+    setNavigatorConnection({ type: 'wifi' });
+    audio.currentTime = 3310;
+    fireEvent.timeUpdate(audio);
+
+    await waitFor(() => {
+      expect(downloadSessionCalls).toEqual(['/api/player/item-2/download-session']);
+      expect(mockCache.put).toHaveBeenCalledWith(
+        '/api/player/stream/item-2/ino-2',
+        expect.any(Response)
+      );
+    });
+
+    // Settings reflects updated offline storage usage
+    await user.click(screen.getByRole('button', { name: 'Minimize' }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(await screen.findByText(/2\.0 KB used across 1 book/i)).toBeInTheDocument();
+    expect(screen.getByText('Words of Radiance')).toBeInTheDocument();
+  });
+
+  it('removes the OfflineDownloadRecord and frees Cache Storage when marking a LibraryItem finished in BookDetailModal if auto-cleanup is enabled', async () => {
+    const user = userEvent.setup();
+    const { mockCache, store } = makeMockCacheStorage();
+    setNavigatorOnline(true);
+    localStorage.clear();
+
+    let prefs: UserPreferences = {
+      theme: 'dark',
+      defaultSpeed: 1,
+      skipForwardSeconds: 30,
+      skipBackSeconds: 15,
+      autoFinishNearEnd: true,
+      autoDownloadNextOnWifi: false,
+      autoRemoveFinishedDownload: false,
+      updatedAt: 1000,
+    };
+
+    const downloadSession: PlaybackSession = {
+      sessionId: 'sess-dl-99',
+      libraryItemId: 'item-99',
+      title: 'The Way of Kings',
+      authorName: 'Brandon Sanderson',
+      narratorName: 'Michael Kramer',
+      coverUrl: '/api/covers/item-99',
+      duration: 3600,
+      currentTime: 0,
+      chapters: [{ id: 0, start: 0, end: 3600, title: 'Prologue' }],
+      tracks: [
+        {
+          index: 0,
+          ino: 'ino-99',
+          startOffset: 0,
+          duration: 3600,
+          mimeType: 'audio/mp4',
+          streamUrl: '/api/player/stream/item-99/ino-99',
+          sizeBytes: 4096,
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/me') {
+        return Response.json({ user: { id: 'u1', username: 'alice', type: 'user' } });
+      }
+      if (url === '/api/preferences') {
+        if (init?.method === 'PUT') {
+          const patch = JSON.parse(String(init.body ?? '{}')) as Partial<UserPreferences>;
+          prefs = { ...prefs, ...patch, updatedAt: Date.now() };
+        }
+        return Response.json({ preferences: prefs });
+      }
+      if (url === '/api/saved') return Response.json({ items: [] });
+      if (url === '/api/queue') {
+        return Response.json({ items: [], overridden: false, updatedAt: 0 } satisfies PlayQueueState);
+      }
+      if (url === '/api/home') return Response.json(makeHomeFeed());
+      if (url === '/api/player/item-99/download-session') {
+        return Response.json({ session: downloadSession });
+      }
+      if (url === '/api/player/download/item-99/ino-99') {
+        return new Response(new Uint8Array(4096), {
+          status: 200,
+          headers: { 'Content-Type': 'audio/mp4', 'Content-Length': '4096' },
+        });
+      }
+      if (url === '/api/covers/item-99') {
+        return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+      }
+      if (url === '/api/items/item-99/progress/finish' && init?.method === 'POST') {
+        return Response.json({ ok: true, isFinished: true });
+      }
+      return Response.json({});
+    });
+
+    render(<App />);
+
+    // Download The Way of Kings first
+    await user.click(await screen.findByText('The Way of Kings'));
+    const dialog = await screen.findByRole('dialog', { name: 'The Way of Kings' });
+    await user.click(within(dialog).getByRole('button', { name: 'Download' }));
+    await waitFor(() => {
+      expect(store.has('/api/player/stream/item-99/ino-99')).toBe(true);
+    });
+
+    // With auto-cleanup disabled, marking finished keeps the offline copy
+    await user.click(within(dialog).getByRole('button', { name: /Mark Finished/i }));
+    await waitFor(() => {
+      expect(within(dialog).getByText('Marked as finished')).toBeInTheDocument();
+    });
+    expect(store.has('/api/player/stream/item-99/ino-99')).toBe(true);
+
+    // Enable "Remove offline copy when finished" in Settings
+    await user.click(within(dialog).getByRole('button', { name: /close/i }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(await screen.findByText(/4\.0 KB used across 1 book/i)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('checkbox', { name: /remove offline copy when finished/i })
+    );
+
+    // Mark finished again -> removes OfflineDownloadRecord, frees Cache Storage, updates Settings
+    await user.click(screen.getByRole('button', { name: 'Home' }));
+    await user.click(screen.getByText('The Way of Kings'));
+    const reopened = await screen.findByRole('dialog', { name: 'The Way of Kings' });
+    await user.click(within(reopened).getByRole('button', { name: /Mark Finished/i }));
+
+    await waitFor(() => {
+      expect(mockCache.delete).toHaveBeenCalledWith('/api/player/stream/item-99/ino-99');
+      expect(mockCache.delete).toHaveBeenCalledWith('/api/covers/item-99');
+      expect(store.size).toBe(0);
+    });
+
+    await user.click(within(reopened).getByRole('button', { name: /close/i }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(await screen.findByText(/0 B used across 0 books/i)).toBeInTheDocument();
+    expect(screen.queryByText('The Way of Kings')).not.toBeInTheDocument();
+  });
+
+  it('automatically removes the OfflineDownloadRecord and refreshes Settings storage when playback finishes', async () => {
+    const user = userEvent.setup();
+    const { mockCache, store } = makeMockCacheStorage();
+    setNavigatorOnline(true);
+    localStorage.clear();
+
+    const prefs: UserPreferences = {
+      theme: 'dark',
+      defaultSpeed: 1,
+      skipForwardSeconds: 30,
+      skipBackSeconds: 15,
+      autoFinishNearEnd: true,
+      autoDownloadNextOnWifi: false,
+      autoRemoveFinishedDownload: true,
+      updatedAt: 1000,
+    };
+
+    const liveSession: PlaybackSession = {
+      sessionId: 'sess-live-1',
+      libraryItemId: 'item-1',
+      title: 'Mistborn: The Final Empire',
+      authorName: 'Brandon Sanderson',
+      narratorName: 'Michael Kramer',
+      coverUrl: '/api/covers/item-1',
+      duration: 3600,
+      currentTime: 900,
+      chapters: [{ id: 0, start: 0, end: 3600, title: 'Chapter 1' }],
+      tracks: [
+        {
+          index: 0,
+          ino: 'ino-1',
+          startOffset: 0,
+          duration: 3600,
+          mimeType: 'audio/mp4',
+          streamUrl: '/api/player/stream/item-1/ino-1',
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/me') {
+        return Response.json({ user: { id: 'u1', username: 'alice', type: 'user' } });
+      }
+      if (url === '/api/preferences') return Response.json({ preferences: prefs });
+      if (url === '/api/saved') return Response.json({ items: [] });
+      if (url === '/api/queue') {
+        return Response.json({ items: [], overridden: false, updatedAt: 0 } satisfies PlayQueueState);
+      }
+      if (url === '/api/home') return Response.json(makeHomeFeed());
+      if (url === '/api/player/item-1/play' && init?.method === 'POST') {
+        return Response.json({ session: liveSession });
+      }
+      if (url === '/api/player/item-1/download-session') {
+        return Response.json({ session: { ...liveSession, sessionId: 'offline-item-1' } });
+      }
+      if (url === '/api/player/download/item-1/ino-1') {
+        return new Response(new Uint8Array(1024), {
+          status: 200,
+          headers: { 'Content-Type': 'audio/mp4', 'Content-Length': '1024' },
+        });
+      }
+      if (url === '/api/covers/item-1') {
+        return new Response(new Uint8Array([1, 2]), { status: 200 });
+      }
+      return Response.json({});
+    });
+
+    const { container } = render(<App />);
+
+    // Play and download Mistborn
+    await user.click(await screen.findByText('Mistborn: The Final Empire'));
+    const dialog = await screen.findByRole('dialog', { name: 'Mistborn: The Final Empire' });
+    await user.click(within(dialog).getByRole('button', { name: 'Download' }));
+    await waitFor(() => {
+      expect(store.has('/api/player/stream/item-1/ino-1')).toBe(true);
+    });
+    await user.click(within(dialog).getByRole('button', { name: /^Play$/i }));
+
+    const audio = await waitFor(() => {
+      const el = container.querySelector('audio');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.loadedMetadata(audio);
+    fireEvent.play(audio);
+    fireEvent.playing(audio);
+    fireEvent.ended(audio);
+
+    await waitFor(() => {
+      expect(mockCache.delete).toHaveBeenCalledWith('/api/player/stream/item-1/ino-1');
+      expect(mockCache.delete).toHaveBeenCalledWith('/api/covers/item-1');
+      expect(store.size).toBe(0);
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Minimize' }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(await screen.findByText(/0 B used across 0 books/i)).toBeInTheDocument();
+  });
+});

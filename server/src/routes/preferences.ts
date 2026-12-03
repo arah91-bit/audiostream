@@ -58,11 +58,17 @@ function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: stri
     patch.skipBackSeconds = raw.skipBackSeconds;
   }
 
-  if (raw.autoFinishNearEnd !== undefined) {
-    if (typeof raw.autoFinishNearEnd !== 'boolean') {
-      return { error: 'autoFinishNearEnd must be a boolean' };
+  for (const key of [
+    'autoFinishNearEnd',
+    'autoDownloadNextOnWifi',
+    'autoRemoveFinishedDownload',
+  ] as const) {
+    if (raw[key] !== undefined) {
+      if (typeof raw[key] !== 'boolean') {
+        return { error: `${key} must be a boolean` };
+      }
+      patch[key] = raw[key];
     }
-    patch.autoFinishNearEnd = raw.autoFinishNearEnd;
   }
 
   if (raw.sleepTimer !== undefined) {

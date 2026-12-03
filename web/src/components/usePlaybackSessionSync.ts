@@ -186,9 +186,9 @@ export function usePlaybackSessionSync(
       }, interval);
     };
     schedule();
-    connection?.addEventListener('change', schedule);
+    connection?.addEventListener?.('change', schedule);
     return () => {
-      connection?.removeEventListener('change', schedule);
+      connection?.removeEventListener?.('change', schedule);
       window.clearInterval(timer);
     };
   }, [playing, progress]);
