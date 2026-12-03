@@ -24,6 +24,7 @@ import { registerQueueRoutes } from './routes/queue.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
+import { PushbulletAlerts } from './services/pushbullet.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -56,14 +57,16 @@ export async function buildApp(
       config.spokarrAdminUser,
       config.spokarrAdminPass
     );
+  const alerts = new PushbulletAlerts(config.pushbulletApiKey, db);
   const orchestrator = new GrabOrchestrator(
     spokarr,
-    config.pushbulletApiKey,
+    alerts,
     options.grabPollIntervalMs,
     abs
   );
   app.addHook('onClose', async () => {
     orchestrator.close();
+    await alerts.drain();
     db.close();
   });
   const preferencesStore = new PreferencesStore(db);

@@ -60,6 +60,10 @@ export function openDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY (user_id, book_id, job_id)
     );
 
+    CREATE TABLE IF NOT EXISTS delivered_grab_failure_alerts (
+      delivery_key TEXT PRIMARY KEY
+    );
+
     CREATE TABLE IF NOT EXISTS play_queue (
       user_id TEXT NOT NULL,
       book_id TEXT NOT NULL,
