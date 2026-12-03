@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import { SESSION_COOKIE_NAME, unsealSession } from '../lib/cookie.js';
-import { makeAuthGuard, makeSessionRenewal, setSessionCookie } from '../lib/auth-guard.js';
+import { makeAuthGuard, makeSessionRenewal, matchesSessionServer, setSessionCookie } from '../lib/auth-guard.js';
 
 export function registerAuthRoutes(
   app: FastifyInstance,
@@ -42,7 +42,7 @@ export function registerAuthRoutes(
   app.post('/api/auth/logout', async (request, reply) => {
     const raw = request.cookies?.[SESSION_COOKIE_NAME];
     const session = raw && unsealSession(raw, config.sessionSecret);
-    if (session && session.refreshToken) {
+    if (session && session.refreshToken && matchesSessionServer(session, config)) {
       void abs.logout(session.refreshToken).catch(() => {});
     }
     reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });

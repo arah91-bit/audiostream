@@ -18,7 +18,7 @@ export function registerOwnerConfigurationRoutes(
   });
   app.patch('/api/owner/configuration', { preHandler, bodyLimit: 16_384 }, async (request, reply) => {
     try {
-      configuration.update(request.body);
+      await configuration.update(request.body);
       return configuration.view();
     } catch (error) {
       if (!(error instanceof ConfigurationError)) throw error;

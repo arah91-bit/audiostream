@@ -50,6 +50,27 @@ To configure the address from the Docker host, edit `/app/data/config.json` in t
 
 AudioStream applies a valid file edit while it is running. If an edit fails validation, the dashboard and `docker compose logs audiostream` show which file and setting need attention. The last valid configuration stays in use across restarts. Keep the hidden last-valid files with the rest of the data directory when backing it up.
 
+## Connect Audiobookshelf
+
+In the owner dashboard, enter the Audiobookshelf URL as seen by the AudioStream container and the audiobook library ID. The library ID is the part after `/library/` in the Audiobookshelf web address when you open that library. Use an Audiobookshelf API key for a user who can read the selected library. AudioStream uses that key to verify the connection when you save and to check its status afterward. Listeners use their own Audiobookshelf accounts for playback and progress.
+
+From the Docker host, add `absUrl` and `absLibraryId` to `/app/data/config.json` in the mounted data directory. Add `absApiKey` to `/app/data/secrets.json` and restrict it to the account running AudioStream (`chmod 600`). Keep other entries in both JSON objects.
+
+```json
+{
+  "absUrl": "http://audiobookshelf:80",
+  "absLibraryId": "your-library-id"
+}
+```
+
+```json
+{
+  "absApiKey": "your-audiobookshelf-api-key"
+}
+```
+
+The selected library must contain audiobooks. If verification fails, check the file and setting reported in the dashboard or in `docker compose logs audiostream`.
+
 ## Upgrade when you choose
 
 The setup dashboard shows the version served by the running container. To upgrade, change the `image` tag in your Compose file to the version you want and run:

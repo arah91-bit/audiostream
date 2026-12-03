@@ -183,3 +183,65 @@ it('keeps listener login and renewal usable over an explicitly configured HTTP L
   const secure = await app.inject({ url: '/api/auth/me', headers: { cookie, 'x-forwarded-proto': 'https' } });
   expect(secure.cookies[0]?.secure).toBe(true);
 });
+
+it('verifies the owner-selected audiobook library and keeps listener playback and progress on the listener account', async () => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const url = '/api/owner/configuration';
+  const absUrl = 'http://books.test/shelf';
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const authorization = new Headers(init?.headers).get('authorization');
+    switch (String(input)) {
+      case absUrl + '/api/libraries/audiobooks':
+        expect(authorization).toBe('Bearer owner-check');
+        return Response.json({ id: 'audiobooks', mediaType: 'book' });
+      case absUrl + '/api/libraries/podcasts':
+        expect(authorization).toBe('Bearer owner-check');
+        return Response.json({ id: 'podcasts', mediaType: 'podcast' });
+      case absUrl + '/login':
+        expect(JSON.parse(String(init?.body))).toEqual({ username: 'listener', password: 'password' });
+        return Response.json({ user: { id: 'listener-1', username: 'listener', type: 'user', token: 'listener-token' } });
+      case absUrl + '/api/items/book-1/play':
+        expect(authorization).toBe('Bearer listener-token');
+        return Response.json({ id: 'play-1', libraryItemId: 'book-1', audioTracks: [], chapters: [], duration: 100, currentTime: 0 });
+      case absUrl + '/api/me/progress/book-1':
+        expect(authorization).toBe('Bearer listener-token');
+        return new Response(null, { status: 204 });
+      default:
+        throw new Error('Unexpected upstream request: ' + String(input));
+    }
+  });
+  const save = await app.inject({
+    method: 'PATCH', url, headers,
+    payload: { absUrl, absLibraryId: 'audiobooks', absApiKey: 'owner-check' },
+  });
+  expect(save.statusCode).toBe(200);
+  expect(save.json()).toMatchObject({
+    settings: { absUrl, absLibraryId: 'audiobooks' },
+    secretsConfigured: { absApiKey: true },
+    connections: { audiobookshelf: { status: 'connected' } },
+  });
+  expect(save.body).not.toContain('owner-check');
+  expect(readFileSync(join(directory, 'config.json'), 'utf8')).not.toContain('owner-check');
+  expect(JSON.parse(readFileSync(join(directory, 'secrets.json'), 'utf8'))).toMatchObject({ absApiKey: 'owner-check' });
+
+  writeFileSync(join(directory, 'config.json'), JSON.stringify({ absUrl, absLibraryId: 'podcasts' }));
+  await expect.poll(async () => (await app.inject({ url, headers })).json(), { timeout: 3000 }).toMatchObject({
+    settings: { absLibraryId: 'audiobooks' },
+    diagnostic: { setting: 'absLibraryId', message: expect.stringContaining('podcast') },
+  });
+
+  const login = await app.inject({
+    method: 'POST', url: '/api/auth/login',
+    payload: { username: 'listener', password: 'password' },
+  });
+  expect(login.statusCode).toBe(200);
+  const listener = { cookie: SESSION_COOKIE_NAME + '=' + login.cookies[0]!.value };
+  expect((await app.inject({ method: 'POST', url: '/api/player/book-1/play', headers: listener })).statusCode).toBe(200);
+  expect((await app.inject({
+    method: 'POST', url: '/api/items/book-1/progress', headers: listener,
+    payload: { currentTime: 27, duration: 100 },
+  })).statusCode).toBe(200);
+  expect(fetch).toHaveBeenCalledWith(absUrl + '/api/me/progress/book-1', expect.objectContaining({
+    method: 'PATCH', body: expect.stringContaining('"currentTime":27'),
+  }));
+});
