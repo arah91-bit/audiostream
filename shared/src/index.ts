@@ -400,6 +400,86 @@ export const DEFAULT_AUDIO_PROCESSING: AudioProcessingSettings = {
   voiceEq: 'off',
 };
 
+export interface AutoRewindPreferences {
+  enabled: boolean;
+  minRewindSeconds: number;
+  maxRewindSeconds: number;
+  activationDelaySeconds: number;
+  chapterBarrier: boolean;
+}
+
+export const DEFAULT_AUTO_REWIND_PREFERENCES: AutoRewindPreferences = {
+  enabled: true,
+  minRewindSeconds: 2,
+  maxRewindSeconds: 30,
+  activationDelaySeconds: 5,
+  chapterBarrier: true,
+};
+
+const AUTO_REWIND_SATURATION_SECONDS = 1800;
+
+export interface AutoRewindInput {
+  currentTime: number;
+  pauseDurationMs: number;
+  preferences: AutoRewindPreferences;
+  chapterStart?: number | null;
+  manualSeekWhilePaused?: boolean;
+}
+
+export interface AutoRewindResult {
+  rewindSeconds: number;
+  targetTime: number;
+}
+
+/**
+ * Computes the smart auto-rewind interval and clamped target position when resuming playback.
+ */
+export function computeAutoRewind({
+  currentTime,
+  pauseDurationMs,
+  preferences,
+  chapterStart,
+  manualSeekWhilePaused = false,
+}: AutoRewindInput): AutoRewindResult {
+  const safeCurrent = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
+  if (
+    !preferences.enabled ||
+    manualSeekWhilePaused ||
+    !Number.isFinite(pauseDurationMs) ||
+    pauseDurationMs <= 0
+  ) {
+    return { rewindSeconds: 0, targetTime: safeCurrent };
+  }
+
+  const pauseSeconds = pauseDurationMs / 1000;
+  const delaySeconds = Math.max(0, preferences.activationDelaySeconds);
+  if (pauseSeconds < delaySeconds) {
+    return { rewindSeconds: 0, targetTime: safeCurrent };
+  }
+
+  const minRewind = Math.max(0, preferences.minRewindSeconds);
+  const maxRewind = Math.max(minRewind, preferences.maxRewindSeconds);
+  const elapsedPastDelay = Math.max(0, pauseSeconds - delaySeconds);
+  const factor = Math.min(
+    1,
+    Math.log1p(elapsedPastDelay) / Math.log1p(AUTO_REWIND_SATURATION_SECONDS)
+  );
+  const rawRewind = minRewind + (maxRewind - minRewind) * factor;
+  const floor =
+    preferences.chapterBarrier &&
+    chapterStart !== null &&
+    chapterStart !== undefined &&
+    Number.isFinite(chapterStart) &&
+    safeCurrent >= chapterStart
+      ? Math.max(0, chapterStart)
+      : 0;
+  const targetTime = Math.max(floor, safeCurrent - rawRewind);
+  return {
+    rewindSeconds: Math.max(0, safeCurrent - targetTime),
+    targetTime,
+  };
+}
+
 export interface UserPreferences {
   theme: ThemeMode;
   defaultSpeed: number;
@@ -408,13 +488,21 @@ export interface UserPreferences {
   autoFinishNearEnd?: boolean;
   sleepTimer?: SleepTimerPreferences;
   audioProcessing?: AudioProcessingPreferences;
+  autoRewind?: AutoRewindPreferences;
   updatedAt: number;
 }
 
 export type UserPreferencesPatch = Partial<
   Pick<
     UserPreferences,
-    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds' | 'autoFinishNearEnd' | 'sleepTimer' | 'audioProcessing'
+    | 'theme'
+    | 'defaultSpeed'
+    | 'skipForwardSeconds'
+    | 'skipBackSeconds'
+    | 'autoFinishNearEnd'
+    | 'sleepTimer'
+    | 'audioProcessing'
+    | 'autoRewind'
   >
 >;
 

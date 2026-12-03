@@ -598,6 +598,53 @@ describe('App phone-first shell, navigation, and themes', () => {
     });
   });
 
+  it('configures and saves smart auto-rewind settings from Settings', async () => {
+    const { fetchMock, getPrefs } = stubApiFetch();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Continue Listening' });
+    await user.click(screen.getByRole('button', { name: /^settings$/i }));
+
+    const minInput = screen.getByLabelText('Minimum rewind (seconds)');
+    const maxInput = screen.getByLabelText('Maximum rewind (seconds)');
+    const delayInput = screen.getByLabelText('Activation delay (seconds)');
+    const barrierToggle = screen.getByRole('checkbox', { name: /stay within current chapter/i });
+
+    expect(screen.getByRole('checkbox', { name: /auto-rewind on resume/i })).toBeChecked();
+    expect(barrierToggle).toBeChecked();
+
+    fireEvent.change(minInput, { target: { value: '4' } });
+    fireEvent.change(maxInput, { target: { value: '45' } });
+    fireEvent.change(delayInput, { target: { value: '12' } });
+    await user.click(barrierToggle);
+    await user.click(screen.getByRole('button', { name: 'Save auto-rewind settings' }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/preferences',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({
+            autoRewind: {
+              enabled: true,
+              minRewindSeconds: 4,
+              maxRewindSeconds: 45,
+              activationDelaySeconds: 12,
+              chapterBarrier: false,
+            },
+          }),
+        })
+      );
+    });
+    expect(getPrefs().autoRewind).toEqual({
+      enabled: true,
+      minRewindSeconds: 4,
+      maxRewindSeconds: 45,
+      activationDelaySeconds: 12,
+      chapterBarrier: false,
+    });
+  });
+
   it('renders a 5-slot bottom navigation bar and switches between Home, Browse, Saved, and Settings', async () => {
     stubApiFetch();
     const user = userEvent.setup();

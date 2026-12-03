@@ -20,6 +20,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  computeAutoRewind,
+  DEFAULT_AUTO_REWIND_PREFERENCES,
   DEFAULT_SLEEP_TIMER_PREFERENCES,
   isAtPlaybackEnd,
   HLS_MIME_TYPE,
@@ -91,6 +93,16 @@ interface Props {
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const CLOSING_CHAPTER = /^(?:chapter \d+\s*[:.-]\s*)?(?:(?:closing|end(?:ing)?|final)\s+)?(?:credits?|outro)\b/i;
 
+function findChapterIndex(chapters: PlaybackSession['chapters'], time: number): number {
+  if (chapters.length === 0) return -1;
+  const idx = chapters.findIndex((c) => time >= c.start && time < c.end);
+  if (idx >= 0) return idx;
+  if (time >= chapters[chapters.length - 1].end) {
+    return chapters.length - 1;
+  }
+  return 0;
+}
+
 function shouldAutoFinish(session: PlaybackSession, time: number) {
   const lastChapter = session.chapters.at(-1);
   const inClosingChapter =
@@ -151,6 +163,7 @@ export function AudioPlayer({
 
   const skipBackSeconds = preferences?.skipBackSeconds ?? 15;
   const sleepPreferences = preferences?.sleepTimer ?? DEFAULT_SLEEP_TIMER_PREFERENCES;
+  const autoRewindPreferences = preferences?.autoRewind ?? DEFAULT_AUTO_REWIND_PREFERENCES;
   const skipForwardSeconds = preferences?.skipForwardSeconds ?? 30;
   const audioPreferences = preferences?.audioProcessing ?? DEFAULT_AUDIO_PROCESSING_PREFERENCES;
   const audioSettings = bookAudioOverride(audioPreferences, session.libraryItemId) ?? audioPreferences.defaults;
@@ -200,6 +213,8 @@ export function AudioPlayer({
   const resumeRequestRef = useRef<AbortController | null>(null);
   const playAfterSeekRef = useRef(false);
   const checkedPositionRef = useRef<{ revision: number; at: number } | null>(null);
+  const pausedAtMsRef = useRef<number | null>(null);
+  const manualSeekWhilePausedRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -327,17 +342,10 @@ export function AudioPlayer({
   sourceRef.current = activeTrack?.streamUrl;
   const hlsStartedRef = useRef(false);
 
-  const activeChapterIndex = useMemo(() => {
-    if (session.chapters.length === 0) return -1;
-    const idx = session.chapters.findIndex(
-      (c) => globalTime >= c.start && globalTime < c.end
-    );
-    if (idx >= 0) return idx;
-    if (globalTime >= session.chapters[session.chapters.length - 1].end) {
-      return session.chapters.length - 1;
-    }
-    return 0;
-  }, [globalTime, session.chapters]);
+  const activeChapterIndex = useMemo(
+    () => findChapterIndex(session.chapters, globalTime),
+    [globalTime, session.chapters]
+  );
 
   const activeChapter =
     activeChapterIndex >= 0 ? session.chapters[activeChapterIndex] : null;
@@ -441,6 +449,8 @@ export function AudioPlayer({
       !shouldAdoptServerAtCachedStart(progress.getPosition(), remote) ||
       isAtPlaybackEnd(remote.currentTime, session.duration)) return false;
 
+    pausedAtMsRef.current = null;
+    manualSeekWhilePausedRef.current = false;
     const { clamped, trackChanged } = setAudioPosition(remote.currentTime);
     if (trackChanged) remoteTrackChangeRef.current = true;
     const position = { currentTime: clamped, lastUpdate: remote.lastUpdate };
@@ -450,6 +460,9 @@ export function AudioPlayer({
   }
 
   function seekToGlobal(targetTime: number) {
+    if (pausedAtMsRef.current !== null || audioRef.current?.paused || !playing) {
+      manualSeekWhilePausedRef.current = true;
+    }
     playAfterSeekRef.current = false;
     refreshPosition();
     progress.stop();
@@ -569,6 +582,32 @@ export function AudioPlayer({
       // A second tap after browser autoplay rejection must keep its user gesture.
       checkedPositionRef.current = { revision: progress.getPosition().revision, at: Date.now() };
     }
+    if (!playAfterSeekRef.current && pausedAtMsRef.current !== null) {
+      const pauseDurationMs = Math.max(0, Date.now() - pausedAtMsRef.current);
+      const currentPos =
+        activeTrack && pendingSeekRef.current === null && !audio.seeking
+          ? activeTrack.startOffset + audio.currentTime
+          : globalTime;
+      const chapterIndex = findChapterIndex(session.chapters, currentPos);
+      const chapter = chapterIndex >= 0 ? session.chapters[chapterIndex] : null;
+      const { rewindSeconds, targetTime } = computeAutoRewind({
+        currentTime: currentPos,
+        pauseDurationMs,
+        preferences: autoRewindPreferences,
+        chapterStart: chapter?.start ?? null,
+        manualSeekWhilePaused: manualSeekWhilePausedRef.current,
+      });
+      pausedAtMsRef.current = null;
+      manualSeekWhilePausedRef.current = false;
+      if (rewindSeconds > 0) {
+        refreshPosition();
+        const { clamped, trackChanged } = setAudioPosition(targetTime);
+        progress.recordPosition(clamped, audio.playbackRate);
+        if (trackChanged) {
+          playAfterSeekRef.current = true;
+        }
+      }
+    }
     if (!playAfterSeekRef.current) await playAudio();
   }
 
@@ -586,6 +625,8 @@ export function AudioPlayer({
   useEffect(() => {
     setGlobalTime(session.currentTime);
     setPlaybackError(false);
+    pausedAtMsRef.current = null;
+    manualSeekWhilePausedRef.current = false;
     const audio = audioRef.current;
     const initialTrack = session.tracks.find((track) =>
       session.currentTime >= track.startOffset && session.currentTime < track.startOffset + track.duration
@@ -880,6 +921,8 @@ export function AudioPlayer({
         onPlay={() => {
           if (fallbackRequestRef.current) return;
           sleepRewoundRef.current = false;
+          pausedAtMsRef.current = null;
+          manualSeekWhilePausedRef.current = false;
           if (!continuingTrackRef.current) sleep.beginPlayback();
           continuingTrackRef.current = false;
           checkedPositionRef.current = null;
@@ -906,7 +949,13 @@ export function AudioPlayer({
           refreshPosition();
           progress.stop();
           setPlaying(false);
-          if (!audio.ended && !sleepRewoundRef.current) void progress.pause();
+          if (!audio.ended && !sleepRewoundRef.current) {
+            if (pausedAtMsRef.current === null) {
+              pausedAtMsRef.current = Date.now();
+              manualSeekWhilePausedRef.current = false;
+            }
+            void progress.pause();
+          }
         }}
         onEnded={() => {
           if (fallbackRequestRef.current) return;
