@@ -160,6 +160,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('removes obsolete AudioStream caches during activation and preserves other caches', async () => {
+  vi.stubGlobal('caches', createCacheStorage());
+  vi.stubGlobal('indexedDB', createIndexedDb());
+
+  const currentCaches = [
+    'audiostream-shell-v1',
+    'audiostream-audio-v1',
+    'audiostream-audio-v2:u1',
+    'audiostream-audio-v2:u2',
+    'sibling-app-shell-v1',
+    'audiostream-shell-tools-v1',
+    'audiostream-audio-tools-v1',
+  ];
+  await Promise.all(
+    [...currentCaches, 'audiostream-shell-v0', 'audiostream-audio-v0'].map((name) =>
+      caches.open(name)
+    )
+  );
+
+  await startWorker(fetch).ready();
+
+  expect(new Set(await caches.keys())).toEqual(new Set(currentCaches));
+});
+
 it('uses only the active listener’s cached media and preserves another download of the same book', async () => {
   vi.stubGlobal('Blob', Blob);
   vi.stubGlobal('caches', createCacheStorage());
