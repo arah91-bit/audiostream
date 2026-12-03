@@ -500,4 +500,79 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
     });
   });
+
+  it('pins and unpins SavedBooks in SQLite and orders pinned favorites first in GET /api/saved', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+
+    const aliceCookie = authCookie(config, 'alice-id', 'alice');
+    const bookOne = makeBook({ id: 'book-1', title: 'First Book' });
+    const bookTwo = makeBook({ id: 'book-2', title: 'Second Book' });
+
+    const unauth = await app.inject({
+      method: 'PATCH',
+      url: `/api/saved/${encodeURIComponent(bookOne.id)}/pin`,
+      payload: { pinned: true },
+    });
+    expect(unauth.statusCode).toBe(401);
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/saved',
+      headers: { cookie: aliceCookie },
+      payload: { book: bookOne },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/saved',
+      headers: { cookie: aliceCookie },
+      payload: { book: bookTwo },
+    });
+
+    const missingRes = await app.inject({
+      method: 'PATCH',
+      url: '/api/saved/unknown-book/pin',
+      headers: { cookie: aliceCookie },
+      payload: { pinned: true },
+    });
+    expect(missingRes.statusCode).toBe(404);
+
+    const pinRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/saved/${encodeURIComponent(bookOne.id)}/pin`,
+      headers: { cookie: aliceCookie },
+      payload: { pinned: true },
+    });
+    expect(pinRes.statusCode).toBe(200);
+    expect(pinRes.json().item).toMatchObject({
+      id: bookOne.id,
+      isPinned: true,
+    });
+    expect(typeof pinRes.json().item.pinnedAt).toBe('number');
+
+    const listedPinned = await app.inject({
+      method: 'GET',
+      url: '/api/saved',
+      headers: { cookie: aliceCookie },
+    });
+    expect(listedPinned.json().items.map((i: { id: string }) => i.id)).toEqual([
+      bookOne.id,
+      bookTwo.id,
+    ]);
+
+    const unpinRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/saved/${encodeURIComponent(bookOne.id)}/pin`,
+      headers: { cookie: aliceCookie },
+      payload: { pinned: false },
+    });
+    expect(unpinRes.statusCode).toBe(200);
+    expect(unpinRes.json().item).toMatchObject({
+      id: bookOne.id,
+      isPinned: false,
+      pinnedAt: null,
+    });
+  });
 });

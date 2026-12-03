@@ -918,6 +918,25 @@ describe('AudioPlayer Now Playing sheet', () => {
     expect(screen.getByLabelText(/book progress/i)).toBeInTheDocument();
   });
 
+  it('orders chapters naturally so "Chapter 2" precedes "Chapter 10" in the Chapters drawer', async () => {
+    const user = userEvent.setup();
+    const session = makeSession({
+      chapters: [
+        { id: 1, start: 0, end: 100, title: 'Chapter 1' },
+        { id: 10, start: 900, end: 1000, title: 'Chapter 10' },
+        { id: 2, start: 100, end: 200, title: 'Chapter 2' },
+      ],
+    });
+
+    render(<AudioPlayer session={session} onClose={vi.fn()} expanded />);
+    await user.click(screen.getByRole('button', { name: /^chapters$/i }));
+
+    const labels = screen
+      .getAllByRole('button', { name: /^Chapter \d+/ })
+      .map((btn) => btn.querySelector('span')?.textContent?.trim());
+    expect(labels).toEqual(['Chapter 1', 'Chapter 2', 'Chapter 10']);
+  });
+
   it('synchronizes Media Session metadata, playbackState, and action handlers with active session', async () => {
     vi.stubGlobal(
       'fetch',

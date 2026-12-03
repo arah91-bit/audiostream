@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Download,
+  EyeOff,
   ListPlus,
   Loader2,
   Play,
@@ -69,6 +70,7 @@ interface Props {
     itemId: string,
     update: { isFinished: boolean }
   ) => void;
+  onRemovedFromContinueListening?: (itemId: string) => void;
 }
 
 export function BookDetailModal({
@@ -97,12 +99,13 @@ export function BookDetailModal({
   offlineChapters,
   offlineTracks,
   onProgressUpdated,
+  onRemovedFromContinueListening,
 }: Props) {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [showNotes, setShowNotes] = useState(false);
-  const [progressBusy, setProgressBusy] = useState<'finish' | 'reset' | null>(
-    null
-  );
+  const [progressBusy, setProgressBusy] = useState<
+    'finish' | 'reset' | 'hide' | null
+  >(null);
   const [progressNotice, setProgressNotice] = useState<string | null>(null);
   const [progressError, setProgressError] = useState<string | null>(null);
 
@@ -133,7 +136,7 @@ export function BookDetailModal({
     }
   }
 
-  async function handleProgressAction(action: 'finish' | 'reset') {
+  async function handleProgressAction(action: 'finish' | 'reset' | 'hide') {
     if (!resolvedItemId || progressBusy) return;
     setProgressBusy(action);
     setProgressNotice(null);
@@ -143,10 +146,14 @@ export function BookDetailModal({
         await api.markFinished(resolvedItemId);
         setProgressNotice('Marked as finished');
         onProgressUpdated?.(resolvedItemId, { isFinished: true });
-      } else {
+      } else if (action === 'reset') {
         await api.resetProgress(resolvedItemId);
         setProgressNotice('Progress reset');
         onProgressUpdated?.(resolvedItemId, { isFinished: false });
+      } else {
+        await api.removeFromContinueListening(resolvedItemId);
+        setProgressNotice('Removed from Continue Listening');
+        onRemovedFromContinueListening?.(resolvedItemId);
       }
     } catch (err) {
       setProgressError(
@@ -422,6 +429,19 @@ export function BookDetailModal({
                     <RotateCcw className="w-3.5 h-3.5" />
                   )}
                   Reset Progress
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleProgressAction('hide')}
+                  disabled={progressBusy !== null}
+                  className="col-span-2 flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] py-2.5 px-3 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)]/40 disabled:opacity-50 transition cursor-pointer"
+                >
+                  {progressBusy === 'hide' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  )}
+                  Remove from Continue Listening
                 </button>
               </div>
             )}

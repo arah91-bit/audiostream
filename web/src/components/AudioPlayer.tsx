@@ -32,6 +32,7 @@ import {
   HLS_MIME_TYPE,
   parseSeriesLabel,
   shouldAdoptServerAtCachedStart,
+  sortChaptersNaturally,
   type AudioBookmark,
   type AudioProcessingPreferences,
   type AudioTrack,
@@ -182,8 +183,12 @@ function findChapterIndex(chapters: PlaybackSession['chapters'], time: number): 
   return 0;
 }
 
-function shouldAutoFinish(session: PlaybackSession, time: number) {
-  const lastChapter = session.chapters.at(-1);
+function shouldAutoFinish(
+  chapters: PlaybackSession['chapters'],
+  duration: number,
+  time: number
+) {
+  const lastChapter = chapters.at(-1);
   const inClosingChapter =
     lastChapter &&
     time >= lastChapter.start &&
@@ -192,8 +197,8 @@ function shouldAutoFinish(session: PlaybackSession, time: number) {
   return (
     time > 0 &&
     (inClosingChapter ||
-      (session.duration > 0 &&
-        session.duration - time <= Math.min(60, session.duration * 0.02)))
+      (duration > 0 &&
+        duration - time <= Math.min(60, duration * 0.02)))
   );
 }
 
@@ -530,13 +535,18 @@ export function AudioPlayer({
   sourceRef.current = activeTrack?.streamUrl;
   const hlsStartedRef = useRef(false);
 
+  const chapters = useMemo(
+    () => sortChaptersNaturally(session.chapters),
+    [session.chapters]
+  );
+
   const activeChapterIndex = useMemo(
-    () => findChapterIndex(session.chapters, globalTime),
-    [globalTime, session.chapters]
+    () => findChapterIndex(chapters, globalTime),
+    [globalTime, chapters]
   );
 
   const activeChapter =
-    activeChapterIndex >= 0 ? session.chapters[activeChapterIndex] : null;
+    activeChapterIndex >= 0 ? chapters[activeChapterIndex] : null;
 
   const chaptersPanelVisible = expanded && (isWide ? sideTab === 'chapters' : showChapters);
   useEffect(() => {
@@ -584,13 +594,18 @@ export function AudioPlayer({
     playing,
     refreshPosition,
     onOfflineProgress,
-    (time) => preferences?.autoFinishNearEnd !== false && shouldAutoFinish(session, time),
+    (time) => preferences?.autoFinishNearEnd !== false && shouldAutoFinish(chapters, session.duration, time),
     onFinished
+  );
+
+  const sleepSession = useMemo(
+    () => ({ ...session, chapters }),
+    [session, chapters]
   );
 
   const sleep = useSleepTimer({
     audioRef,
-    session: requestedSession,
+    session: sleepSession,
     position: globalTime,
     chapterIndex: activeChapterIndex,
     playing: playing || reconnecting,
@@ -872,8 +887,8 @@ export function AudioPlayer({
         activeTrack && pendingSeekRef.current === null && !audio.seeking
           ? activeTrack.startOffset + audio.currentTime
           : globalTime;
-      const chapterIndex = findChapterIndex(session.chapters, currentPos);
-      const chapter = chapterIndex >= 0 ? session.chapters[chapterIndex] : null;
+      const chapterIndex = findChapterIndex(chapters, currentPos);
+      const chapter = chapterIndex >= 0 ? chapters[chapterIndex] : null;
       const { rewindSeconds, targetTime } = computeAutoRewind({
         currentTime: currentPos,
         pauseDurationMs,
@@ -1153,15 +1168,15 @@ export function AudioPlayer({
       seekToGlobal(activeChapter.start);
       return;
     }
-    seekToGlobal(session.chapters[activeChapterIndex - 1].start);
+    seekToGlobal(chapters[activeChapterIndex - 1].start);
   }
 
   function handleNextChapter() {
     if (
       activeChapterIndex >= 0 &&
-      activeChapterIndex < session.chapters.length - 1
+      activeChapterIndex < chapters.length - 1
     ) {
-      seekToGlobal(session.chapters[activeChapterIndex + 1].start);
+      seekToGlobal(chapters[activeChapterIndex + 1].start);
     }
   }
 
@@ -1456,7 +1471,7 @@ export function AudioPlayer({
                 <AudioBookmarkRow
                   key={bookmark.time}
                   bookmark={bookmark}
-                  chapter={session.chapters.find((chapter) => bookmark.time >= chapter.start && bookmark.time < chapter.end)}
+                  chapter={chapters.find((chapter) => bookmark.time >= chapter.start && bookmark.time < chapter.end)}
                   previewing={bookmarkPreview.time === bookmark.time}
                   onPreview={() => bookmarkPreview.toggle(bookmark.time)}
                   onJump={() => {
@@ -1496,10 +1511,10 @@ export function AudioPlayer({
     return (
       <div className="space-y-1.5">
         <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
-          Chapters ({session.chapters.length})
+          Chapters ({chapters.length})
         </h3>
         <ChapterList
-          chapters={session.chapters}
+          chapters={chapters}
           tracks={session.tracks}
           partCount={session.partCount}
           activeChapterId={activeChapter?.id ?? null}
@@ -1968,7 +1983,7 @@ export function AudioPlayer({
                   <button
                     type="button"
                     onClick={handlePreviousChapter}
-                    disabled={session.chapters.length === 0}
+                    disabled={chapters.length === 0}
                     className="p-2.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
                     aria-label="Previous chapter"
                   >
@@ -2021,7 +2036,7 @@ export function AudioPlayer({
                     onClick={handleNextChapter}
                     disabled={
                       activeChapterIndex < 0 ||
-                      activeChapterIndex >= session.chapters.length - 1
+                      activeChapterIndex >= chapters.length - 1
                     }
                     className="p-2.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
                     aria-label="Next chapter"
@@ -2328,7 +2343,7 @@ export function AudioPlayer({
                     >
                       {(
                         [
-                          { id: 'chapters', label: `Chapters (${session.chapters.length})` },
+                          { id: 'chapters', label: `Chapters (${chapters.length})` },
                           { id: 'queue', label: queue.length > 0 ? `Queue (${queue.length})` : 'Queue' },
                           { id: 'bookmarks', label: 'Bookmarks' },
                           { id: 'notes', label: 'Notes' },
@@ -2399,10 +2414,10 @@ export function AudioPlayer({
           speed={speed}
           sleepLabel={sleepLabel}
           sleepActive={sleep.timer !== null}
-          hasChapters={session.chapters.length > 0}
+          hasChapters={chapters.length > 0}
           canNextChapter={
             activeChapterIndex >= 0 &&
-            activeChapterIndex < session.chapters.length - 1
+            activeChapterIndex < chapters.length - 1
           }
           onTogglePlay={togglePlay}
           onSkipBack={() => seekToGlobal(globalTime - skipBackSeconds)}

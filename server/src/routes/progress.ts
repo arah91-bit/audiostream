@@ -128,6 +128,25 @@ export function registerProgressRoutes(
       )
   );
 
+  app.post<{ Params: { itemId: string } }>(
+    '/api/items/:itemId/progress/remove-from-continue-listening',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      try {
+        await abs.removeFromContinueListening(
+          request.session!.absToken,
+          request.params.itemId
+        );
+        return { ok: true };
+      } catch (err) {
+        request.log.error(err, 'Failed to remove item from Continue Listening');
+        return reply
+          .code(502)
+          .send({ error: 'Failed to remove from Continue Listening' });
+      }
+    }
+  );
+
   app.post<{
     Params: { itemId: string };
     Body: {

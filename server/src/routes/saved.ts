@@ -44,6 +44,26 @@ export function registerSavedRoutes(
     }
   );
 
+  app.patch<{ Params: { bookId: string }; Body: { pinned?: unknown } }>(
+    '/api/saved/:bookId/pin',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const bookId = decodeURIComponent(request.params.bookId);
+      if (!bookId) {
+        return reply.code(400).send({ error: 'bookId is required' });
+      }
+      if (typeof request.body?.pinned !== 'boolean') {
+        return reply.code(400).send({ error: 'pinned boolean is required' });
+      }
+      const userId = request.session!.user.id;
+      const item = store.setPinned(userId, bookId, request.body.pinned);
+      if (!item) {
+        return reply.code(404).send({ error: 'Saved book not found' });
+      }
+      return { item };
+    }
+  );
+
   app.delete<{ Params: { bookId: string } }>(
     '/api/saved/:bookId',
     { preHandler: requireAuth },

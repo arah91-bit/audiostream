@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
-import type { AbsClient } from '../clients/abs.js';
+import { AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
@@ -141,5 +141,65 @@ describe('progress proxy routes (app.inject + stubbed AbsClient)', () => {
 
     expect(res.statusCode).toBe(502);
     expect(res.json()).toEqual({ error: 'Failed to update progress' });
+  });
+
+  it('removes an owned LibraryItem from Continue Listening via ABS GET /api/me/progress/:id/remove-from-continue-listening', async () => {
+    const config = makeTestConfig();
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ id: 'u1' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const abs = new AbsClient(config.absUrl, config.absLibraryId);
+      const app = await buildApp({
+        config,
+        db: openDatabase(':memory:'),
+        abs,
+      });
+      apps.push(app);
+
+      const unauth = await app.inject({
+        method: 'POST',
+        url: '/api/items/item-42/progress/remove-from-continue-listening',
+      });
+      expect(unauth.statusCode).toBe(401);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/items/item-42/progress/remove-from-continue-listening',
+        headers: { cookie: authCookie(config, 'user-1') },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ ok: true });
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://abs.test/api/me/progress/item-42/remove-from-continue-listening',
+        expect.objectContaining({
+          method: 'GET',
+          headers: expect.objectContaining({ Authorization: 'Bearer token-user-1' }),
+        })
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('returns 502 when ABS remove-from-continue-listening fails', async () => {
+    const config = makeTestConfig();
+    const removeFromContinueListening = vi
+      .fn()
+      .mockRejectedValue(new Error('ABS error'));
+    const absStub = { removeFromContinueListening } as unknown as AbsClient;
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: absStub,
+    });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/items/item-42/progress/remove-from-continue-listening',
+      headers: { cookie: authCookie(config, 'user-1') },
+    });
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ error: 'Failed to remove from Continue Listening' });
   });
 });

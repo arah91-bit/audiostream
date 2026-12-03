@@ -488,4 +488,61 @@ describe('author and series catalog routes (app.inject)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('GET /api/series/:title uses natural numeric ordering for Book 2 before Book 10 across sequences and titles', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+
+    const abs = {
+      searchLibrary: vi.fn(async () => []),
+      getMeProgress: vi.fn(async () => new Map()),
+    } as unknown as AbsClient;
+
+    const spokarrBooks: SpokarrBook[] = [
+      {
+        asin: 'B010',
+        title: 'Dresden Files Book 10',
+        authors: ['Jim Butcher'],
+        series: [{ title: 'Dresden Files', seq: '10' }],
+      },
+      {
+        asin: 'B002',
+        title: 'Dresden Files Book 2',
+        authors: ['Jim Butcher'],
+        series: [{ title: 'Dresden Files', seq: '2' }],
+      },
+      {
+        asin: 'B010U',
+        title: 'Side Story Book 10',
+        authors: ['Jim Butcher'],
+        series: [{ title: 'Dresden Files', seq: null }],
+      },
+      {
+        asin: 'B002U',
+        title: 'Side Story Book 2',
+        authors: ['Jim Butcher'],
+        series: [{ title: 'Dresden Files', seq: null }],
+      },
+    ];
+
+    const spokarr = {
+      search: vi.fn(async () => spokarrBooks),
+    } as unknown as SpokarrClient;
+
+    const app = await buildApp({ config, db, abs, spokarr });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/series/Dresden%20Files',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().items.map((b: { title: string }) => b.title)).toEqual([
+      'Dresden Files Book 2',
+      'Dresden Files Book 10',
+      'Side Story Book 2',
+      'Side Story Book 10',
+    ]);
+  });
 });
