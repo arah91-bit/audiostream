@@ -22,7 +22,7 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
   const [password, setPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const connection = configuration.connections.spokarr;
+  const connection = configuration.connections?.spokarr;
   const currentUrl = configuration.settings.spokarrUrl ?? '';
   const { spokarrAdminUser, spokarrAdminPass } = configuration.secretsConfigured;
 
