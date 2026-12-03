@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ConfigurationView } from '@audiostream/shared';
 import { api } from '../api';
+import { AudiobookshelfConfiguration } from './AudiobookshelfConfiguration';
 
 export function OwnerConfiguration() {
   const [configuration, setConfiguration] = useState<ConfigurationView | null>(null);
@@ -114,6 +115,7 @@ export function OwnerConfiguration() {
           )}
         </section>
       )}
+      {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
     </div>
   );
 }

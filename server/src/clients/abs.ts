@@ -200,9 +200,18 @@ export function mapAbsItem(
 
 export class AbsClient {
   constructor(
-    private readonly baseUrl: string,
-    private readonly libraryId: string
+    private readonly initialBaseUrl: string,
+    private readonly initialLibraryId: string,
+    private readonly settings?: () => Readonly<Record<string, string>>,
   ) {}
+
+  private get baseUrl(): string {
+    return this.settings?.().absUrl ?? this.initialBaseUrl;
+  }
+
+  private get libraryId(): string {
+    return this.settings?.().absLibraryId ?? this.initialLibraryId;
+  }
 
   private headers(token: string, extra?: Record<string, string>) {
     return {

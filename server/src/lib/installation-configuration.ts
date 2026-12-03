@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import type { ConfigurationDiagnostic, ConfigurationView } from '@audiostream/shared';
+import type { ConfigurationDiagnostic, ConfigurationView, InstallationConnectionStatus } from '@audiostream/shared';
 
 type ConfigurationFile = 'config.json' | 'secrets.json';
 type Values = Record<string, string>;
+const CONNECTION_CHECK_INTERVAL_MS = 5000;
+
+export interface InstallationConnection {
+  name: string;
+  fields: readonly string[];
+  check(settings: Readonly<Values>): Promise<void>;
+}
 
 export interface ConfigurationSetting {
   name: string;
@@ -32,20 +39,23 @@ export class ConfigurationError extends Error {
   }
 }
 
-export const listenerUrlSetting: ConfigurationSetting = {
-  name: 'listenerUrl',
-  parse(value) {
-    const input = typeof value === 'string' ? value.trim() : '';
-    const url = /^https?:\/\/[^/\\]/i.test(input) ? URL.parse(input) : null;
-    if (
-      !url || (url.protocol !== 'http:' && url.protocol !== 'https:') ||
-      url.username || url.password || url.search || url.hash || url.href.length > 2048
-    ) {
-      throw new Error('Enter an absolute HTTP or HTTPS URL up to 2048 characters, without credentials, a query, or a fragment.');
-    }
-    return url.href;
-  },
-};
+function parseHttpUrl(value: unknown): string {
+  const input = typeof value === 'string' ? value.trim() : '';
+  const url = /^https?:\/\/[^/\\]/i.test(input) ? URL.parse(input) : null;
+  if (
+    !url || (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    url.username || url.password || url.search || url.hash || url.href.length > 2048
+  ) {
+    throw new Error('Enter an absolute HTTP or HTTPS URL up to 2048 characters, without credentials, a query, or a fragment.');
+  }
+  return url.href;
+}
+
+export const listenerUrlSetting: ConfigurationSetting = { name: 'listenerUrl', parse: parseHttpUrl };
+
+export function connectionUrlSetting(name: string, defaultValue?: string): ConfigurationSetting {
+  return { name, defaultValue, parse: (value) => parseHttpUrl(value).replace(/\/+$/, '') };
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -83,6 +93,12 @@ export class InstallationConfiguration {
   private persisted: Values = {};
   private diagnostic: ConfigurationView['diagnostic'] = null;
   private lastRead: string | undefined;
+  private rejectedSource: { signature: string; retryAt: number } | undefined;
+  private nextHealthCheckAt = 0;
+  private pending = Promise.resolve();
+  private busy = false;
+  private closed = false;
+  private readonly statuses = new Map<string, InstallationConnectionStatus>();
   private readonly subscribers = new Set<(settings: Readonly<Values>) => void>();
   private readonly timer: NodeJS.Timeout | undefined;
 
@@ -91,6 +107,7 @@ export class InstallationConfiguration {
     settings: readonly ConfigurationSetting[],
     private readonly onRejected: (diagnostic: ConfigurationDiagnostic) => void,
     private readonly validate: (settings: Readonly<Values>) => void = () => {},
+    private readonly connections: readonly InstallationConnection[] = [],
   ) {
     this.directory = dbPath === ':memory:' ? undefined : dirname(resolve(dbPath));
     this.files = [...new Set(settings.map(fileFor))];
@@ -102,8 +119,13 @@ export class InstallationConfiguration {
     this.active = { ...this.defaults };
     if (this.directory) {
       this.restoreCheckpoint();
-      this.reload();
-      this.timer = setInterval(() => this.reload(), 1000).unref();
+      this.busy = true;
+      this.pending = this.reload().finally(() => { this.busy = false; });
+      this.timer = setInterval(() => {
+        if (!this.busy) void this.enqueue(async () => {
+          await Promise.all([this.reload(), this.monitorConnections()]);
+        });
+      }, 1000).unref();
     }
   }
 
@@ -177,12 +199,80 @@ export class InstallationConfiguration {
     this.diagnostic = diagnostic;
   }
 
-  private reload(): void {
+  private enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const task = this.pending.then(async () => {
+      this.busy = true;
+      try {
+        return await work();
+      } finally {
+        this.busy = false;
+      }
+    });
+    this.pending = task.then(() => {}, () => {});
+    return task;
+  }
+
+  private sources() {
+    return this.files.map((file) => ({ file, raw: readFile(this.filename(file)) }));
+  }
+
+  private isConfigured(connection: InstallationConnection, settings: Readonly<Values>): boolean {
+    return connection.fields.every((field) => Boolean(settings[field]));
+  }
+
+  private async checkCandidate(candidate: Values): Promise<InstallationConnection[]> {
+    const settings = { ...this.defaults, ...candidate };
+    this.validate(settings);
+    const changed = this.connections.filter((connection) =>
+      this.isConfigured(connection, settings) &&
+      connection.fields.some((field) => settings[field] !== this.active[field]),
+    );
+    await Promise.all(changed.map((connection) => connection.check(settings)));
+    return changed;
+  }
+
+  private accept(candidate: Values, checked: InstallationConnection[]): void {
+    this.apply(candidate);
+    this.diagnostic = null;
+    for (const connection of this.connections) {
+      if (!this.isConfigured(connection, this.active)) this.statuses.delete(connection.name);
+    }
+    for (const connection of checked) this.statuses.set(connection.name, { status: 'connected' });
+  }
+
+  private async monitorConnections(): Promise<void> {
+    if (Date.now() < this.nextHealthCheckAt) return;
+    this.nextHealthCheckAt = Date.now() + CONNECTION_CHECK_INTERVAL_MS;
+    const active = this.active;
+    await Promise.all(this.connections.map(async (connection) => {
+      if (!this.isConfigured(connection, active)) return;
+      let outcome: InstallationConnectionStatus;
+      try {
+        await connection.check(active);
+        outcome = { status: 'connected' };
+      } catch (error) {
+        if (!(error instanceof ConfigurationError)) throw error;
+        outcome = { status: 'unavailable', diagnostic: error.toJSON() };
+      }
+      if (this.closed || connection.fields.some((field) => active[field] !== this.active[field])) return;
+      const previous = this.statuses.get(connection.name);
+      if (outcome.status === 'unavailable' && JSON.stringify(previous) !== JSON.stringify(outcome)) {
+        this.onRejected(outcome.diagnostic);
+      }
+      this.statuses.set(connection.name, outcome);
+    }));
+  }
+
+  private async reload(): Promise<void> {
+    if (this.closed) return;
     try {
-      const sources = this.files.map((file) => ({ file, raw: readFile(this.filename(file)) }));
+      const sources = this.sources();
       const signature = JSON.stringify(sources);
-      if (signature === this.lastRead) return;
-      this.lastRead = signature;
+      if (signature === this.lastRead) {
+        this.diagnostic = null;
+        return;
+      }
+      if (this.rejectedSource?.signature === signature && Date.now() < this.rejectedSource.retryAt) return;
 
       const candidate: Values = {};
       for (const { file, raw } of sources) {
@@ -193,7 +283,18 @@ export class InstallationConfiguration {
           throw new ConfigurationError(path, '(file)', 'The configuration file is missing. Restore it to apply edits.');
         }
       }
-      this.validate({ ...this.defaults, ...candidate });
+
+      let checked: InstallationConnection[];
+      try {
+        checked = await this.checkCandidate(candidate);
+      } catch (error) {
+        if (!this.closed && signature === JSON.stringify(this.sources())) {
+          this.rejectedSource = { signature, retryAt: Date.now() + CONNECTION_CHECK_INTERVAL_MS };
+          this.reject(error);
+        }
+        return;
+      }
+      if (this.closed || signature !== JSON.stringify(this.sources())) return;
       for (const { file, raw } of sources) {
         if (raw !== undefined) {
           const path = this.checkpoint(file);
@@ -203,10 +304,9 @@ export class InstallationConfiguration {
           }
         }
       }
-      this.apply(candidate);
-      this.diagnostic = null;
+      this.lastRead = signature;
+      this.accept(candidate, checked);
     } catch (error) {
-      if (error instanceof ConfigurationError && error.setting === '(file)') this.lastRead = undefined;
       this.reject(error);
     }
   }
@@ -221,6 +321,7 @@ export class InstallationConfiguration {
   }
 
   close(): void {
+    this.closed = true;
     clearInterval(this.timer);
     this.subscribers.clear();
   }
@@ -232,26 +333,37 @@ export class InstallationConfiguration {
       if (fileFor(setting) === 'secrets.json') secretsConfigured[setting.name] = Boolean(this.active[setting.name]);
       else settings[setting.name] = this.active[setting.name] ?? '';
     }
-    return { settings, secretsConfigured, diagnostic: this.diagnostic };
+    const connections = Object.fromEntries<InstallationConnectionStatus>(this.connections.map((connection) => [
+      connection.name,
+      this.statuses.get(connection.name) ?? {
+        status: this.isConfigured(connection, this.active) ? 'checking' : 'unconfigured',
+      },
+    ]));
+    return { settings, secretsConfigured, diagnostic: this.diagnostic, connections };
   }
 
-  update(input: unknown): void {
-    if (this.directory) this.reload();
-    const patch = this.parseEntries(input);
-    const candidate = { ...this.persisted, ...patch };
-    this.validate({ ...this.defaults, ...candidate });
-    const modifiedFiles = new Set(Object.keys(patch).map((name) => fileFor(this.settings.get(name)!)));
-    if (this.directory) {
-      for (const file of modifiedFiles) {
-        writeFile(this.filename(file), this.valuesFor(file, candidate), file);
+  update(input: unknown): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.directory) await this.reload();
+      const patch = this.parseEntries(input);
+      const candidate = { ...this.persisted, ...patch };
+      const signature = this.directory ? JSON.stringify(this.sources()) : undefined;
+      const checked = await this.checkCandidate(candidate);
+      if (this.directory) {
+        if (signature !== JSON.stringify(this.sources())) {
+          throw new ConfigurationError(this.filename('config.json'), '(file)', 'Configuration files changed during the check. Save again.');
+        }
+        const modifiedFiles = new Set(Object.keys(patch).map((name) => fileFor(this.settings.get(name)!)));
+        for (const file of modifiedFiles) {
+          const values = this.valuesFor(file, candidate);
+          writeFile(this.filename(file), values, file);
+          writeFile(this.checkpoint(file), values, file);
+        }
+        this.lastRead = undefined;
+        this.rejectedSource = undefined;
       }
-      this.reload();
-      if (this.diagnostic && Object.keys(patch).some((name) => patch[name] !== this.active[name])) {
-        const { file, setting, message } = this.diagnostic;
-        throw new ConfigurationError(file, setting, message);
-      }
-    } else {
-      this.apply(candidate);
-    }
+      this.accept(candidate, checked);
+      if (this.directory) await this.reload();
+    });
   }
 }
