@@ -210,8 +210,10 @@ export function registerJobRoutes(
       }
 
       heartbeat = setInterval(() => {
-        reply.raw.write(': keepalive\n\n');
-      }, 15000);
+        if (closed || reply.raw.destroyed) return;
+        reply.raw.write('event: heartbeat\ndata: {}\n\n');
+      }, 15_000);
+      heartbeat.unref?.();
 
       request.raw.on('close', cleanup);
     }
