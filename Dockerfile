@@ -15,10 +15,12 @@ COPY web ./web
 RUN npm run build
 
 FROM node:22-alpine
+LABEL org.opencontainers.image.source="https://github.com/arah91-bit/audiostream"
 WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=5058
+ENV DB_PATH=/app/data/audiostream.db
 
 COPY package.json package-lock.json ./
 COPY shared/package.json ./shared/
