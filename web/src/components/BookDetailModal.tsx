@@ -71,6 +71,8 @@ interface Props {
     update: { isFinished: boolean }
   ) => void;
   onRemovedFromContinueListening?: (itemId: string) => void;
+  personalRating?: number | null;
+  onRate?: (book: CatalogBook, rating: number | null) => void;
 }
 
 export function BookDetailModal({
@@ -100,6 +102,8 @@ export function BookDetailModal({
   offlineTracks,
   onProgressUpdated,
   onRemovedFromContinueListening,
+  personalRating = null,
+  onRate,
 }: Props) {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [showNotes, setShowNotes] = useState(false);
@@ -473,6 +477,49 @@ export function BookDetailModal({
               <p className="text-xs font-medium text-red-400 text-center">
                 {progressError}
               </p>
+            )}
+
+            {onRate && (
+              <div className="rounded-2xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Your Rating
+                </span>
+                <div className="flex items-center gap-1" role="group" aria-label="Your personal rating">
+                  {[1, 2, 3, 4, 5].map((star) => {
+                    const active = personalRating != null && star <= personalRating;
+                    const exact = personalRating === star;
+                    return (
+                      <button
+                        key={star}
+                        type="button"
+                        aria-label={star === 1 ? 'Rate 1 star' : `Rate ${star} stars`}
+                        aria-pressed={exact}
+                        onClick={() => onRate(book, star)}
+                        className="p-1 rounded-lg hover:bg-[var(--bg-surface)] cursor-pointer transition"
+                      >
+                        <Star
+                          className={`w-4 h-4 ${
+                            active
+                              ? 'fill-amber-400 text-amber-400'
+                              : 'text-[var(--text-muted)]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    );
+                  })}
+                  {personalRating != null && (
+                    <button
+                      type="button"
+                      onClick={() => onRate(book, null)}
+                      aria-label="Clear rating"
+                      className="ml-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
 
             {isFailedThis && (

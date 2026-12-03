@@ -11,7 +11,9 @@ import {
 } from 'lucide-react';
 import {
   parseSeriesLabel,
+  normalizeSeriesKey,
   type AuthUser,
+  type BookRating,
   BrowseCategory,
   BrowseFeed,
   CatalogBook,
@@ -26,6 +28,7 @@ import {
   PlaybackSession,
   PlayQueueItem,
   SavedBook,
+  type SeriesCharacterNote,
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
@@ -39,6 +42,7 @@ import {
   NETWORK_RECOVERED_EVENT,
   PLAYBACK_UNAVAILABLE,
 } from './api';
+import { logDiagnostic } from './diagnostics';
 import { AudioPlayer } from './components/AudioPlayer';
 import { BookDetailModal } from './components/BookDetailModal';
 import { CatalogCollectionView } from './components/CatalogCollectionView';
@@ -51,7 +55,7 @@ import { BrowseView } from './components/BrowseView';
 import { CatalogCard } from './components/CatalogCard';
 import { LoginView } from './components/LoginView';
 import { SavedView } from './components/SavedView';
-import { SettingsView } from './components/SettingsView';
+import { SettingsView, type ImportedBackupPayload } from './components/SettingsView';
 import {
   downloadLibraryItem,
   getOfflinePlaybackSession,
@@ -222,6 +226,8 @@ export function App() {
 
   const [selectedBook, setSelectedBook] = useState<CatalogBook | null>(null);
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
+  const [ratings, setRatings] = useState<BookRating[]>([]);
+  const [seriesNotes, setSeriesNotes] = useState<SeriesCharacterNote[]>([]);
   const [queue, setQueue] = useState<PlayQueueItem[]>([]);
   const [queueOverridden, setQueueOverridden] = useState(false);
   const [queueUpdatedAt, setQueueUpdatedAt] = useState(0);
@@ -441,17 +447,21 @@ export function App() {
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
+      logDiagnostic({ category: 'network', level: 'info', message: 'Connection restored' });
       void reconnectSyncRef.current();
     };
     const handleOffline = () => {
+      logDiagnostic({ category: 'network', level: 'warn', message: 'Connection check triggered (offline event)' });
       void verifyConnectivity();
     };
     const handleNetworkFailure = () => {
+      logDiagnostic({ category: 'network', level: 'warn', message: 'Network failure detected' });
       void verifyConnectivity();
     };
     const handleNetworkRecovered = () => {
       setIsOnline((wasOnline) => {
         if (!wasOnline) {
+          logDiagnostic({ category: 'network', level: 'info', message: 'Network connectivity recovered' });
           void reconnectSyncRef.current();
           return true;
         }
@@ -506,6 +516,8 @@ export function App() {
     }
     if (snap.home) setHome(snap.home);
     if (snap.saved.length > 0) setSavedItems(snap.saved);
+    if (snap.ratings && snap.ratings.length > 0) setRatings(snap.ratings);
+    if (snap.seriesNotes && snap.seriesNotes.length > 0) setSeriesNotes(snap.seriesNotes);
     if (snap.queue.items.length > 0 || snap.queue.updatedAt > 0) {
       setQueue(snap.queue.items);
       setQueueOverridden(snap.queue.overridden);
@@ -568,6 +580,18 @@ export function App() {
           setQueueUpdatedAt(res.updatedAt ?? 0);
         })
         .catch(() => {});
+      api
+        .getRatings()
+        .then((res) => {
+          setRatings(res.ratings ?? []);
+        })
+        .catch(() => {});
+      api
+        .listSeriesNotes()
+        .then((res) => {
+          setSeriesNotes(res.notes ?? []);
+        })
+        .catch(() => {});
     }
     void refreshHome();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -580,6 +604,8 @@ export function App() {
       preferences,
       bookSpeeds,
       saved: savedItems,
+      ratings,
+      seriesNotes,
       queue: {
         items: queue,
         overridden: queueOverridden,
@@ -592,6 +618,8 @@ export function App() {
     preferences,
     bookSpeeds,
     savedItems,
+    ratings,
+    seriesNotes,
     queue,
     queueOverridden,
     queueUpdatedAt,
@@ -690,13 +718,13 @@ export function App() {
       trimmed.length > 0 && prevSearchQueryRef.current === trimmed;
     prevSearchQueryRef.current = trimmed;
     const sendTelemetry = (payload: Record<string, unknown>) => {
-      if (typeof fetch !== 'function') return;
-      fetch('/api/debug/telemetry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ ...payload, onLine: navigator.onLine }),
-      }).catch(() => {});
+      const eventName = typeof payload.event === 'string' ? payload.event : 'search';
+      logDiagnostic({
+        category: 'search',
+        level: eventName === 'search_err' ? 'error' : 'info',
+        message: eventName,
+        detail: typeof payload.q === 'string' ? payload.q : undefined,
+      });
     };
     if (!trimmed) {
       setSearchResults(null);
@@ -1295,6 +1323,51 @@ export function App() {
     if (!nextItem) return;
     handlePlayQueueItem(nextItem, { expandPlayer: false });
   }
+
+  const getPersonalRating = useCallback(
+    (book: CatalogBook): number | null => {
+      const match = ratings.find((r) => r.bookId === book.id);
+      return match ? match.rating : null;
+    },
+    [ratings]
+  );
+
+  async function handleRateBook(book: CatalogBook, rating: number | null) {
+    const now = Date.now();
+    if (rating === null) {
+      setRatings((prev) => prev.filter((r) => r.bookId !== book.id));
+      try {
+        await api.deleteRating(book.id);
+      } catch {
+        // Keep optimistic local state if offline
+      }
+      return;
+    }
+    setRatings((prev) => [
+      { bookId: book.id, rating, updatedAt: now },
+      ...prev.filter((r) => r.bookId !== book.id),
+    ]);
+    try {
+      const res = await api.setRating(book.id, rating);
+      setRatings((prev) => [
+        res.rating,
+        ...prev.filter((r) => r.bookId !== book.id),
+      ]);
+    } catch {
+      // Keep optimistic local state if offline
+    }
+  }
+
+  const handleSeriesNotesChanged = useCallback(
+    (seriesName: string, nextForSeries: SeriesCharacterNote[]) => {
+      const key = normalizeSeriesKey(seriesName);
+      setSeriesNotes((prev) => [
+        ...prev.filter((n) => n.seriesKey !== key),
+        ...nextForSeries,
+      ]);
+    },
+    []
+  );
 
   async function handleToggleSave(book: CatalogBook) {
     const currentlySaved = savedItems.some(
@@ -2300,6 +2373,8 @@ export function App() {
             downloadedIds={downloadedIds}
             onBack={() => setCatalogView(null)}
             onSelectBook={setSelectedBook}
+            seriesNotes={seriesNotes}
+            onSeriesNotesChanged={handleSeriesNotesChanged}
             grabsByBookId={grabsByBookId}
             onGrabSeries={handleGrabSeries}
             onPlayLibraryItem={(id) => void playLibraryItem(id)}
@@ -2309,6 +2384,7 @@ export function App() {
                 onClick={() => setSelectedBook(book)}
                 onSelectAuthor={handleSelectAuthor}
                 onSelectSeries={handleSelectSeries}
+                personalRating={getPersonalRating(book)}
               />
             )}
           />
@@ -2375,6 +2451,7 @@ export function App() {
                     onSelectBook={setSelectedBook}
                     onSelectAuthor={handleSelectAuthor}
                     onSelectSeries={handleSelectSeries}
+                    getPersonalRating={getPersonalRating}
                   />
                 ))}
 
@@ -2386,6 +2463,7 @@ export function App() {
                     onSelectBook={setSelectedBook}
                     onSelectAuthor={handleSelectAuthor}
                     onSelectSeries={handleSelectSeries}
+                    getPersonalRating={getPersonalRating}
                   />
                 ))}
               </div>
@@ -2416,6 +2494,7 @@ export function App() {
             onSelectBook={setSelectedBook}
             onSelectAuthor={handleSelectAuthor}
             onSelectSeries={handleSelectSeries}
+            getPersonalRating={getPersonalRating}
           />
         )}
 
@@ -2448,6 +2527,15 @@ export function App() {
             pendingSyncCount={pendingSyncCount}
             onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
             onSyncNow={() => void performReconnectSync()}
+            onBackupImported={(imported: ImportedBackupPayload) => {
+              setPreferences(imported.preferences);
+              setSavedItems(imported.saved);
+              setQueue(imported.queue.items);
+              setQueueOverridden(imported.queue.overridden);
+              setQueueUpdatedAt(imported.queue.updatedAt);
+              setRatings(imported.ratings);
+              setSeriesNotes(imported.notes);
+            }}
             onRemoveDownload={(id) => void handleRemoveDownload(id)}
             onLogout={() => void handleLogout()}
             onSignedOut={handleSignedOut}
@@ -2542,6 +2630,8 @@ export function App() {
           onRemovedFromContinueListening={(id) =>
             void handleRemoveFromContinueListening(id, false)
           }
+          personalRating={getPersonalRating(selectedBook)}
+          onRate={(b, r) => void handleRateBook(b, r)}
         />
       )}
 
@@ -2599,6 +2689,8 @@ export function App() {
           onRemotePosition={(position) => {
             if (user) rememberDownloadedPosition(user.id, session.libraryItemId, position);
           }}
+          seriesNotes={seriesNotes}
+          onSeriesNotesChanged={handleSeriesNotesChanged}
           onClose={() => {
             setSession(null);
             setPlayerExpanded(false);
@@ -2623,12 +2715,14 @@ function CatalogShelf({
   onSelectBook,
   onSelectAuthor,
   onSelectSeries,
+  getPersonalRating,
 }: {
   title: string;
   items: CatalogBook[];
   onSelectBook: (book: CatalogBook) => void;
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
+  getPersonalRating?: (book: CatalogBook) => number | null;
 }) {
   return (
     <section>
@@ -2643,6 +2737,7 @@ function CatalogShelf({
               onClick={() => onSelectBook(book)}
               onSelectAuthor={onSelectAuthor}
               onSelectSeries={onSelectSeries}
+              personalRating={getPersonalRating?.(book) ?? null}
             />
           </div>
         ))}

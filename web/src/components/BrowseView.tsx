@@ -31,6 +31,7 @@ interface BrowseViewProps {
   onSelectBook: (book: CatalogBook) => void;
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
+  getPersonalRating?: (book: CatalogBook) => number | null;
 }
 
 /**
@@ -58,6 +59,7 @@ export function BrowseView({
   onSelectBook,
   onSelectAuthor,
   onSelectSeries,
+  getPersonalRating,
 }: BrowseViewProps) {
   const categories = browseFeed?.categories ?? [];
   const sections = browseFeed?.sections ?? [];
@@ -143,6 +145,7 @@ export function BrowseView({
           onSelectBook={onSelectBook}
           onSelectAuthor={onSelectAuthor}
           onSelectSeries={onSelectSeries}
+          getPersonalRating={getPersonalRating}
         />
       ) : activeCategory ? (
         <CatalogGridSection
@@ -163,6 +166,7 @@ export function BrowseView({
           onSelectBook={onSelectBook}
           onSelectAuthor={onSelectAuthor}
           onSelectSeries={onSelectSeries}
+          getPersonalRating={getPersonalRating}
         />
       ) : loadingBrowse && sections.length === 0 ? (
         <div className="flex justify-center py-12">
@@ -183,6 +187,7 @@ export function BrowseView({
                       onClick={() => onSelectBook(book)}
                       onSelectAuthor={onSelectAuthor}
                       onSelectSeries={onSelectSeries}
+                      personalRating={getPersonalRating?.(book) ?? null}
                     />
                   </div>
                 ))}
@@ -209,6 +214,7 @@ function CatalogGridSection({
   onSelectBook,
   onSelectAuthor,
   onSelectSeries,
+  getPersonalRating,
 }: {
   heading: string;
   loading: boolean;
@@ -223,6 +229,7 @@ function CatalogGridSection({
   onSelectBook: (book: CatalogBook) => void;
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
+  getPersonalRating?: (book: CatalogBook) => number | null;
 }) {
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const sortSelectId = useId();
@@ -327,6 +334,7 @@ function CatalogGridSection({
                 onClick={() => onSelectBook(book)}
                 onSelectAuthor={onSelectAuthor}
                 onSelectSeries={onSelectSeries}
+                personalRating={getPersonalRating?.(book) ?? null}
               />
             ))}
           </div>

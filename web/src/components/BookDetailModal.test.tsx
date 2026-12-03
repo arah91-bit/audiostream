@@ -51,6 +51,45 @@ function makeCatalogBook(overrides: Partial<CatalogBook> = {}): CatalogBook {
 }
 
 describe('BookDetailModal (CatalogBook bottom sheet)', () => {
+  it('allows setting, updating, and clearing a 1-5 star personal rating', async () => {
+    const user = userEvent.setup();
+    const onRate = vi.fn();
+    const book = makeCatalogBook();
+    const { rerender } = render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+        personalRating={null}
+        onRate={onRate}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Rate 4 stars' }));
+    expect(onRate).toHaveBeenCalledWith(book, 4);
+
+    rerender(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+        personalRating={4}
+        onRate={onRate}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Rate 4 stars' })).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(screen.getByRole('button', { name: 'Rate 5 stars' }));
+    expect(onRate).toHaveBeenCalledWith(book, 5);
+
+    await user.click(screen.getByRole('button', { name: 'Clear rating' }));
+    expect(onRate).toHaveBeenCalledWith(book, null);
+  });
+
   it('opens session history for the LibraryItem and pages through older sessions', async () => {
     const upstream = vi.fn<typeof fetch>().mockImplementation(async (url) => {
       if (url === '/api/stats/items/item-7/sessions?page=0') {

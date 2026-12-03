@@ -1591,6 +1591,42 @@ describe('AudioPlayer Now Playing sheet', () => {
     ).toBeInTheDocument();
   });
 
+  it('renders only configured Now Playing toolbar shortcuts in custom order', () => {
+    const player = render(
+      <AudioPlayer
+        session={makeSession({ seriesName: 'Mistborn #1' })}
+        preferences={makePreferences({
+          playerToolbarActions: ['sleep', 'speed', 'bookmarks'],
+        })}
+        onUpdatePreferences={vi.fn()}
+        onDownload={vi.fn()}
+        onClose={vi.fn()}
+        autoPlay={false}
+        expanded
+      />
+    );
+
+    try {
+      expect(screen.getByRole('button', { name: 'Bookmarks' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Sleep' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '1x Speed' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Chapters' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Audio settings' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Character Glossary' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Download for offline' })).not.toBeInTheDocument();
+
+      const bottomButtons = screen
+        .getByRole('toolbar', { name: 'Player quick actions' })
+        .querySelectorAll('button');
+      expect(Array.from(bottomButtons).map((b) => b.textContent?.trim())).toEqual([
+        'Sleep',
+        '1x Speed',
+      ]);
+    } finally {
+      player.unmount();
+    }
+  });
+
   it('opens Car Mode and Gesture Mode from Now Playing with Quick Bookmark and Screen Wake Lock lifecycle', async () => {
     const sentinel = Object.assign(new EventTarget(), {
       released: false,

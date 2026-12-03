@@ -10,6 +10,7 @@ import {
   Play,
   Tag,
   User,
+  Users,
 } from 'lucide-react';
 import {
   canGrabSeriesBook,
@@ -21,6 +22,7 @@ import {
   type CatalogBook,
   type CatalogCollectionType,
   type GrabJob,
+  type SeriesCharacterNote,
 } from '@audiostream/shared';
 import { formatDuration } from '../api';
 import {
@@ -31,6 +33,7 @@ import {
 } from '../libraryControls';
 import { GrabProgressBar, GrabStatusPill, isGrabInProgress } from './GrabProgress';
 import { LibraryControlsBar } from './LibraryControlsBar';
+import { SeriesCharacterGlossary } from './SeriesCharacterGlossary';
 
 interface Props {
   type: CatalogCollectionType;
@@ -42,6 +45,8 @@ interface Props {
   onBack: () => void;
   onSelectBook?: (book: CatalogBook) => void;
   renderCard: (book: CatalogBook) => ReactNode;
+  seriesNotes?: SeriesCharacterNote[];
+  onSeriesNotesChanged?: (seriesName: string, notes: SeriesCharacterNote[]) => void;
   grabsByBookId?: Map<string, GrabJob>;
   onGrabSeries?: (seriesTitle: string, bookIds?: string[]) => Promise<void> | void;
   onPlayLibraryItem?: (itemId: string) => void;
@@ -83,6 +88,8 @@ export function CatalogCollectionView({
   onBack,
   onSelectBook,
   renderCard,
+  seriesNotes,
+  onSeriesNotesChanged,
   grabsByBookId,
   onGrabSeries,
   onPlayLibraryItem,
@@ -91,6 +98,7 @@ export function CatalogCollectionView({
   const [controls, setControls] = useState<LibraryViewControls>(() =>
     readLibraryViewControls(controlKey, DEFAULT_COLLECTION_VIEW_CONTROLS)
   );
+  const [showGlossary, setShowGlossary] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [submittingGrab, setSubmittingGrab] = useState(false);
   const meta = COLLECTION_META[type];
@@ -99,6 +107,7 @@ export function CatalogCollectionView({
     setControls(
       readLibraryViewControls(controlKey, DEFAULT_COLLECTION_VIEW_CONTROLS)
     );
+    setShowGlossary(false);
     setSelectedIds(new Set());
   }, [controlKey, name]);
 
@@ -209,6 +218,21 @@ export function CatalogCollectionView({
               )}
             </div>
           </div>
+          {type === 'series' && (
+            <button
+              type="button"
+              aria-expanded={showGlossary}
+              onClick={() => setShowGlossary((open) => !open)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer shrink-0 transition ${
+                showGlossary
+                  ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" aria-hidden="true" />
+              Character Glossary
+            </button>
+          )}
         </div>
 
         {!loading && !error && items.length > 0 && (
@@ -219,6 +243,14 @@ export function CatalogCollectionView({
           />
         )}
       </header>
+
+      {type === 'series' && showGlossary && (
+        <SeriesCharacterGlossary
+          seriesName={name}
+          cachedNotes={seriesNotes}
+          onNotesChanged={onSeriesNotesChanged}
+        />
+      )}
 
       {type === 'series' &&
         !loading &&

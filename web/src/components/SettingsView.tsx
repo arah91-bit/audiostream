@@ -1,34 +1,63 @@
-import { useState } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
   ChartNoAxesColumnIncreasing,
   ChevronRight,
-  Check,
+  Copy,
+  Download,
   HardDrive,
   LogOut,
   Monitor,
   Moon,
   RefreshCw,
+  Sliders,
   Sun,
   Trash2,
+  Upload,
   User,
   WifiOff,
 } from 'lucide-react';
 import {
   DEFAULT_AUTO_REWIND_PREFERENCES,
+  DEFAULT_PLAYER_TOOLBAR_ACTIONS,
   DEFAULT_SLEEP_TIMER_PREFERENCES,
+  PLAYER_TOOLBAR_ACTIONS,
+  validateAudioStreamBackup,
+  type AuthUser,
+  type BookRating,
+  type OfflineDownloadRecord,
+  type PlayQueueState,
+  type PlayerToolbarAction,
+  type SavedBook,
+  type SeriesCharacterNote,
+  type ThemeMode,
+  type UserPreferences,
+  type UserPreferencesPatch,
 } from '@audiostream/shared';
-import type {
-  AuthUser,
-  OfflineDownloadRecord,
-  ThemeMode,
-  UserPreferences,
-  UserPreferencesPatch,
-} from '@audiostream/shared';
+import { api } from '../api';
+import {
+  clearDiagnosticLogs,
+  formatDebugInfo,
+  getDiagnosticLogs,
+  logDiagnostic,
+  subscribeDiagnosticLogs,
+  type DiagnosticLogEntry,
+} from '../diagnostics';
 import { formatBytes } from '../offline/downloadManager';
 import { AuthSessions } from './AuthSessions';
 import { AutoRewindSettings } from './AutoRewindSettings';
 import { SleepTimerSettings } from './SleepTimerSettings';
 import { StatsView } from './StatsView';
+
+export interface ImportedBackupPayload {
+  preferences: UserPreferences;
+  saved: SavedBook[];
+  queue: PlayQueueState;
+  ratings: BookRating[];
+  notes: SeriesCharacterNote[];
+}
 
 interface SettingsViewProps {
   user: AuthUser;
@@ -43,6 +72,7 @@ interface SettingsViewProps {
   pendingSyncCount?: number;
   onUpdatePreferences: (patch: UserPreferencesPatch) => void;
   onSyncNow: () => void;
+  onBackupImported?: (data: ImportedBackupPayload) => void;
   onRemoveDownload?: (libraryItemId: string) => void;
   onLogout: () => void;
   onSignedOut: () => void;
@@ -58,6 +88,17 @@ const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 const SKIP_BACK_OPTIONS = [10, 15, 30, 45];
 const SKIP_FORWARD_OPTIONS = [15, 30, 45, 60];
 
+const TOOLBAR_ACTION_LABELS: Record<PlayerToolbarAction, string> = {
+  chapters: 'Chapters',
+  bookmarks: 'Bookmarks',
+  queue: 'Play Queue',
+  characters: 'Character Glossary',
+  speed: 'Playback Speed',
+  audio: 'Audio Effects',
+  sleep: 'Sleep Timer',
+  download: 'Offline Download',
+};
+
 export function SettingsView({
   user,
   preferences,
@@ -68,13 +109,142 @@ export function SettingsView({
   pendingSyncCount = 0,
   onUpdatePreferences,
   onSyncNow,
+  onBackupImported,
   onRemoveDownload,
   onLogout,
   onSignedOut,
 }: SettingsViewProps) {
   const [showStats, setShowStats] = useState(false);
+  const [backupBusy, setBackupBusy] = useState<'export' | 'import' | null>(null);
+  const [backupStatus, setBackupStatus] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [diagnosticLogs, setDiagnosticLogs] = useState<DiagnosticLogEntry[]>(() =>
+    getDiagnosticLogs()
+  );
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDiagnosticLogs(getDiagnosticLogs());
+    return subscribeDiagnosticLogs(() => {
+      setDiagnosticLogs(getDiagnosticLogs());
+    });
+  }, []);
+
   if (showStats) {
     return <StatsView isOnline={isOnline} onBack={() => setShowStats(false)} />;
+  }
+
+  async function handleExportBackup() {
+    if (backupBusy) return;
+    setBackupBusy('export');
+    setBackupStatus(null);
+    setBackupError(null);
+    try {
+      const backup = await api.exportBackup();
+      const json = JSON.stringify(backup, null, 2);
+      if (typeof URL.createObjectURL === 'function') {
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `audiostream-backup-${backup.exportedAt.slice(0, 10)}.json`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL?.(url);
+      }
+      setBackupStatus(
+        `Backup exported (${backup.saved.length} saved, ${backup.queue.items.length} queued, ${backup.ratings.length} ratings, ${backup.notes.length} notes)`
+      );
+      logDiagnostic({ category: 'backup', level: 'info', message: 'Exported JSON backup' });
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Failed to export backup');
+    } finally {
+      setBackupBusy(null);
+    }
+  }
+
+  async function readFileText(file: File): Promise<string> {
+    if (typeof file.text === 'function') {
+      return file.text();
+    }
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () => reject(new Error('Failed to read backup file'));
+      reader.readAsText(file);
+    });
+  }
+
+  async function handleImportBackup(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file || backupBusy) return;
+    setBackupBusy('import');
+    setBackupStatus(null);
+    setBackupError(null);
+    try {
+      const text = await readFileText(file);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        setBackupError('Selected file is not valid JSON');
+        return;
+      }
+      const { backup, error } = validateAudioStreamBackup(parsed);
+      if (error || !backup) {
+        setBackupError(error ?? 'Invalid backup schema');
+        return;
+      }
+      const imported = await api.importBackup(backup);
+      onBackupImported?.({
+        preferences: imported.preferences,
+        saved: imported.saved,
+        queue: imported.queue,
+        ratings: imported.ratings,
+        notes: imported.notes,
+      });
+      setBackupStatus(
+        `Backup imported (${imported.saved.length} saved, ${imported.queue.items.length} queued, ${imported.ratings.length} ratings, ${imported.notes.length} notes)`
+      );
+      logDiagnostic({ category: 'backup', level: 'info', message: 'Imported JSON backup' });
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Failed to import backup');
+    } finally {
+      setBackupBusy(null);
+    }
+  }
+
+  const activeToolbarActions: PlayerToolbarAction[] = [
+    ...(preferences.playerToolbarActions ?? DEFAULT_PLAYER_TOOLBAR_ACTIONS),
+  ];
+  const orderedToolbarCatalog: PlayerToolbarAction[] = [
+    ...activeToolbarActions,
+    ...PLAYER_TOOLBAR_ACTIONS.filter((a) => !activeToolbarActions.includes(a)),
+  ];
+
+  function toggleToolbarAction(action: PlayerToolbarAction) {
+    const exists = activeToolbarActions.includes(action);
+    if (exists) {
+      if (activeToolbarActions.length <= 1) return;
+      onUpdatePreferences({
+        playerToolbarActions: activeToolbarActions.filter((a) => a !== action),
+      });
+    } else {
+      onUpdatePreferences({
+        playerToolbarActions: [...activeToolbarActions, action],
+      });
+    }
+  }
+
+  function moveToolbarAction(action: PlayerToolbarAction, direction: -1 | 1) {
+    const idx = activeToolbarActions.indexOf(action);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= activeToolbarActions.length) return;
+    const next = [...activeToolbarActions];
+    [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
+    onUpdatePreferences({ playerToolbarActions: next });
   }
 
   return (
@@ -306,6 +476,81 @@ export function SettingsView({
         onSave={(sleepTimer) => onUpdatePreferences({ sleepTimer })}
       />
 
+      {/* Now Playing Toolbar */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Sliders className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+              Now Playing Toolbar
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Choose and order quick-action shortcuts shown in the player.
+            </p>
+          </div>
+          {preferences.playerToolbarActions && (
+            <button
+              type="button"
+              onClick={() =>
+                onUpdatePreferences({
+                  playerToolbarActions: [...DEFAULT_PLAYER_TOOLBAR_ACTIONS],
+                })
+              }
+              className="text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          {orderedToolbarCatalog.map((action) => {
+            const label = TOOLBAR_ACTION_LABELS[action];
+            const activeIndex = activeToolbarActions.indexOf(action);
+            const isEnabled = activeIndex >= 0;
+            return (
+              <div
+                key={action}
+                className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-3 py-2"
+              >
+                <label className="flex items-center gap-2.5 text-sm text-[var(--text-primary)] cursor-pointer flex-1 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={isEnabled}
+                    disabled={isEnabled && activeToolbarActions.length <= 1}
+                    onChange={() => toggleToolbarAction(action)}
+                    className="size-4 accent-[var(--accent)] shrink-0"
+                  />
+                  <span className="truncate">{label}</span>
+                </label>
+                {isEnabled && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => moveToolbarAction(action, -1)}
+                      disabled={activeIndex === 0}
+                      aria-label={`Move ${label} up`}
+                      className="p-1 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveToolbarAction(action, 1)}
+                      disabled={activeIndex === activeToolbarActions.length - 1}
+                      aria-label={`Move ${label} down`}
+                      className="p-1 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Offline Storage */}
       <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">
         <div className="flex items-center justify-between gap-3">
@@ -430,6 +675,146 @@ export function SettingsView({
           <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
           Sync Now
         </button>
+      </section>
+
+      {/* Backup & Restore */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">
+        <div>
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            Backup &amp; Restore
+          </h2>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Export or import your preferences, saved books, play queue, star ratings, and character glossary as versioned JSON.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => void handleExportBackup()}
+            disabled={backupBusy !== null}
+            className="px-3.5 py-2 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            Export JSON Backup
+          </button>
+          <label className="px-3.5 py-2 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer">
+            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+            Import JSON Backup
+            <input
+              type="file"
+              accept="application/json,.json"
+              aria-label="Import JSON Backup"
+              onChange={(e) => void handleImportBackup(e)}
+              disabled={backupBusy !== null}
+              className="sr-only"
+            />
+          </label>
+        </div>
+        {backupStatus && (
+          <p role="status" className="text-xs font-medium text-emerald-500">
+            {backupStatus}
+          </p>
+        )}
+        {backupError && (
+          <p role="alert" className="text-xs font-medium text-red-400">
+            {backupError}
+          </p>
+        )}
+      </section>
+
+      {/* Diagnostics */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Activity className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+              Diagnostics ({diagnosticLogs.length})
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Recent client sync and network events kept locally in memory.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                const payload = formatDebugInfo({
+                  username: user.username,
+                  isOnline,
+                  pendingSyncCount,
+                  theme: preferences.theme,
+                  defaultSpeed: preferences.defaultSpeed,
+                  downloadsCount: downloads.length,
+                });
+                try {
+                  if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(payload);
+                    setCopyStatus('Debug info copied');
+                  } else {
+                    setCopyStatus('Clipboard unavailable on this device');
+                  }
+                } catch {
+                  setCopyStatus('Failed to copy debug info');
+                }
+              }}
+              className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+              Copy Debug Info
+            </button>
+            {diagnosticLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => clearDiagnosticLogs()}
+                aria-label="Clear diagnostics"
+                className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+
+        {copyStatus && (
+          <p role="status" className="text-xs font-medium text-emerald-500">
+            {copyStatus}
+          </p>
+        )}
+
+        {diagnosticLogs.length === 0 ? (
+          <p className="text-xs text-[var(--text-secondary)]">
+            No diagnostic events recorded yet.
+          </p>
+        ) : (
+          <ul
+            aria-label="Diagnostics log"
+            className="max-h-48 overflow-y-auto space-y-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] p-2.5 text-xs"
+          >
+            {[...diagnosticLogs].reverse().map((entry) => (
+              <li
+                key={entry.id}
+                className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)] last:border-b-0 pb-1.5 last:pb-0"
+              >
+                <div className="min-w-0 flex-1">
+                  <span className="font-mono text-[10px] uppercase text-[var(--accent)] mr-1.5">
+                    [{entry.category}]
+                  </span>
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {entry.message}
+                  </span>
+                  {entry.detail && (
+                    <span className="text-[var(--text-secondary)] ml-1.5">
+                      {entry.detail}
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono text-[10px] text-[var(--text-muted)] shrink-0">
+                  {entry.timestamp.slice(11, 19)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </div>
   );

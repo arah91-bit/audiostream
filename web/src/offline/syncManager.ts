@@ -9,6 +9,7 @@ import {
   type UserPreferences,
 } from '@audiostream/shared';
 import { api, ApiError } from '../api';
+import { logDiagnostic } from '../diagnostics';
 import {
   readOfflineMutations,
   rememberDownloadedPosition,
@@ -72,6 +73,12 @@ async function reconcileOfflineSync({
   userId, preferences, queue, saved, signal,
 }: FlushSyncParams): Promise<SyncReconcileResponse> {
   const mutations = readOfflineMutations(userId);
+  logDiagnostic({
+    category: 'sync',
+    level: 'info',
+    message: 'Starting sync reconciliation',
+    detail: `${mutations.length} queued mutations`,
+  });
   const deleted: SavedSyncDeletion[] = [];
   const bookSpeedMutations: BookSpeedMutation[] = [];
   const byItem = new Map<string, ItemMutation[]>();
@@ -142,6 +149,12 @@ async function reconcileOfflineSync({
       if (!ownPreviousWrite && shouldPullServer(
         { currentTime: latest.currentTime, lastUpdate: latest.timestamp }, remote
       )) {
+        logDiagnostic({
+          category: 'sync',
+          level: 'warn',
+          message: 'Resolved progress conflict from server',
+          detail: latest.libraryItemId,
+        });
         if (latest.closeSession && hasAbsSession(latest)) {
           await api.closeSession(latest.sessionId, { preserveProgress: true });
         }
@@ -282,6 +295,12 @@ async function reconcileOfflineSync({
     queue: reconciled.queue,
     saved: reconciled.saved,
     ...(reconciled.bookSpeeds ? { bookSpeeds: reconciled.bookSpeeds } : {}),
+  });
+  logDiagnostic({
+    category: 'sync',
+    level: 'info',
+    message: 'Sync reconciliation complete',
+    detail: `${acknowledged.size} mutations acknowledged`,
   });
   return reconciled;
 }

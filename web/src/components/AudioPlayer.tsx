@@ -19,6 +19,7 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -26,6 +27,7 @@ import {
 import {
   computeAutoRewind,
   DEFAULT_AUTO_REWIND_PREFERENCES,
+  DEFAULT_PLAYER_TOOLBAR_ACTIONS,
   DEFAULT_SLEEP_TIMER_PREFERENCES,
   catalogBookKey,
   isAtPlaybackEnd,
@@ -42,6 +44,8 @@ import {
   type PlaybackPosition,
   type PlaybackSession,
   type PlayQueueItem,
+  type PlayerToolbarAction,
+  type SeriesCharacterNote,
   type UserPreferences,
   type UserPreferencesPatch,
 } from '@audiostream/shared';
@@ -70,6 +74,7 @@ import type { ActivePlaybackState } from './BottomNav';
 import { CarModeView } from './CarModeView';
 import { ChapterList } from './ChapterList';
 import { PlayQueueList } from './PlayQueueList';
+import { SeriesCharacterGlossary } from './SeriesCharacterGlossary';
 import { useBookmarkPreview } from './useBookmarkPreview';
 import { useSleepTimer } from './useSleepTimer';
 import {
@@ -110,6 +115,8 @@ interface Props {
   onCancelDownload?: () => void;
   onOfflineProgress?: (info: OfflinePlaybackProgress) => void;
   onRemotePosition?: (position: PlaybackPosition) => void;
+  seriesNotes?: SeriesCharacterNote[];
+  onSeriesNotesChanged?: (seriesName: string, notes: SeriesCharacterNote[]) => void;
 }
 
 const STREAM_STALL_MS = 10_000;
@@ -149,7 +156,7 @@ function isInteractiveSpaceTarget(el: Element | null): boolean {
   return Boolean(el?.closest(INTERACTIVE_SPACE_SELECTOR));
 }
 
-type PlayerPanel = 'chapters' | 'bookmarks' | 'notes' | 'queue';
+type PlayerPanel = 'chapters' | 'bookmarks' | 'notes' | 'queue' | 'glossary';
 const WIDE_VIEWPORT_QUERY = '(min-width: 768px)';
 
 function useWideViewport(): boolean {
@@ -235,6 +242,8 @@ export function AudioPlayer({
   onCancelDownload,
   onOfflineProgress,
   onRemotePosition,
+  seriesNotes,
+  onSeriesNotesChanged,
 }: Props) {
   const [replacement, setReplacement] = useState<{ originalId: string; session: PlaybackSession }>();
   const session = replacement?.originalId === requestedSession.sessionId ? replacement.session : requestedSession;
@@ -268,6 +277,8 @@ export function AudioPlayer({
   const autoRewindPreferences = preferences?.autoRewind ?? DEFAULT_AUTO_REWIND_PREFERENCES;
   const skipForwardSeconds = preferences?.skipForwardSeconds ?? 30;
   const adjustRemainingForSpeed = preferences?.adjustRemainingTimeForSpeed !== false;
+  const enabledToolbarActions =
+    preferences?.playerToolbarActions ?? DEFAULT_PLAYER_TOOLBAR_ACTIONS;
   const audioPreferences = preferences?.audioProcessing ?? DEFAULT_AUDIO_PROCESSING_PREFERENCES;
   const audioSettings = bookAudioOverride(audioPreferences, session.libraryItemId) ?? audioPreferences.defaults;
   const [showAudioSettings, setShowAudioSettings] = useState(false);
@@ -288,6 +299,8 @@ export function AudioPlayer({
   const showBookmarks = activePanel === 'bookmarks';
   const showNotes = activePanel === 'notes';
   const showQueue = activePanel === 'queue';
+  const showGlossary = activePanel === 'glossary';
+  const [selectedGlossarySeries, setSelectedGlossarySeries] = useState<string | null>(null);
   const sideTab: PlayerPanel = activePanel ?? 'chapters';
   const bookmarksVisible = isWide ? (expanded && sideTab === 'bookmarks') : showBookmarks;
   const bookmarkPreview = useBookmarkPreview(session.tracks, bookmarksVisible);
@@ -378,6 +391,7 @@ export function AudioPlayer({
 
   useEffect(() => {
     setActivePanel(null);
+    setSelectedGlossarySeries(null);
     setBookmarks([]);
     setBookmarkTitle('');
     setBookmarkError(null);
@@ -1508,6 +1522,47 @@ export function AudioPlayer({
       );
     }
 
+    if (panel === 'glossary') {
+      return (
+        <div className="space-y-3">
+          {sessionSeries.length > 1 && (
+            <div className="flex flex-wrap gap-1.5">
+              {sessionSeries.map((s) => {
+                const active =
+                  (selectedGlossarySeries ?? sessionSeries[0].title) === s.title;
+                return (
+                  <button
+                    key={s.title}
+                    type="button"
+                    onClick={() => setSelectedGlossarySeries(s.title)}
+                    className={`rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {s.title}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {sessionSeries.length > 0 ? (
+            <SeriesCharacterGlossary
+              seriesName={selectedGlossarySeries ?? sessionSeries[0].title}
+              cachedNotes={seriesNotes}
+              onNotesChanged={onSeriesNotesChanged}
+              accentColor={ambient.primary}
+            />
+          ) : (
+            <p className="text-xs text-[var(--text-secondary)] py-6 text-center">
+              No series linked to this audiobook.
+            </p>
+          )}
+        </div>
+      );
+    }
+
     return (
       <div className="space-y-1.5">
         <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
@@ -1722,101 +1777,150 @@ export function AudioPlayer({
               >
                 <Car className="w-5 h-5" />
               </button>
-              {onDownload && (
+              {(() => {
+                const defaultHeaderOrder: readonly PlayerToolbarAction[] = [
+                  'download',
+                  'queue',
+                  'bookmarks',
+                  'chapters',
+                  'characters',
+                ];
+                const headerActions = preferences?.playerToolbarActions
+                  ? enabledToolbarActions.filter((a) =>
+                      defaultHeaderOrder.includes(a)
+                    )
+                  : defaultHeaderOrder.filter((a) =>
+                      enabledToolbarActions.includes(a)
+                    );
+                return headerActions.map((action) => {
+                  switch (action) {
+                    case 'download':
+                      return onDownload ? (
+                        <button
+                          key="download"
+                          type="button"
+                          onClick={() => {
+                            if (downloading) {
+                              onCancelDownload?.();
+                            } else {
+                              onDownload(session.libraryItemId);
+                            }
+                          }}
+                          disabled={downloading ? !onCancelDownload : isDownloaded}
+                          className="p-2 cursor-pointer disabled:opacity-75"
+                          style={{
+                            color: isDownloaded ? '#10b981' : 'var(--text-secondary)',
+                          }}
+                          aria-label={
+                            downloading
+                              ? onCancelDownload
+                                ? `Cancel offline download (${downloadProgress}%)`
+                                : `Downloading ${downloadProgress}%`
+                              : isDownloaded
+                                ? 'Downloaded'
+                                : 'Download for offline'
+                          }
+                        >
+                          {downloading && onCancelDownload ? (
+                            <span className="flex items-center gap-1 text-xs">
+                              {downloadProgress}%
+                              <X className="w-4 h-4" />
+                            </span>
+                          ) : downloading ? (
+                            <Loader2 className="w-5 h-5 animate-spin" />
+                          ) : isDownloaded ? (
+                            <CheckCircle2 className="w-5 h-5" />
+                          ) : (
+                            <Download className="w-5 h-5" />
+                          )}
+                        </button>
+                      ) : null;
+                    case 'queue':
+                      return !isWide ? (
+                        <button
+                          key="queue"
+                          onClick={() => toggleMobilePanel('queue')}
+                          className="relative p-2 cursor-pointer"
+                          style={{
+                            color: showQueue ? ambient.primary : 'var(--text-secondary)',
+                          }}
+                          aria-label={queue.length > 0 ? `Queue (${queue.length})` : 'Queue'}
+                        >
+                          <ListOrdered className="w-5 h-5" />
+                          {queue.length > 0 && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center"
+                              style={{
+                                backgroundColor: ambient.primary,
+                                color: 'var(--accent-contrast)',
+                              }}
+                            >
+                              {queue.length}
+                            </span>
+                          )}
+                        </button>
+                      ) : null;
+                    case 'bookmarks':
+                      return !isWide ? (
+                        <button
+                          key="bookmarks"
+                          onClick={() => toggleMobilePanel('bookmarks')}
+                          className="p-2 cursor-pointer"
+                          style={{
+                            color: showBookmarks ? ambient.primary : 'var(--text-secondary)',
+                          }}
+                          aria-label="Bookmarks"
+                        >
+                          <Bookmark className="w-5 h-5" />
+                        </button>
+                      ) : null;
+                    case 'chapters':
+                      return !isWide ? (
+                        <button
+                          key="chapters"
+                          onClick={() => toggleMobilePanel('chapters')}
+                          className="p-2 cursor-pointer"
+                          style={{
+                            color: showChapters ? ambient.primary : 'var(--text-secondary)',
+                          }}
+                          aria-label="Chapters"
+                        >
+                          <ListMusic className="w-5 h-5" />
+                        </button>
+                      ) : null;
+                    case 'characters':
+                      return !isWide && sessionSeries.length > 0 ? (
+                        <button
+                          key="characters"
+                          type="button"
+                          onClick={() => toggleMobilePanel('glossary')}
+                          className="p-2 cursor-pointer"
+                          style={{
+                            color: showGlossary ? ambient.primary : 'var(--text-secondary)',
+                          }}
+                          aria-label="Character Glossary"
+                        >
+                          <Users className="w-5 h-5" />
+                        </button>
+                      ) : null;
+                    default:
+                      return null;
+                  }
+                });
+              })()}
+              {!isWide && (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (downloading) {
-                      onCancelDownload?.();
-                    } else {
-                      onDownload(session.libraryItemId);
-                    }
-                  }}
-                  disabled={downloading ? !onCancelDownload : isDownloaded}
-                  className="p-2 cursor-pointer disabled:opacity-75"
-                  style={{
-                    color: isDownloaded ? '#10b981' : 'var(--text-secondary)',
-                  }}
-                  aria-label={
-                    downloading
-                      ? onCancelDownload
-                        ? `Cancel offline download (${downloadProgress}%)`
-                        : `Downloading ${downloadProgress}%`
-                      : isDownloaded
-                        ? 'Downloaded'
-                        : 'Download for offline'
-                  }
+                  onClick={() => toggleMobilePanel('notes')}
+                  style={{ color: showNotes ? ambient.primary : 'var(--text-secondary)' }}
+                  className="p-2 cursor-pointer"
+                  aria-label="Notes"
+                  aria-expanded={showNotes}
+                  title="Notes"
                 >
-                  {downloading && onCancelDownload ? (
-                    <span className="flex items-center gap-1 text-xs">
-                      {downloadProgress}%
-                      <X className="w-4 h-4" />
-                    </span>
-                  ) : downloading ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                  ) : isDownloaded ? (
-                    <CheckCircle2 className="w-5 h-5" />
-                  ) : (
-                    <Download className="w-5 h-5" />
-                  )}
+                  <FileText aria-hidden="true" className="w-5 h-5" />
                 </button>
-              )}
-              {!isWide && (
-                <>
-                  <button
-                    onClick={() => toggleMobilePanel('queue')}
-                    className="relative p-2 cursor-pointer"
-                    style={{
-                      color: showQueue ? ambient.primary : 'var(--text-secondary)',
-                    }}
-                    aria-label={queue.length > 0 ? `Queue (${queue.length})` : 'Queue'}
-                  >
-                    <ListOrdered className="w-5 h-5" />
-                    {queue.length > 0 && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center"
-                        style={{
-                          backgroundColor: ambient.primary,
-                          color: 'var(--accent-contrast)',
-                        }}
-                      >
-                        {queue.length}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    onClick={() => toggleMobilePanel('bookmarks')}
-                    className="p-2 cursor-pointer"
-                    style={{
-                      color: showBookmarks ? ambient.primary : 'var(--text-secondary)',
-                    }}
-                    aria-label="Bookmarks"
-                  >
-                    <Bookmark className="w-5 h-5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleMobilePanel('notes')}
-                    style={{ color: showNotes ? ambient.primary : 'var(--text-secondary)' }}
-                    className="p-2 cursor-pointer"
-                    aria-label="Notes"
-                    aria-expanded={showNotes}
-                    title="Notes"
-                  >
-                    <FileText aria-hidden="true" className="w-5 h-5" />
-                  </button>
-                  <button
-                    onClick={() => toggleMobilePanel('chapters')}
-                    className="p-2 cursor-pointer"
-                    style={{
-                      color: showChapters ? ambient.primary : 'var(--text-secondary)',
-                    }}
-                    aria-label="Chapters"
-                  >
-                    <ListMusic className="w-5 h-5" />
-                  </button>
-                </>
               )}
               <button
                 type="button"
@@ -2225,18 +2329,82 @@ export function AudioPlayer({
                 ))}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAudioSettings(false);
-                      setShowSleepPicker(false);
-                      setShowSpeedPicker((v) => !v);
-                    }}
-                    className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+                  <div
+                    role="toolbar"
+                    aria-label="Player quick actions"
+                    className="contents"
                   >
-                    {speed}x Speed
-                  </button>
-
+                    {enabledToolbarActions
+                      .filter((a) => a === 'speed' || a === 'audio' || a === 'sleep')
+                      .map((action) => {
+                        switch (action) {
+                          case 'speed':
+                            return (
+                              <button
+                                key="speed"
+                                type="button"
+                                onClick={() => {
+                                  setShowAudioSettings(false);
+                                  setShowSleepPicker(false);
+                                  setShowSpeedPicker((v) => !v);
+                                }}
+                                className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+                              >
+                                {speed}x Speed
+                              </button>
+                            );
+                          case 'audio':
+                            return onUpdatePreferences ? (
+                              <button
+                                key="audio"
+                                type="button"
+                                aria-label="Audio settings"
+                                aria-expanded={showAudioSettings}
+                                onClick={() => {
+                                  setShowSpeedPicker(false);
+                                  setShowSleepPicker(false);
+                                  setShowAudioSettings((visible) => !visible);
+                                }}
+                                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <SlidersHorizontal aria-hidden="true" className="w-3.5 h-3.5" />
+                                Audio
+                              </button>
+                            ) : null;
+                          case 'sleep':
+                            return (
+                              <button
+                                key="sleep"
+                                type="button"
+                                onClick={() => {
+                                  setShowAudioSettings(false);
+                                  setShowSpeedPicker(false);
+                                  setShowSleepPicker((v) => !v);
+                                }}
+                                style={
+                                  sleep.timer
+                                    ? {
+                                        backgroundColor: ambient.soft,
+                                        borderColor: ambient.primary,
+                                        color: ambient.primary,
+                                      }
+                                    : undefined
+                                }
+                                className={`rounded-xl border px-4 py-2 text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                                  sleep.timer
+                                    ? ''
+                                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)]'
+                                }`}
+                              >
+                                <Moon className="w-3.5 h-3.5" />
+                                {sleepLabel}
+                              </button>
+                            );
+                          default:
+                            return null;
+                        }
+                      })}
+                  </div>
                   <button
                     type="button"
                     aria-label={muted ? 'Unmute' : 'Mute'}
@@ -2264,24 +2432,6 @@ export function AudioPlayer({
                       <Volume2 aria-hidden="true" className="w-3.5 h-3.5" />
                     )}
                   </button>
-
-                  {onUpdatePreferences && (
-                    <button
-                      type="button"
-                      aria-label="Audio settings"
-                      aria-expanded={showAudioSettings}
-                      onClick={() => {
-                        setShowSpeedPicker(false);
-                        setShowSleepPicker(false);
-                        setShowAudioSettings((visible) => !visible);
-                      }}
-                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <SlidersHorizontal aria-hidden="true" className="w-3.5 h-3.5" />
-                      Audio
-                    </button>
-                  )}
-
                   <button
                     type="button"
                     onClick={() => void createQuickBookmark()}
@@ -2291,32 +2441,6 @@ export function AudioPlayer({
                     className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3 py-2 text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
                   >
                     <BookmarkPlus aria-hidden="true" className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAudioSettings(false);
-                      setShowSpeedPicker(false);
-                      setShowSleepPicker((v) => !v);
-                    }}
-                    style={
-                      sleep.timer
-                        ? {
-                            backgroundColor: ambient.soft,
-                            borderColor: ambient.primary,
-                            color: ambient.primary,
-                          }
-                        : undefined
-                    }
-                    className={`rounded-xl border px-4 py-2 text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-                      sleep.timer
-                        ? ''
-                        : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Moon className="w-3.5 h-3.5" />
-                    {sleepLabel}
                   </button>
                 </div>
               </div>
@@ -2347,6 +2471,9 @@ export function AudioPlayer({
                           { id: 'queue', label: queue.length > 0 ? `Queue (${queue.length})` : 'Queue' },
                           { id: 'bookmarks', label: 'Bookmarks' },
                           { id: 'notes', label: 'Notes' },
+                          ...(sessionSeries.length > 0 && enabledToolbarActions.includes('characters')
+                            ? [{ id: 'glossary', label: 'Characters' } as const]
+                            : []),
                         ] as const
                       ).map((tab) => {
                         const selected = sideTab === tab.id;

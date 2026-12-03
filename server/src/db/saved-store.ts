@@ -260,4 +260,33 @@ export class SavedStore {
       }
     }
   }
+
+  replaceAll(userId: string, items: SavedBook[]): SavedBook[] {
+    const deduped = new Map<string, SavedBook>();
+    for (const item of items) {
+      deduped.set(item.id, item);
+    }
+    this.db.prepare(`DELETE FROM saved_books WHERE user_id = ?`).run(userId);
+    const insert = this.db.prepare(
+      `INSERT INTO saved_books (
+         user_id, book_id, book_json, is_bookmarked, is_pinned, pinned_at, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const item of deduped.values()) {
+      insert.run(
+        userId,
+        item.id,
+        JSON.stringify(item.book),
+        item.isBookmarked ? 1 : 0,
+        item.isPinned ? 1 : 0,
+        item.pinnedAt ?? null,
+        item.unstartedGrab?.id ?? null,
+        item.unstartedGrab ? JSON.stringify(item.unstartedGrab) : null,
+        item.unstartedGrab?.libraryItemId ?? null,
+        item.savedAt,
+        item.updatedAt
+      );
+    }
+    return this.list(userId);
+  }
 }
