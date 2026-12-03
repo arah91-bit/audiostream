@@ -66,12 +66,8 @@ final class ServerClient {
                 String cookie = cookieHeader(target);
                 if (cookie != null) connection.setRequestProperty("Cookie", cookie);
             }
-            if (body != null) {
-                connection.setDoOutput(true);
-                connection.setRequestProperty("Content-Type", "application/json");
-                try (OutputStream output = connection.getOutputStream()) {
-                    output.write(body.toString().getBytes(StandardCharsets.UTF_8));
-                }
+            if (body != null || "POST".equals(method)) {
+                writeJson(connection, body);
             }
             int status = connection.getResponseCode();
             synchronized (this) {
@@ -102,9 +98,20 @@ final class ServerClient {
         HttpURLConnection connection = connection(pairing.endpoint("/api/auth/logout"), "POST");
         try {
             connection.setRequestProperty("Cookie", cookie);
+            writeJson(connection, null);
             connection.getResponseCode();
         } finally {
             connection.disconnect();
+        }
+    }
+
+    private static void writeJson(HttpURLConnection connection, JSONObject body) throws IOException {
+        byte[] bytes = (body == null ? "{}" : body.toString()).getBytes(StandardCharsets.UTF_8);
+        connection.setDoOutput(true);
+        connection.setRequestProperty("Content-Type", "application/json");
+        connection.setFixedLengthStreamingMode(bytes.length);
+        try (OutputStream output = connection.getOutputStream()) {
+            output.write(bytes);
         }
     }
 
