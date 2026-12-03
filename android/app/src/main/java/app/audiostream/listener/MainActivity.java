@@ -8,7 +8,6 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -19,16 +18,12 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import android.window.OnBackInvokedDispatcher;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,7 +32,6 @@ public final class MainActivity extends Activity {
     private static final int SCAN_QR = 1;
     private static final int CAMERA_PERMISSION = 2;
     private final ExecutorService requests = Executors.newSingleThreadExecutor();
-    private final ExecutorService downloads = Executors.newSingleThreadExecutor();
     private static final Map<Pairing, ServerClient> CLIENTS = new HashMap<>();
     private SharedPreferences stored;
     private SessionVault vault;
@@ -47,26 +41,18 @@ public final class MainActivity extends Activity {
     private boolean online;
 
     private LinearLayout page;
-    private LinearLayout bookList;
     private TextView status;
     private int screen;
     private PlaybackService playback;
+    private ListenerWebView listenerWeb;
     private boolean bound;
-    private boolean observing;
-    private final Runnable playerChanged = this::updatePlayer;
-    private boolean restorePlayer = true;
-    private boolean playerScreen;
-    private JSONObject displayedSession;
-    private boolean seeking;
-    private SeekBar seekBar;
-    private TextView positionLabel;
-    private Button playPause;
+    private final Runnable playerChanged = this::publishPlayback;
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             playback = ((PlaybackService.Connection) binder).service();
-            if (observing) playback.setListener(playerChanged);
+            playback.setListener(playerChanged);
             connectPlaybackAccount();
-            restorePlayer();
+            publishPlayback();
         }
 
         @Override public void onServiceDisconnected(ComponentName name) {
@@ -94,8 +80,7 @@ public final class MainActivity extends Activity {
         setIntent(intent);
         acceptLink(intent);
         if (PlaybackService.SHOW_PLAYER.equals(intent.getAction())) {
-            restorePlayer = true;
-            restorePlayer();
+            publishPlayback();
         }
     }
 
@@ -162,8 +147,8 @@ public final class MainActivity extends Activity {
     }
 
     private void select(Pairing target) {
+        closeWebListener();
         if (server != null) {
-            playerScreen = false;
             stopPlayback();
         }
         account = null;
@@ -180,7 +165,7 @@ public final class MainActivity extends Activity {
                     if (remembered != null) {
                         account = new ListenerLibrary(this, target, remembered, selected);
                         showLibrary();
-                        restorePlayer();
+                        publishPlayback();
                     } else {
                         showLogin();
                     }
@@ -228,12 +213,13 @@ public final class MainActivity extends Activity {
             notice("Server returned an invalid listener account.");
             return;
         }
-        stored.edit().putString(server.scope("remembered-account"), id).commit();
+        stored.edit().putString(server.scope("remembered-account"), id)
+                .putString(server.scope(id) + "-user", user.toString()).commit();
         account = new ListenerLibrary(this, server, id, client);
         online = connected;
         connectPlaybackAccount();
         showLibrary();
-        restorePlayer();
+        publishPlayback();
     }
 
     private void connectPlaybackAccount() {
@@ -243,7 +229,6 @@ public final class MainActivity extends Activity {
     }
 
     private void logout() {
-        playerScreen = false;
         stopPlayback();
         ServerClient selected = client;
         String cookie = selected.signOutLocally();
@@ -258,186 +243,44 @@ public final class MainActivity extends Activity {
     }
 
     private void showLibrary() {
-        layout("Your audiobooks");
-        if (online) {
-            EditText query = input(page, "Search your library", InputType.TYPE_CLASS_TEXT);
-            button(page, "Search", () -> {
-                String text = query.getText().toString().trim();
-                if (!text.isEmpty()) loadBooks(text);
-            });
-        } else {
-            notice("Online access unavailable. Your downloads are available here.");
-            button(page, "Sign in again", this::showLogin);
-        }
-        button(page, "Change server", this::showPairing);
-        button(page, "Sign out", this::logout);
-        bookList = column();
-        page.addView(bookList);
-        loadBooks("");
-    }
-
-    private void loadBooks(String query) {
-        ListenerLibrary selected = account;
-        boolean connected = online;
-        run(() -> {
-            Map<String, String> books = new LinkedHashMap<>();
-            for (var manifest : selected.manifests()) {
-                JSONObject record = new JSONObject(new String(
-                        new android.util.AtomicFile(manifest).readFully(), java.nio.charset.StandardCharsets.UTF_8));
-                books.put(record.getString("libraryItemId"), record.getString("title"));
-            }
-            if (!connected) return books;
-            if (query.isEmpty()) {
-                JSONObject home = selected.request("GET", "/api/home", null);
-                addBooks(books, home.optJSONArray("continueListening"), "id");
-                for (String field : new String[] {"recommendationRows", "discoverRows"}) {
-                    JSONArray rows = home.optJSONArray(field);
-                    if (rows == null) continue;
-                    for (int index = 0; index < rows.length(); index++) {
-                        addBooks(books, rows.getJSONObject(index).optJSONArray("items"), "libraryItemId");
-                    }
-                }
-            } else {
-                JSONObject results = selected.request("GET", "/api/search?sort=in-library&q="
-                        + Uri.encode(query), null);
-                if (results.optJSONArray("items") != null) {
-                    Map<String, String> matches = new LinkedHashMap<>();
-                    addBooks(matches, results.getJSONArray("items"), "libraryItemId");
-                    books.entrySet().removeIf(book -> !book.getValue().toLowerCase(Locale.ROOT)
-                            .contains(query.toLowerCase(Locale.ROOT)));
-                    books.putAll(matches);
-                }
-            }
-            return books;
-        }, books -> {
-            bookList.removeAllViews();
-            for (var book : books.entrySet()) {
-                button(bookList, book.getValue(), () -> openBook(book.getKey(), book.getValue()));
-            }
-            if (books.isEmpty()) label(bookList, query.isEmpty() ? "No audiobooks on this screen." : "No matching audiobooks.");
-        }, this::handleFailure);
-    }
-
-    private static void addBooks(Map<String, String> books, JSONArray items, String idKey) throws Exception {
-        if (items == null) return;
-        for (int index = 0; index < items.length(); index++) {
-            JSONObject book = items.getJSONObject(index);
-            if (!book.isNull(idKey)) books.putIfAbsent(book.getString(idKey), book.getString("title"));
-        }
-    }
-
-    private void openBook(String item, String title) {
-        layout(title);
-        button(page, "Play", () -> startPlayback(item, title));
-        ListenerLibrary selected = account;
-        if (online) {
-            Button download = button(page, "Download", null);
-            download.setOnClickListener(view -> {
-                download.setEnabled(false);
-                notice("Downloading…");
-                int viewId = screen;
-                downloads.execute(() -> {
-                    try {
-                        selected.download(item);
-                        runOnUiThread(() -> {
-                            if (current(viewId)) notice("Download available on this device.");
-                        });
-                    } catch (Exception failure) {
-                        runOnUiThread(() -> {
-                            if (current(viewId)) {
-                                download.setEnabled(true);
-                                handleFailure(failure);
-                            }
-                        });
-                    }
-                });
-            });
-        }
-        button(page, "Back to audiobooks", this::showLibrary);
-        button(page, "Change server", this::showPairing);
-    }
-
-    private void startPlayback(String item, String title) {
-        if (playback == null) {
-            notice("Playback is starting. Try again in a moment.");
+        if (account == null) {
+            showLogin();
             return;
         }
-        playback.open(account, item, title, online);
-        showPlayer();
+        if (listenerWeb == null) showWebListener();
     }
 
-    private void restorePlayer() {
-        if (!restorePlayer || !observing || playback == null || account == null) return;
-        restorePlayer = false;
-        if (playback.belongsTo(account)) showPlayer();
-    }
-
-    private void showPlayer() {
-        displayedSession = playback.session();
-        layout(playback.title());
-        playerScreen = true;
-        if (displayedSession != null) label(page, displayedSession.optString("authorName"));
-        positionLabel = label(page, "");
-        seekBar = new SeekBar(this);
-        seekBar.setContentDescription("Position in audiobook");
-        seekBar.setMax(displayedSession == null ? 0 : (int) Math.ceil(displayedSession.optDouble("duration", 0)));
-        page.addView(seekBar);
-        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onStartTrackingTouch(SeekBar bar) { seeking = true; }
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {
-                seeking = false;
-                playback.seek(bar.getProgress(), playback.wantsPlayback());
+    private void showWebListener() {
+        screen++;
+        String identity = stored.getString(server.scope(account.listener) + "-user", "");
+        listenerWeb = new ListenerWebView(this, server, account, identity, requests, this::logout, this::showLogin, this::showPairing, () -> playback);
+        var web = listenerWeb.view();
+        web.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                        | WindowInsets.Type.ime());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             }
+            return insets;
         });
-        playPause = button(page, "Loading…", () -> playback.toggle());
-        JSONArray chapters = displayedSession == null ? null : displayedSession.optJSONArray("chapters");
-        if (chapters != null) {
-            for (int index = 0; index < chapters.length(); index++) {
-                JSONObject chapter = chapters.optJSONObject(index);
-                if (chapter != null) button(page, chapter.optString("title"),
-                        () -> playback.seek(chapter.optDouble("start", 0), true));
-            }
-        }
-        button(page, "Back to audiobooks", this::exitPlayer);
-        button(page, "Change server", this::showPairing);
-        updatePlayer();
+        setContentView(web);
+        listenerWeb.updatePlayback();
     }
 
-    private void updatePlayer() {
-        if (!playerScreen || playback == null) return;
-        if (playback.authenticationFailed() && online) {
-            online = false;
-            exitPlayer();
-            return;
+    private void closeWebListener() {
+        if (listenerWeb != null) {
+            listenerWeb.close();
+            listenerWeb = null;
         }
-        if (!playback.belongsTo(account)) {
-            showLibrary();
-            return;
-        }
-        if (displayedSession != playback.session()) {
-            showPlayer();
-            return;
-        }
-        int position = (int) playback.position();
-        if (!seeking) seekBar.setProgress(position);
-        positionLabel.setText(String.format(Locale.ROOT, "%d:%02d", position / 60, position % 60));
-        seekBar.setEnabled(displayedSession != null && playback.error() == null);
-        playPause.setEnabled(playback.ready());
-        playPause.setText(playback.error() != null ? getString(R.string.audio_unavailable)
-                : !playback.ready() ? "Loading…" : playback.wantsPlayback() ? "Pause" : "Resume");
-        if (playback.error() != null) notice(playback.error());
+    }
+
+    private void publishPlayback() {
+        if (listenerWeb != null) listenerWeb.updatePlayback();
     }
 
     private void stopPlayback() {
         if (playback != null) playback.stopPlayback();
         else stopService(new Intent(this, PlaybackService.class));
-    }
-
-    private void exitPlayer() {
-        playerScreen = false;
-        stopPlayback();
-        showLibrary();
     }
 
     @SuppressWarnings("deprecation")
@@ -448,44 +291,21 @@ public final class MainActivity extends Activity {
     }
 
     private void navigateBack() {
-        if (playerScreen) {
-            exitPlayer();
-        } else if (account != null && bookList == null) {
-            showLibrary();
-        } else {
-            if (!moveTaskToBack(false)) finishAfterTransition();
-        }
+        if (!moveTaskToBack(false)) finishAfterTransition();
     }
 
     @Override protected void onStart() {
         super.onStart();
-        observing = true;
         if (playback != null) playback.setListener(playerChanged);
-        restorePlayer();
-        updatePlayer();
-    }
-
-    @Override protected void onStop() {
-        observing = false;
-        if (playback != null) playback.removeListener(playerChanged);
-        super.onStop();
+        publishPlayback();
     }
 
     @Override protected void onDestroy() {
+        if (playback != null) playback.removeListener(playerChanged);
+        closeWebListener();
         if (bound) unbindService(connection);
         requests.shutdown();
-        downloads.shutdown();
         super.onDestroy();
-    }
-
-    private void handleFailure(Exception failure) {
-        if (failure instanceof ServerClient.ResponseException response && response.status == 401 && online) {
-            online = false;
-            stopPlayback();
-            showLibrary();
-        } else {
-            notice(failure.getMessage() == null ? "AudioStream could not complete the request." : failure.getMessage());
-        }
     }
 
     private interface Request<T> { T get() throws Exception; }
@@ -512,10 +332,8 @@ public final class MainActivity extends Activity {
     }
 
     private void layout(String title) {
+        closeWebListener();
         screen++;
-        playerScreen = false;
-        seeking = false;
-        bookList = null;
         ScrollView scroll = new ScrollView(this);
         page = column();
         scroll.addView(page);

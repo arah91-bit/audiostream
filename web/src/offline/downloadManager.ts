@@ -1,3 +1,4 @@
+import { androidListener, fetchForListener } from '../androidListener';
 import type {
   CatalogBook,
   OfflineDownloadRecord,
@@ -143,6 +144,7 @@ async function storeLibraryItem(
   }
 
   requireActiveListener(userId);
+  if (androidListener) await transferToAndroid(cache, userId, session);
   const record: StoredOfflineDownloadRecord = {
     mediaCacheVersion: 2,
     libraryItemId,
@@ -156,8 +158,47 @@ async function storeLibraryItem(
     requireActiveListener(userId);
     return [record, ...downloads.filter((download) => download.libraryItemId !== libraryItemId)];
   });
+  if (androidListener) await Promise.allSettled(trackUrls.map((url) => cache.delete(url)));
   reportProgress(100);
   return record;
+}
+
+async function transferToAndroid(
+  cache: Cache, userId: string, session: PlaybackSession,
+) {
+  const sizes: number[] = [];
+  for (const [index, track] of session.tracks.entries()) {
+    const response = await cache.match(track.streamUrl);
+    const reader = response?.body?.getReader();
+    if (!reader) throw new Error('Could not open the downloaded audio');
+    let offset = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        requireActiveListener(userId);
+        for (let start = 0; start < value.length; start += 64 * 1024) {
+          const part = value.subarray(start, start + 64 * 1024);
+          let binary = '';
+          for (const byte of part) binary += String.fromCharCode(byte);
+          const result = await fetchForListener('/android/download/chunk', {
+            method: 'POST',
+            body: JSON.stringify({ item: session.libraryItemId, index, offset, bytes: btoa(binary) }),
+          });
+          if (!result.ok) throw new Error('Could not store Android audio');
+          offset += part.length;
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    sizes.push(offset);
+  }
+  const result = await fetchForListener('/android/download/complete', {
+    method: 'POST',
+    body: JSON.stringify({ session, sizes }),
+  });
+  if (!result.ok) throw new Error('Could not finish the Android download');
 }
 
 function pausedDownloadKey(userId: string, libraryItemId: string): string {
@@ -195,6 +236,13 @@ async function deleteStoredLibraryItem(
 ): Promise<OfflineDownloadRecord[]> {
   const snap = readOfflineSnapshot(userId);
   const target = snap.downloads.find((d) => d.libraryItemId === libraryItemId);
+  if (androidListener) {
+    const response = await fetchForListener('/android/download/remove', {
+      method: 'POST',
+      body: JSON.stringify({ item: libraryItemId }),
+    });
+    if (!response.ok) throw new Error('Could not remove the Android download');
+  }
 
   const next = await writeOfflineDownloads(
     userId, (downloads) => downloads.filter((record) => record.libraryItemId !== libraryItemId)

@@ -38,6 +38,7 @@ import {
 } from '../ambientColor';
 import { writeOfflinePlaybackPosition } from '../offline/offlineStore';
 import { api, formatTimestamp } from '../api';
+import { androidListener, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from '../androidListener';
 import { PlayQueueList } from './PlayQueueList';
 
 export interface ActivePlaybackState {
@@ -174,6 +175,9 @@ export function AudioPlayer({
   onOfflineProgress,
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const native = androidListener;
+  const nativeFinished = useRef(false);
+  const updateNative = useRef<(state: AndroidPlayback) => void>(() => {});
   const minimizeButton = useRef<HTMLButtonElement>(null);
   const miniLauncher = useRef<HTMLButtonElement>(null);
   const wasExpanded = useRef(false);
@@ -207,6 +211,7 @@ export function AudioPlayer({
   const [showSleepPicker, setShowSleepPicker] = useState(false);
   const [controlsLocked, setControlsLocked] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [nativeError, setNativeError] = useState<string | null>(null);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [globalTime, setGlobalTime] = useState(session.currentTime);
   const defaultSpeed = preferences?.defaultSpeed ?? 1;
@@ -416,6 +421,7 @@ export function AudioPlayer({
   }
 
   function syncProgress(time: number, keepalive = false) {
+    if (native) return;
     if (time === lastReportedPosition.current) {
       if (keepalive && pendingUpload.current) onOfflineProgress?.(pendingUpload.current);
       return;
@@ -467,6 +473,7 @@ export function AudioPlayer({
     const track =
       session.tracks[targetIdx >= 0 ? targetIdx : session.tracks.length - 1];
     setGlobalTime(clamped);
+    native?.control(session.libraryItemId, 'seek', clamped);
     if (audioRef.current && track) {
       const localTime = Math.max(0, clamped - track.startOffset);
       if (track.ino === activeTrack?.ino) {
@@ -484,6 +491,10 @@ export function AudioPlayer({
   }
 
   async function resume() {
+    if (native) {
+      native.control(session.libraryItemId, 'play', 0);
+      return;
+    }
     if (!audioRef.current?.paused) return;
     try {
       await audioRef.current.play();
@@ -503,6 +514,10 @@ export function AudioPlayer({
   }));
 
   async function togglePlay() {
+    if (native) {
+      native.control(session.libraryItemId, playing ? 'pause' : 'play', 0);
+      return;
+    }
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
@@ -522,6 +537,13 @@ export function AudioPlayer({
     isPlaying.current = false;
     setControlsLocked(false);
     lastSyncTimeRef.current = Date.now();
+    if (native) {
+      nativeFinished.current = false;
+      setNativeError(null);
+      native.openBook(session.libraryItemId, session.title, autoPlay, !session.sessionId.startsWith('offline-'));
+      native.control(session.libraryItemId, 'speed', speed);
+      return;
+    }
     const audio = audioRef.current;
     if (!audio || !activeTrack) return;
 
@@ -547,11 +569,12 @@ export function AudioPlayer({
 
   // Apply playback speed
   useEffect(() => {
+    native?.control(session.libraryItemId, 'speed', speed);
     if (audioRef.current) {
       audioRef.current.preservesPitch = true;
       audioRef.current.playbackRate = speed;
     }
-  }, [speed]);
+  }, [speed, native, session.libraryItemId]);
 
   useEffect(() => {
     onPlaybackStateChange?.({
@@ -597,13 +620,49 @@ export function AudioPlayer({
       setSleepRemaining(remaining);
       if (remaining === 0) {
         audioRef.current?.pause();
+        native?.control(session.libraryItemId, 'pause', 0);
         setSleepUntilMs(null);
       }
     }
     updateCountdown();
     const id = setInterval(updateCountdown, 1000);
     return () => clearInterval(id);
-  }, [sleepUntilMs]);
+  }, [sleepUntilMs, native, session.libraryItemId]);
+
+  updateNative.current = (state) => {
+      if (!native) return;
+      if (state.itemId !== session.libraryItemId) return;
+      setNativeError(state.error);
+      setGlobalTime(state.position);
+      setPlaying(state.playing);
+      setNeedsTapToPlay(false);
+      if (sleepChapter && state.position >= sleepChapter.end - 0.5) {
+        native.control(session.libraryItemId, 'pause', 0);
+        setSleepChapter(null);
+      }
+      const remaining = session.duration - state.position;
+      if (!state.finished && session.duration > 0 && (
+        state.position / session.duration >= 0.9 || (session.duration > 900 && remaining <= 900)
+      )) onNearEnd?.({ globalTime: state.position, duration: session.duration });
+      if (state.finished && !nativeFinished.current) {
+        nativeFinished.current = true;
+        onBookEnded?.();
+      } else if (!state.finished) nativeFinished.current = false;
+    };
+  useEffect(() => {
+    if (!native) return;
+    const current = readAndroidPlayback();
+    if (current) updateNative.current(current);
+    return subscribeAndroidPlayback((state) => updateNative.current(state));
+  }, [native, session.libraryItemId]);
+
+  useEffect(() => {
+    native?.control(session.libraryItemId, 'sleep', sleepUntilMs ?? 0);
+  }, [native, session.libraryItemId, sleepUntilMs]);
+
+  useEffect(() => {
+    native?.control(session.libraryItemId, 'chapterSleep', sleepChapter?.end ?? -1);
+  }, [native, session.libraryItemId, sleepChapter]);
 
   function startSleepCountdown(minutes: number) {
     setSleepChapter(null);
@@ -620,6 +679,7 @@ export function AudioPlayer({
 
   // Lock-screen mediaSession controls
   useEffect(() => {
+    if (native) return;
     const ms = navigator.mediaSession;
     if (!ms) return;
 
@@ -731,7 +791,7 @@ export function AudioPlayer({
 
   return (
     <>
-      <audio
+      {!native && <audio
         ref={audioRef}
         src={activeTrack?.streamUrl}
         preload="metadata"
@@ -795,7 +855,7 @@ export function AudioPlayer({
             onBookEnded?.();
           }
         }}
-      />
+      />}
 
       {!expanded && (
         <section
@@ -1536,6 +1596,7 @@ export function AudioPlayer({
                 </PlayerSheet>
               )}
 
+              {nativeError && <p role="alert" className="text-sm text-[var(--text-secondary)]">{nativeError}</p>}
               {needsTapToPlay && (
                 <p role="status" className="mb-2 text-center text-xs text-[var(--text-secondary)]">Tap Play to start listening.</p>
               )}

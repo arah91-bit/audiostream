@@ -78,6 +78,9 @@ public final class PlaybackService extends Service {
     private boolean playing;
     private boolean playWhenReady;
     private boolean finished;
+    private float speed = 1;
+    private double sleepChapterEnd = -1;
+    private final Runnable sleep = this::pause;
     private int trackIndex;
     private double trackOffset;
     private double requestedPosition;
@@ -133,14 +136,56 @@ public final class PlaybackService extends Service {
     boolean authenticationFailed() { return authenticationFailed; }
     boolean ready() { return ready; }
     boolean wantsPlayback() { return playWhenReady; }
+    boolean isPlaying() { return playing; }
+    boolean isFinished() { return finished; }
+    String item() { return item; }
 
-    void open(ListenerLibrary selected, String item, String title, boolean connected) {
+    void sleepUntil(double deadline) {
+        clock.removeCallbacks(sleep);
+        if (Double.isFinite(deadline) && deadline > 0) {
+            clock.postDelayed(sleep, Math.max(0, (long) deadline - System.currentTimeMillis()));
+        }
+    }
+
+    void sleepAtChapter(double end) {
+        sleepChapterEnd = end;
+    }
+
+    void setSpeed(double next) {
+        if (!Double.isFinite(next) || next < 0.5 || next > 3.5) return;
+        speed = (float) next;
+        if (playing) {
+            applySpeed();
+            publish();
+        }
+    }
+
+    private void applySpeed() {
+        if (player != null) {
+            try {
+                player.setPlaybackParams(new android.media.PlaybackParams().allowDefaults().setSpeed(speed));
+            } catch (IllegalArgumentException | IllegalStateException ignored) {
+                // Some devices do not support the full speed range.
+            }
+        }
+    }
+
+    void setPlaying(boolean play) {
+        if (play) resume();
+        else pause();
+    }
+
+    void open(ListenerLibrary selected, String item, String title, boolean connected, boolean autoPlay) {
+        if (belongsTo(selected) && item.equals(this.item) && error == null) {
+            if (autoPlay) resume();
+            return;
+        }
         clearPlayback();
         account = selected;
         this.item = item;
         this.title = title;
         online = connected;
-        playWhenReady = true;
+        playWhenReady = autoPlay;
         loading = true;
         try {
             startService(new Intent(this, PlaybackService.class));
@@ -314,6 +359,7 @@ public final class PlaybackService extends Service {
             return;
         }
         player.start();
+        applySpeed();
         playing = true;
         clock.postDelayed(tick, 1000);
     }
@@ -321,6 +367,11 @@ public final class PlaybackService extends Service {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!playing) return;
+            if (sleepChapterEnd >= 0 && position() >= sleepChapterEnd - 0.5) {
+                sleepChapterEnd = -1;
+                pause();
+                return;
+            }
             if (position() - lastCheckpoint >= 5) checkpoint(false);
             notifyListener();
             clock.postDelayed(this, 1000);
@@ -390,6 +441,8 @@ public final class PlaybackService extends Service {
 
     private void clearPlayback() {
         opening++;
+        clock.removeCallbacks(sleep);
+        sleepChapterEnd = -1;
         checkpoint(false);
         releasePlayer();
         audio.abandonAudioFocusRequest(focus);
@@ -443,7 +496,7 @@ public final class PlaybackService extends Service {
                 | PlaybackState.ACTION_STOP;
         if (session != null) actions |= PlaybackState.ACTION_SEEK_TO;
         media.setPlaybackState(new PlaybackState.Builder().setActions(actions)
-                .setState(state, Math.round(position() * 1000), playing ? 1 : 0, SystemClock.elapsedRealtime())
+                .setState(state, Math.round(position() * 1000), playing ? speed : 0, SystemClock.elapsedRealtime())
                 .build());
         media.setActive(true);
         notifications.notify(NOTIFICATION, notification());

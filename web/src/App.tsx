@@ -1,3 +1,4 @@
+import { androidListener, fetchForListener, readAndroidIdentity, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from './androidListener';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
@@ -56,6 +57,8 @@ import {
   readOfflineSnapshot,
   setLastKnownUser,
   writeOfflineSnapshot,
+  writeOfflineDownloads,
+  type StoredOfflineDownloadRecord,
 } from './offline/offlineStore';
 import { flushOfflineSync } from './offline/syncManager';
 import { applyTheme, getStoredTheme } from './theme';
@@ -138,6 +141,33 @@ function libraryItemToCatalogBook(item: LibraryItem): CatalogBook {
   };
 }
 
+async function restoreAndroidDownloads(user: AuthUser) {
+  if (!androidListener) return;
+  try {
+    const response = await fetchForListener('/android/download/list', { method: 'POST' });
+    if (!response.ok) return;
+    const existing = await response.json() as { session: PlaybackSession; totalBytes: number; downloadedAt: number }[];
+    if (!existing.length) return;
+    await writeOfflineDownloads(user.id, (downloads) => [
+      ...downloads,
+      ...existing.filter(({ session }) => !downloads.some(({ libraryItemId }) => libraryItemId === session.libraryItemId))
+        .map<StoredOfflineDownloadRecord>(({ session, totalBytes, downloadedAt }) => ({
+          mediaCacheVersion: 2,
+          libraryItemId: session.libraryItemId,
+          book: libraryItemToCatalogBook({
+            id: session.libraryItemId, title: session.title, subtitle: null,
+            authorName: session.authorName, narratorName: session.narratorName,
+            seriesName: session.seriesName ?? null, duration: session.duration, coverUrl: session.coverUrl,
+            progress: null,
+          }),
+          session, totalBytes, downloadedAt, trackUrls: session.tracks.map((track) => track.streamUrl),
+        })),
+    ]);
+  } catch {
+    // Browser snapshots remain available if the native collection cannot be read.
+  }
+}
+
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -155,7 +185,7 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     async function checkIdentity() {
-      if (wasExplicitlySignedOut()) {
+      if (!androidListener && wasExplicitlySignedOut()) {
         setAuthChecked(true);
         return;
       }
@@ -165,11 +195,14 @@ export function App() {
       try {
         listener = (await api.me()).user;
       } catch (err) {
-        listener = cachedListener;
+        listener = cachedListener ?? readAndroidIdentity();
         expired = err instanceof ApiError && err.status === 401;
       }
       if (cancelled) return;
-      if (listener) await setLastKnownUser(listener);
+      if (listener) {
+        await setLastKnownUser(listener);
+        await restoreAndroidDownloads(listener);
+      }
       if (cancelled) return;
       setNeedsSignIn(expired);
       setUser(listener);
@@ -216,7 +249,7 @@ export function App() {
   }
 
   return <ListenerApp key={user.id} user={user} onLogout={() => void handleLogout()}
-    needsSignIn={needsSignIn} onSignIn={() => setShowSignIn(true)} />;
+    needsSignIn={needsSignIn} onSignIn={() => androidListener ? androidListener.signIn() : setShowSignIn(true)} />;
 }
 
 function ListenerApp({
@@ -905,6 +938,19 @@ function ListenerApp({
       // Ignore transient series fetch failure
     }
   }
+
+  useEffect(() => {
+    if (!androidListener || !user || session) return;
+    const restore = (current: AndroidPlayback) => {
+      if (current.session) {
+        setSessionAutoPlay(false);
+        setSession({ ...current.session, currentTime: current.position });
+      }
+    };
+    const current = readAndroidPlayback();
+    if (current) restore(current);
+    return subscribeAndroidPlayback(restore);
+  }, [user, session]);
 
   async function playLibraryItem(
     itemId: string,
@@ -1999,19 +2045,27 @@ function ListenerApp({
         )}
 
         {activeTab === 'settings' && (
-          <SettingsView
-            user={user}
-            preferences={preferences}
-            syncing={syncingPrefs}
-            downloads={downloads}
-            storageUsage={storageUsage}
-            isOnline={isOnline}
-            pendingSyncCount={pendingSyncCount}
-            onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
-            onSyncNow={() => void performReconnectSync()}
-            onRemoveDownload={(id) => void handleRemoveDownload(id)}
-            onLogout={onLogout}
-          />
+          <>
+            <SettingsView
+              user={user}
+              preferences={preferences}
+              syncing={syncingPrefs}
+              downloads={downloads}
+              storageUsage={storageUsage}
+              isOnline={isOnline}
+              pendingSyncCount={pendingSyncCount}
+              onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
+              onSyncNow={() => void performReconnectSync()}
+              onRemoveDownload={(id) => void handleRemoveDownload(id)}
+              onLogout={onLogout}
+            />
+            {androidListener && (
+              <button type="button" onClick={() => androidListener?.changeServer()}
+                className="mx-4 min-h-11 rounded-xl border border-[var(--border-subtle)] px-4 text-sm font-semibold">
+                Change server
+              </button>
+            )}
+          </>
         )}
           </>
         )}
@@ -2136,6 +2190,7 @@ function ListenerApp({
           onDownload={(id) => void handleDownloadItem(id)}
           onOfflineProgress={handleOfflineProgress}
           onClose={() => {
+            androidListener?.control(session.libraryItemId, 'stop', 0);
             setSession(null);
             setPlayerExpanded(false);
           }}

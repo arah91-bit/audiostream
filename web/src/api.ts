@@ -1,3 +1,4 @@
+import { fetchForListener } from './androidListener';
 import type {
   AudioBookmark,
   AuthorCatalogResponse,
@@ -51,7 +52,7 @@ function playbackRequest(payload: object, listenerId?: string): RequestInit {
 }
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetchForListener(url, {
     ...init,
     credentials: 'include',
     headers: {

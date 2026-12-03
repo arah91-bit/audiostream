@@ -148,6 +148,58 @@ final class ListenerLibrary {
         }
     }
 
+    void storeWebTrackChunk(String item, int index, long offset, byte[] bytes) throws IOException {
+        if (index < 0 || offset < 0 || bytes.length > 256 * 1024 || client.generation() != generation) {
+            throw new IOException("Invalid audio chunk");
+        }
+        File directory = itemDir(item);
+        if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("Could not create download");
+        File pending = new File(directory, index + ".incoming");
+        try (java.io.RandomAccessFile writer = new java.io.RandomAccessFile(pending, "rw")) {
+            if (offset == 0) writer.setLength(0);
+            if (writer.length() != offset) throw new IOException("Unexpected audio chunk offset");
+            writer.seek(offset);
+            writer.write(bytes);
+        }
+    }
+
+    void finishWebDownload(JSONObject session, org.json.JSONArray sizes) throws Exception {
+        String item = session.getString("libraryItemId");
+        var tracks = session.getJSONArray("tracks");
+        session.getJSONArray("chapters");
+        if (client.generation() != generation || tracks.length() == 0 || tracks.length() != sizes.length()) {
+            throw new IOException("Incomplete download");
+        }
+        for (int index = 0; index < tracks.length(); index++) {
+            File pending = new File(itemDir(item), index + ".incoming");
+            if (pending.length() == 0 || pending.length() != sizes.getLong(index)) {
+                throw new IOException("Incomplete audio track");
+            }
+        }
+        for (int index = 0; index < tracks.length(); index++) {
+            File pending = new File(itemDir(item), index + ".incoming");
+            if (!pending.renameTo(track(item, index))) throw new IOException("Could not save downloaded audio");
+        }
+        AtomicFile manifest = new AtomicFile(new File(itemDir(item), "session.json"));
+        FileOutputStream output = manifest.startWrite();
+        try {
+            output.write(session.toString().getBytes(StandardCharsets.UTF_8));
+            manifest.finishWrite(output);
+        } catch (Exception failure) {
+            manifest.failWrite(output);
+            throw failure;
+        }
+    }
+
+    void removeWebDownload(String item) throws IOException {
+        File directory = itemDir(item);
+        new AtomicFile(new File(directory, "session.json")).delete();
+        File[] files = directory.listFiles();
+        if (files == null) return;
+        for (File file : files) java.nio.file.Files.deleteIfExists(file.toPath());
+        java.nio.file.Files.deleteIfExists(directory.toPath());
+    }
+
     private File itemDir(String item) {
         return new File(downloads, Pairing.digest(item));
     }

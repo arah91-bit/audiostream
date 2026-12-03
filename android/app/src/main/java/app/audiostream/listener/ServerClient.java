@@ -56,10 +56,23 @@ final class ServerClient {
 
     HttpURLConnection open(String method, String path, JSONObject body, String listener,
                           String range, long expectedGeneration) throws IOException {
+        HttpURLConnection response = openResponse(method, path, body, listener, range, null, expectedGeneration);
+        int status = response.getResponseCode();
+        if (status < 200 || status >= 300) {
+            response.disconnect();
+            throw new ResponseException(status);
+        }
+        return response;
+    }
+
+    HttpURLConnection openResponse(String method, String path, JSONObject body, String listener,
+                                   String range, String ifRange, long expectedGeneration) throws IOException {
         URI target = pairing.endpoint(path);
         HttpURLConnection connection = connection(target, method);
         if (listener != null) connection.setRequestProperty("x-audiostream-listener", listener);
+        if (target.getPath().endsWith("/events")) connection.setReadTimeout(35_000);
         if (range != null) connection.setRequestProperty("Range", range);
+        if (ifRange != null) connection.setRequestProperty("If-Range", ifRange);
         try {
             synchronized (this) {
                 if (generation != expectedGeneration) throw new IOException("Sign-in changed");
@@ -69,7 +82,7 @@ final class ServerClient {
             if (body != null || "POST".equals(method)) {
                 writeJson(connection, body);
             }
-            int status = connection.getResponseCode();
+            connection.getResponseCode();
             synchronized (this) {
                 if (generation != expectedGeneration) throw new IOException("Sign-in changed");
                 for (Map.Entry<String, List<String>> header : connection.getHeaderFields().entrySet()) {
@@ -78,7 +91,6 @@ final class ServerClient {
                     }
                 }
             }
-            if (status < 200 || status >= 300) throw new ResponseException(status);
             return connection;
         } catch (Exception error) {
             connection.disconnect();

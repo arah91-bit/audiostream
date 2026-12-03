@@ -1,0 +1,93 @@
+import type { AuthUser, PlaybackSession } from '@audiostream/shared';
+
+export interface AndroidPlayback {
+  itemId: string;
+  position: number;
+  playing: boolean;
+  finished: boolean;
+  error: string | null;
+  session?: PlaybackSession;
+}
+
+interface AndroidListener {
+  request: (id: number, method: string, path: string, body: string) => void;
+  signOut: () => void;
+  signIn: () => void;
+  changeServer: () => void;
+  playback: () => string;
+  identity: () => string;
+  openBook: (itemId: string, title: string, autoPlay: boolean, connected: boolean) => void;
+  control: (itemId: string, command: string, value: number) => void;
+}
+
+declare global {
+  interface Window {
+    AudioStreamAndroid?: AndroidListener;
+    completeAndroidRequest?: (id: number, status: number, body: string) => void;
+    updateAndroidPlayback?: (state: AndroidPlayback) => void;
+  }
+}
+
+export const androidListener = typeof window === 'undefined' ? undefined : window.AudioStreamAndroid;
+
+export function readAndroidIdentity(): AuthUser | null {
+  const stored = androidListener?.identity();
+  return stored ? JSON.parse(stored) : null;
+}
+
+export function readAndroidPlayback(): AndroidPlayback | undefined {
+  const state = androidListener?.playback();
+  return state ? JSON.parse(state) : undefined;
+}
+
+const playbackEvents = new EventTarget();
+
+export function subscribeAndroidPlayback(listener: (state: AndroidPlayback) => void) {
+  const update = (event: Event) => listener((event as CustomEvent<AndroidPlayback>).detail);
+  playbackEvents.addEventListener('playback', update);
+  return () => playbackEvents.removeEventListener('playback', update);
+}
+
+let nextRequest = 0;
+const pending = new Map<number, (response: Response) => void>();
+if (androidListener) {
+  window.updateAndroidPlayback = (state) => playbackEvents.dispatchEvent(new CustomEvent('playback', { detail: state }));
+  window.completeAndroidRequest = (id, status, body) => {
+    const callback = pending.get(id);
+    pending.delete(id);
+    callback?.(new Response(status === 204 || status === 205 ? null : body, { status }));
+  };
+}
+
+export function fetchForListener(path: string, options: RequestInit): Promise<Response> {
+  const method = options.method ?? 'GET';
+  if (!androidListener || method === 'GET') return fetch(path, options);
+  if (path === '/api/auth/logout') {
+    androidListener.signOut();
+    return Promise.resolve(new Response('{"ok":true}'));
+  }
+  return new Promise((resolve, reject) => {
+    const id = ++nextRequest;
+    const signal = options.signal;
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const abort = () => {
+      pending.delete(id);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    pending.set(id, (response) => {
+      signal?.removeEventListener('abort', abort);
+      resolve(response);
+    });
+    try {
+      androidListener.request(id, method, path, typeof options.body === 'string' ? options.body : '');
+    } catch (error) {
+      signal?.removeEventListener('abort', abort);
+      pending.delete(id);
+      reject(error);
+    }
+  });
+}

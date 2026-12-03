@@ -19,6 +19,23 @@ android {
     }
 }
 
+def sharedAssets = tasks.register('buildListenerShared', Exec) {
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'npm', '--workspace=shared', 'run', 'build'
+}
+def webAssets = tasks.register('buildListenerWeb', Exec) {
+    dependsOn sharedAssets
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'npm', '--workspace=web', 'run', 'build'
+}
+def listenerAssets = tasks.register('copyListenerWeb', Sync) {
+    dependsOn webAssets
+    from(rootProject.file('../web/dist'))
+    into(layout.buildDirectory.dir('generated/listenerAssets/listener'))
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/listenerAssets'))
+tasks.named('preBuild').configure { dependsOn listenerAssets }
+
 dependencies {
     implementation 'com.google.zxing:core:3.5.3'
     testImplementation 'junit:junit:4.13.2'

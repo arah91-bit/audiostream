@@ -1,8 +1,9 @@
 # AudioStream for Android
 
-Build the same app for any AudioStream installation. Install Android SDK Platform 36 and use JDK 17 or newer.
+Build the same app for any AudioStream installation. Install Android SDK Platform 36, JDK 17 or newer, and Node.js with npm. The APK bundles the AudioStream web listener and uses the Android media service for playback.
 
 ```sh
+npm ci
 cd android
 ./gradlew testDebugUnitTest assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
