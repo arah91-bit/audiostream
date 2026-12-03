@@ -96,43 +96,96 @@ function findMediaCache(pathname) {
   });
 }
 
-async function matchOfflineMedia(pathname) {
+async function openOfflineMediaCache(pathname) {
   try {
     const cacheName = await findMediaCache(pathname);
-    if (cacheName) {
-      const cache = await caches.open(cacheName);
-      return await cache.match(pathname);
-    }
+    if (cacheName) return await caches.open(cacheName);
   } catch {
     // Storage may be unavailable. The request can still use the network.
   }
   return undefined;
 }
 
-async function serveCachedRange(cachedResponse, rangeHeader) {
-  if (!rangeHeader) {
+async function countBodyBytes(body) {
+  const reader = body.getReader();
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return total;
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function sliceBody(body, start, end) {
+  const reader = body.getReader();
+  let offset = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          reader.releaseLock();
+          throw new Error('Cached audio ended before the requested range');
+        }
+
+        const chunkStart = offset;
+        offset += value.byteLength;
+        if (offset <= start) continue;
+
+        const from = Math.max(0, start - chunkStart);
+        const to = Math.min(value.byteLength, end + 1 - chunkStart);
+        controller.enqueue(
+          from === 0 && to === value.byteLength ? value : value.slice(from, to)
+        );
+        if (offset > end) {
+          controller.close();
+          void reader.cancel().catch(() => {});
+        }
+        return;
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+async function serveCachedRange(cache, pathname, cachedResponse, rangeHeader) {
+  const range = rangeHeader && /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!range || (!range[1] && !range[2]) || !cachedResponse.body) {
     return cachedResponse;
   }
-  const match = /^bytes=(\d+)-(\d*)$/i.exec(rangeHeader.trim());
-  if (!match) {
-    return cachedResponse;
+
+  const length = cachedResponse.headers.get('Content-Length');
+  let total = length !== null && /^\d+$/.test(length) ? Number(length) : NaN;
+  if (!Number.isSafeInteger(total)) {
+    // Old entries without a length need a streaming count before the range
+    // can be resolved. Reopen the entry instead of retaining the counted bytes.
+    total = await countBodyBytes(cachedResponse.body);
   }
-  const buf = await cachedResponse.arrayBuffer();
-  const total = buf.byteLength;
-  const start = Number(match[1]);
-  const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+  const start = range[1] ? Number(range[1]) : Math.max(0, total - Number(range[2]));
+  const end = range[1] && range[2] ? Math.min(total - 1, Number(range[2])) : total - 1;
   if (start >= total || start > end) {
+    if (!cachedResponse.bodyUsed) void cachedResponse.body.cancel().catch(() => {});
     return new Response(null, {
       status: 416,
       headers: { 'Content-Range': `bytes */${total}` },
     });
   }
-  const sliced = buf.slice(start, end + 1);
+
+  if (cachedResponse.bodyUsed) {
+    cachedResponse = await cache.match(pathname);
+    if (!cachedResponse?.body) return Response.error();
+  }
   const headers = new Headers(cachedResponse.headers);
   headers.set('Content-Range', `bytes ${start}-${end}/${total}`);
-  headers.set('Content-Length', String(sliced.byteLength));
+  headers.set('Content-Length', String(end - start + 1));
   headers.set('Accept-Ranges', 'bytes');
-  return new Response(sliced, {
+  return new Response(sliceBody(cachedResponse.body, start, end), {
     status: 206,
     statusText: 'Partial Content',
     headers,
@@ -153,9 +206,10 @@ self.addEventListener('fetch', (event) => {
   ) {
     event.respondWith(
       (async () => {
-        const cached = await matchOfflineMedia(url.pathname);
+        const cache = await openOfflineMediaCache(url.pathname);
+        const cached = await cache?.match(url.pathname).catch(() => undefined);
         if (cached) {
-          return serveCachedRange(cached, request.headers.get('range'));
+          return serveCachedRange(cache, url.pathname, cached, request.headers.get('range'));
         }
         return fetch(request, { cache: 'no-store' });
       })()
