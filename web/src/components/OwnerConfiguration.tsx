@@ -136,14 +136,25 @@ export function OwnerConfiguration() {
           )}
         </section>
       )}
-      {configuration && (
-        <p role="status" className="text-sm text-[var(--text-secondary)]">
-          {configuration.ready ? 'Setup ready' : 'Setup requires a verified Audiobookshelf and Spokarr connection.'}
-        </p>
-      )}
       {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <SpokarrConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && (
+        <footer className="space-y-3 border-t border-[var(--border-subtle)] pt-5">
+          <p id="setup-readiness" role="status" className="text-sm text-[var(--text-secondary)]">
+            {configuration.ready ? 'Setup ready' : 'Verify Audiobookshelf and Spokarr to continue.'}
+          </p>
+          <button
+            type="button"
+            disabled={!configuration.ready}
+            aria-describedby="setup-readiness"
+            onClick={() => window.location.assign('/')}
+            className="min-h-11 rounded-lg border border-transparent bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-contrast)] disabled:border-[var(--border-subtle)] disabled:bg-[var(--bg-surface)] disabled:text-[var(--text-secondary)]"
+          >
+            Continue to player
+          </button>
+        </footer>
+      )}
     </div>
   );
 }
