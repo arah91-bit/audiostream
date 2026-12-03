@@ -130,19 +130,19 @@ async function idbGet<T>(key: string): Promise<T | null> {
   });
 }
 
-async function idbSet(key: string, value: unknown): Promise<void> {
+async function idbSet(key: string, value: unknown): Promise<boolean> {
   const db = await openIdb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
+  if (!db) return false;
+  return new Promise<boolean>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       db.close();
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
       tx.objectStore(IDB_STORE).put(value, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
     } catch {
-      resolve();
+      resolve(false);
     }
   });
 }
@@ -183,22 +183,56 @@ export function readOfflineSnapshot(userId: string): OfflineSnapshot {
   }
 }
 
-export async function writeOfflineSnapshot(
+const pendingSnapshotWrites = new Map<string, Promise<OfflineSnapshot>>();
+
+export function writeOfflineSnapshot(
   userId: string,
   patch: Partial<OfflineSnapshot>
 ): Promise<OfflineSnapshot> {
-  const next: OfflineSnapshot = {
-    ...readOfflineSnapshot(userId),
-    ...patch,
-  };
+  return updateOfflineSnapshot(userId, () => patch);
+}
+
+export function writeOfflineDownloads(
+  userId: string,
+  update: (downloads: StoredOfflineDownloadRecord[]) => StoredOfflineDownloadRecord[]
+): Promise<OfflineSnapshot> {
+  return updateOfflineSnapshot(userId, ({ downloads }) => ({ downloads: update(downloads) }), true);
+}
+
+async function updateOfflineSnapshot(
+  userId: string,
+  patch: (previous: OfflineSnapshot) => Partial<OfflineSnapshot>,
+  durable = false
+): Promise<OfflineSnapshot> {
   const key = `${SNAPSHOT_KEY_PREFIX}${userId}`;
-  try {
-    localStorage.setItem(key, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota errors on mirror
+  async function write() {
+    const previous = readOfflineSnapshot(userId);
+    const next = { ...previous, ...patch(previous) };
+    if (durable && !await idbSet(key, next)) {
+      throw new Error('Could not save the download in offline storage');
+    }
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      if (durable) {
+        await idbSet(key, previous);
+        throw new Error('Could not save the download in offline storage');
+      }
+    }
+    if (!durable) await idbSet(key, next);
+    return next;
   }
-  await idbSet(key, next);
-  return next;
+
+  // Ordinary snapshot writes also preserve the latest durable download list.
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return await navigator.locks.request(key, write);
+  }
+  const previous = pendingSnapshotWrites.get(key);
+  const next = previous ? previous.catch(() => {}).then(write) : write();
+  pendingSnapshotWrites.set(key, next);
+  return next.finally(() => {
+    if (pendingSnapshotWrites.get(key) === next) pendingSnapshotWrites.delete(key);
+  });
 }
 
 export async function hydrateOfflineSnapshot(
