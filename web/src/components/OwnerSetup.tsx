@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { OwnerConfiguration } from './OwnerConfiguration';
 import { InstallationVersion } from './InstallationVersion';
 
 const issueCodeCommand = 'docker compose exec audiostream node server/dist/owner-cli.js code';
@@ -63,9 +64,7 @@ export function OwnerSetup() {
       {session === 'unavailable' && (
         <p className="mt-4" role="alert">Owner access is unavailable. Reload this page to try again.</p>
       )}
-      {session === 'owner' && (
-        <p className="mt-4 text-[var(--text-secondary)]" role="status">Owner access established.</p>
-      )}
+      {session === 'owner' && <OwnerConfiguration />}
       {session === 'anonymous' && (
         <form className="mt-5 space-y-5" onSubmit={claim}>
           <div className="space-y-3 text-[var(--text-secondary)]">

@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 export interface AppConfig {
   port: number;
   nodeEnv: string;
+  listenerUrl?: string;
   absUrl: string;
   absLibraryId: string;
   spokarrUrl: string;

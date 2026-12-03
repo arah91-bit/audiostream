@@ -1,0 +1,32 @@
+import type { FastifyInstance } from 'fastify';
+import QRCode from 'qrcode';
+import { ConfigurationError, type InstallationConfiguration } from '../lib/installation-configuration.js';
+import { makeOwnerGuard, type OwnerAccess } from '../lib/owner-access.js';
+
+export function registerOwnerConfigurationRoutes(
+  app: FastifyInstance,
+  ownerAccess: OwnerAccess,
+  configuration: InstallationConfiguration,
+): void {
+  const preHandler = makeOwnerGuard(ownerAccess);
+  app.get('/api/owner/configuration', { preHandler }, async () => configuration.view());
+  app.get('/api/owner/configuration/pairing-qr', { preHandler }, async (_request, reply) => {
+    const { listenerUrl } = configuration.snapshot();
+    if (!listenerUrl) return reply.code(404).send({ error: 'Set a listener URL first.' });
+    const image = await QRCode.toBuffer(listenerUrl, { type: 'png' });
+    return reply.type('image/png').send(image);
+  });
+  app.patch('/api/owner/configuration', { preHandler, bodyLimit: 16_384 }, async (request, reply) => {
+    try {
+      configuration.update(request.body);
+      return configuration.view();
+    } catch (error) {
+      if (!(error instanceof ConfigurationError)) throw error;
+      request.log.warn(error.toJSON(), 'Rejected owner configuration');
+      return reply.code(400).send({
+        error: `${error.file} (${error.setting}) — ${error.message}`,
+        diagnostic: error.toJSON(),
+      });
+    }
+  });
+}

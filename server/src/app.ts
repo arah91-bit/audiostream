@@ -12,8 +12,9 @@ import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
 import { openDatabase } from './db/sqlite.js';
-import { makePlaybackProgressReconciler } from './services/playback-progress.js';
+import { InstallationConfiguration, listenerUrlSetting } from './lib/installation-configuration.js';
 import { OwnerAccess } from './lib/owner-access.js';
+import { registerOwnerConfigurationRoutes } from './routes/owner-configuration.js';
 import { registerOwnerRoutes } from './routes/owner.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBookmarkRoutes } from './routes/bookmarks.js';
@@ -27,6 +28,7 @@ import { registerQueueRoutes } from './routes/queue.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
+import { makePlaybackProgressReconciler } from './services/playback-progress.js';
 import { PushbulletAlerts } from './services/pushbullet.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -49,12 +51,20 @@ export interface BuildAppOptions {
 export async function buildApp(
   options: BuildAppOptions = {}
 ): Promise<FastifyInstance> {
-  const config = options.config ?? loadConfig();
+  const config = { ...(options.config ?? loadConfig()) };
   const db = options.db ?? openDatabase(config.dbPath);
   const ownerAccess = new OwnerAccess(config.dbPath);
   const app = Fastify({ logger: options.logger ?? false });
 
   await app.register(cookie);
+
+  const configuration = new InstallationConfiguration(config.dbPath, [listenerUrlSetting], (diagnostic) => {
+    app.log.warn(diagnostic, 'Rejected installation configuration');
+  });
+  config.listenerUrl = configuration.snapshot().listenerUrl;
+  configuration.subscribe((settings) => {
+    config.listenerUrl = settings.listenerUrl;
+  });
 
   const abs = options.abs ?? new AbsClient(config.absUrl, config.absLibraryId);
   const spokarr =
@@ -72,6 +82,7 @@ export async function buildApp(
     abs
   );
   app.addHook('onClose', async () => {
+    configuration.close();
     orchestrator.close();
     await alerts.drain();
     db.close();
@@ -87,6 +98,7 @@ export async function buildApp(
   });
 
   registerOwnerRoutes(app, ownerAccess);
+  registerOwnerConfigurationRoutes(app, ownerAccess, configuration);
   registerAuthRoutes(app, abs, config);
   registerLibraryRoutes(app, abs, spokarr, config);
   registerBrowseRoutes(app, abs, spokarr, config);

@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import jsQR from 'jsqr';
+import { PNG } from 'pngjs';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
@@ -19,6 +21,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await app.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -90,4 +93,93 @@ it('recovers owner access on a running server and preserves listener preferences
   expect((await session({ cookie: name + '=' + value })).statusCode).toBe(204);
   const prefs = await app.inject({ url: '/api/preferences', headers: listenerHeaders });
   expect(prefs.json().preferences.defaultSpeed).toBe(1.5);
+});
+
+
+it('saves the owner’s listener address in readable configuration and restores it after restart', async () => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const url = '/api/owner/configuration';
+  const listenerUrl = 'http://192.168.1.50:5058/';
+  expect((await app.inject({ method: 'PATCH', url, payload: { listenerUrl } })).statusCode).toBe(401);
+  const saved = await app.inject({ method: 'PATCH', url, headers, payload: { listenerUrl } });
+  expect(saved.statusCode).toBe(200);
+  expect(saved.json().settings).toMatchObject({ listenerUrl });
+  expect(JSON.parse(readFileSync(join(directory, 'config.json'), 'utf8'))).toEqual({ listenerUrl });
+
+  await app.close();
+  app = await buildApp({ config });
+  expect((await app.inject({ url, headers })).json().settings).toMatchObject({ listenerUrl });
+});
+
+
+it('shows valid file edits and keeps the last valid address after an invalid edit and restart', async () => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const request = { url: '/api/owner/configuration', headers };
+  const file = join(directory, 'config.json');
+  const listenerUrl = 'https://listen.example.net/';
+  writeFileSync(file, JSON.stringify({ listenerUrl }));
+  await expect.poll(async () => (await app.inject(request)).json(), { timeout: 3000 }).toMatchObject({
+    settings: { listenerUrl },
+    diagnostic: null,
+  });
+
+  writeFileSync(file, JSON.stringify({ listenerUrl: 'ftp://listen.example.net/' }));
+  const expected = {
+    settings: { listenerUrl },
+    diagnostic: { file, setting: 'listenerUrl', message: expect.stringContaining('HTTP') },
+  };
+  await expect.poll(async () => (await app.inject(request)).json(), { timeout: 3000 }).toMatchObject(expected);
+  await app.close();
+  app = await buildApp({ config });
+  expect((await app.inject(request)).json()).toMatchObject(expected);
+});
+
+it.each([
+  'http://192.168.1.50:5058/',
+  'http://[fd00::50]:5058/',
+  'https://listen.example.net/',
+])('encodes the exact pairing address %s in a scannable QR code', async (listenerUrl) => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const url = '/api/owner/configuration/pairing-qr';
+  expect((await app.inject({ url })).statusCode).toBe(401);
+  expect((await app.inject({ url, headers })).statusCode).toBe(404);
+
+  await app.inject({ method: 'PATCH', url: '/api/owner/configuration', headers, payload: { listenerUrl } });
+  const qr = await app.inject({ url, headers });
+  expect(qr.statusCode).toBe(200);
+  expect(qr.headers['content-type']).toBe('image/png');
+  const image = PNG.sync.read(qr.rawPayload);
+  expect(jsQR.default(new Uint8ClampedArray(image.data), image.width, image.height)?.data).toBe(listenerUrl);
+});
+
+
+it('keeps listener login and renewal usable over an explicitly configured HTTP LAN address', async () => {
+  await app.close();
+  app = await buildApp({ config: { ...config, nodeEnv: 'production' } });
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+    user: { id: 'listener-1', username: 'listener', type: 'user', token: 'abs-token' },
+  })));
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  await app.inject({
+    method: 'PATCH',
+    url: '/api/owner/configuration',
+    headers,
+    payload: { listenerUrl: 'http://192.168.1.50:5058/' },
+  });
+
+  const login = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    payload: { username: 'listener', password: 'password' },
+  });
+  expect(login.statusCode).toBe(200);
+  expect(login.cookies[0]?.secure).toBeFalsy();
+
+  const cookie = SESSION_COOKIE_NAME + '=' + login.cookies[0]!.value;
+  const me = await app.inject({ url: '/api/auth/me', headers: { cookie } });
+  expect(me.json()).toMatchObject({ user: { id: 'listener-1' } });
+  expect(me.cookies[0]?.secure).toBeFalsy();
+
+  const secure = await app.inject({ url: '/api/auth/me', headers: { cookie, 'x-forwarded-proto': 'https' } });
+  expect(secure.cookies[0]?.secure).toBe(true);
 });

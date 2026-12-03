@@ -24,11 +24,14 @@ export function setSessionCookie(
   config: AppConfig
 ): void {
   const sealed = sealSession(payload, config.sessionSecret);
+  const request = reply.request;
+  const secureRequest = request.protocol === 'https' || request.headers['x-forwarded-proto'] === 'https';
+  const secureListenerUrl = config.listenerUrl ? config.listenerUrl.startsWith('https://') : config.nodeEnv === 'production';
   reply.setCookie(SESSION_COOKIE_NAME, sealed, {
     path: '/',
     httpOnly: true,
     sameSite: 'lax',
-    secure: config.nodeEnv === 'production',
+    secure: secureRequest || secureListenerUrl,
     maxAge: SESSION_MAX_AGE_SECONDS,
   });
 }
