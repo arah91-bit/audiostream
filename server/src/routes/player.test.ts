@@ -182,6 +182,29 @@ describe('player download proxy routes (app.inject)', () => {
     );
   });
 
+  it('requires supplied chapter metadata for downloads and accepts an empty chapter list', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs: new AbsClient(config.absUrl, config.absLibraryId) });
+    apps.push(app);
+    const playback = { id: 'sess-1', libraryItemId: 'item-1', audioTracks: [], duration: 3600 };
+    const fetchStub = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => Response.json(playback))
+      .mockImplementationOnce(async () => Response.json(playback))
+      .mockImplementationOnce(async () => Response.json({ ...playback, chapters: [] }));
+    const headers = { cookie: authCookie(config) };
+
+    try {
+      const live = await app.inject({ method: 'POST', url: '/api/player/item-1/play', headers });
+      expect(live.statusCode).toBe(200);
+      expect(live.json().session.chapters).toEqual([]);
+      const download = () => app.inject({ url: '/api/player/item-1/download-session', headers });
+      expect((await download()).statusCode).toBe(502);
+      expect((await download()).json().session.chapters).toEqual([]);
+    } finally {
+      fetchStub.mockRestore();
+    }
+  });
+
   it('extracts structured authors, narrators, and series from ABS /play response', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(

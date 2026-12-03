@@ -1,14 +1,16 @@
-import { randomUUID } from 'node:crypto';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { ConfigurationDiagnostic, ConfigurationView, InstallationConnectionStatus } from '@audiostream/shared';
 
-type ConfigurationFile = 'config.json' | 'secrets.json';
+import { ConfigurationError } from './configuration-error.js';
+import { InstallationDocuments, isObject, type ConfigurationFile, type DocumentChange } from './installation-documents.js';
+
+export { ConfigurationError };
 type Values = Record<string, string>;
 const CONNECTION_CHECK_INTERVAL_MS = 5000;
 
 export interface InstallationConnection {
   optional?: boolean;
+  preserveIncomplete?: (active: Readonly<Values>, importedAbsUrl: string | undefined) => boolean;
   checkIntervalMs?: number;
   name: string;
   fields: readonly string[];
@@ -28,26 +30,25 @@ function fileFor(setting: ConfigurationSetting): ConfigurationFile {
   return setting.file ?? 'config.json';
 }
 
-export class ConfigurationError extends Error {
-  constructor(
-    readonly file: string,
-    readonly setting: string,
-    message: string,
-  ) {
-    super(message);
-  }
-
-  toJSON(): ConfigurationDiagnostic {
-    return { file: this.file, setting: this.setting, message: this.message };
-  }
-}
-
 class CandidateConnectionError extends ConfigurationError {
   constructor(
     failure: ConfigurationError,
     readonly connections: Record<string, InstallationConnectionStatus>,
   ) {
     super(failure.file, failure.setting, failure.message);
+  }
+}
+
+async function probeConnection(
+  connection: InstallationConnection,
+  settings: Readonly<Values>,
+): Promise<InstallationConnectionStatus> {
+  try {
+    await connection.check(settings);
+    return { status: 'connected' };
+  } catch (error) {
+    if (!(error instanceof ConfigurationError)) throw error;
+    return { status: 'unavailable', diagnostic: error.toJSON() };
   }
 }
 
@@ -69,45 +70,12 @@ export function connectionUrlSetting(name: string, defaultValue?: string): Confi
   return { name, defaultValue, parse: (value) => parseHttpUrl(value).replace(/\/+$/, '') };
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function readFile(path: string): string | undefined {
-  try {
-    return readFileSync(path, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw new ConfigurationError(path, '(file)', 'AudioStream could not read this file.');
-  }
-}
-
-function writeDocument(path: string, raw: string, mode: number): void {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, raw, { flag: 'wx', mode });
-    renameSync(temporary, path);
-  } catch {
-    rmSync(temporary, { force: true });
-    throw new ConfigurationError(path, '(file)', 'AudioStream could not save this file.');
-  }
-}
-
 function documentFor(values: Values): string {
   return JSON.stringify(values, null, 2) + '\n';
 }
 
-type DocumentChange = { file: ConfigurationFile; before?: string; after: string };
-
-function isDocumentChange(input: unknown): input is DocumentChange {
-  return isObject(input) &&
-    (input.file === 'config.json' || input.file === 'secrets.json') &&
-    (input.before === undefined || typeof input.before === 'string') &&
-    typeof input.after === 'string';
-}
-
 export class InstallationConfiguration {
-  private readonly directory: string | undefined;
+  private readonly documents: InstallationDocuments | undefined;
   private readonly files: ConfigurationFile[];
   private readonly settings: Map<string, ConfigurationSetting>;
   private readonly defaults: Values;
@@ -136,16 +104,16 @@ export class InstallationConfiguration {
     initialSettings: Readonly<Values> = {},
     private readonly onRestartRequired: (settings: string[]) => void = () => {},
   ) {
-    this.directory = dbPath === ':memory:' ? undefined : dirname(resolve(dbPath));
     this.files = [...new Set(settings.map(fileFor))];
+    this.documents = dbPath === ':memory:' ? undefined : new InstallationDocuments(dirname(resolve(dbPath)), this.files);
     this.settings = new Map(settings.map((setting) => [setting.name, setting]));
     this.defaults = Object.fromEntries(
       settings.filter((setting) => setting.defaultValue !== undefined)
         .map((setting) => [setting.name, setting.defaultValue!]),
     );
     this.active = { ...this.defaults };
-    if (this.directory) {
-      this.restoreCheckpoint(initialSettings);
+    if (this.documents) {
+      this.restoreCheckpoint(this.documents, initialSettings);
       this.busy = true;
       this.pending = this.reload().finally(() => { this.busy = false; });
       this.timer = setInterval(() => {
@@ -157,7 +125,7 @@ export class InstallationConfiguration {
   }
 
   private filename(file: ConfigurationFile): string {
-    return this.directory ? resolve(this.directory, file) : file;
+    return this.documents?.filename(file) ?? file;
   }
 
   private parseEntries(input: unknown, file?: ConfigurationFile, path?: string): Values {
@@ -191,69 +159,25 @@ export class InstallationConfiguration {
     return Object.fromEntries(Object.entries(values).filter(([name]) => fileFor(this.settings.get(name)!) === file));
   }
 
-  private get checkpoint(): string {
-    return resolve(this.directory!, '.installation.last-valid.json');
-  }
-
-  private writeCheckpoint(values: Values, pending?: DocumentChange[], bootstrap?: true): void {
-    const raw = JSON.stringify({ values, pending, bootstrap, importedAbsUrl: this.importedAbsUrl }, null, 2) + '\n';
-    writeDocument(this.checkpoint, raw, 0o600);
-  }
-
-  private writeSource(file: ConfigurationFile, raw: string): void {
-    writeDocument(this.filename(file), raw, file === 'secrets.json' ? 0o600 : 0o644);
-  }
-
-  private rollbackDocuments(changes: DocumentChange[]): void {
-    for (const { file, before, after } of changes) {
-      const path = this.filename(file);
-      if (readFile(path) !== after) continue;
-      if (before === undefined) rmSync(path);
-      else this.writeSource(file, before);
-    }
-  }
-
-  private finishBootstrap(changes: DocumentChange[]): void {
-    for (const { file, before, after } of changes) {
-      if (readFile(this.filename(file)) === before) this.writeSource(file, after);
-    }
-  }
-
-  private restoreCheckpoint(initialSettings: Readonly<Values>): void {
+  private restoreCheckpoint(documents: InstallationDocuments, initialSettings: Readonly<Values>): void {
     try {
-      const raw = readFile(this.checkpoint);
-      if (raw !== undefined) {
-        let envelope: { values: unknown; pending?: DocumentChange[]; bootstrap?: true; importedAbsUrl?: unknown };
-        try {
-          envelope = JSON.parse(raw);
-          if (!isObject(envelope) || (envelope.pending !== undefined &&
-            (!Array.isArray(envelope.pending) || !envelope.pending.every(isDocumentChange))) ||
-            (envelope.bootstrap !== undefined && (envelope.bootstrap !== true || !envelope.pending))) {
-            throw new Error();
-          }
-        } catch {
-          throw new ConfigurationError(this.checkpoint, '(document)', 'The last valid configuration checkpoint could not be read.');
-        }
-        const saved = this.parseEntries(envelope.values, undefined, this.checkpoint);
+      const envelope = documents.readCheckpoint();
+      if (envelope) {
+        const saved = this.parseEntries(envelope.values, undefined, documents.checkpoint);
         if (envelope.importedAbsUrl !== undefined) {
-          this.importedAbsUrl = this.parseEntries({ absUrl: envelope.importedAbsUrl }, undefined, this.checkpoint).absUrl;
+          this.importedAbsUrl = this.parseEntries({ absUrl: envelope.importedAbsUrl }, undefined, documents.checkpoint).absUrl;
         }
         this.apply(saved);
-        if (envelope.pending) {
-          if (envelope.bootstrap) this.finishBootstrap(envelope.pending);
-          else this.rollbackDocuments(envelope.pending);
-          this.writeCheckpoint(saved);
-        }
+        documents.resume({ ...envelope, values: saved, importedAbsUrl: this.importedAbsUrl });
         return;
       }
 
       // Earlier releases stored independent per-file checkpoints.
       const saved: Values = {};
-      const sources = this.sources();
+      const sources = documents.sources();
       let hasSavedConfiguration = sources.some(({ raw }) => raw !== undefined);
       for (const file of this.files) {
-        const path = resolve(this.directory!, `.${file}.last-valid`);
-        const legacy = readFile(path);
+        const { path, raw: legacy } = documents.legacyCheckpoint(file);
         if (legacy !== undefined) {
           hasSavedConfiguration = true;
           Object.assign(saved, this.parseDocument(legacy, file, path));
@@ -283,28 +207,14 @@ export class InstallationConfiguration {
       if (changes.length) {
         // A restart must complete the first import from the captured values even
         // if the old environment has already been removed.
-        this.writeCheckpoint(saved, changes, true);
-        this.finishBootstrap(changes);
+        const checkpoint = { values: saved, pending: changes, bootstrap: true as const, importedAbsUrl: this.importedAbsUrl };
+        documents.writeCheckpoint(checkpoint);
+        documents.resume(checkpoint);
+      } else {
+        documents.writeCheckpoint({ values: saved, importedAbsUrl: this.importedAbsUrl });
       }
-      this.writeCheckpoint(saved);
     } catch (error) {
       this.reject(error);
-    }
-  }
-
-  private commitDocuments(candidate: Values, changes: DocumentChange[]): void {
-    if (!changes.length) {
-      this.writeCheckpoint(candidate);
-      return;
-    }
-    this.writeCheckpoint(this.persisted, changes);
-    try {
-      for (const { file, after } of changes) this.writeSource(file, after);
-      this.writeCheckpoint(candidate);
-    } catch (error) {
-      this.rollbackDocuments(changes);
-      this.writeCheckpoint(this.persisted);
-      throw error;
     }
   }
 
@@ -350,10 +260,6 @@ export class InstallationConfiguration {
     return task;
   }
 
-  private sources() {
-    return this.files.map((file) => ({ file, raw: readFile(this.filename(file)) }));
-  }
-
   private isConfigured(connection: InstallationConnection, settings: Readonly<Values>): boolean {
     return connection.fields.every((field) => Boolean(settings[field]));
   }
@@ -362,7 +268,11 @@ export class InstallationConfiguration {
     const settings = { ...this.defaults, ...candidate };
     this.validate(settings);
     for (const connection of this.connections) {
-      if (connection.optional || !this.isConfigured(connection, this.active)) continue;
+      const changed = connection.fields.some((field) => settings[field] !== this.active[field]);
+      if (connection.optional || !changed || (
+        !this.isConfigured(connection, this.active) &&
+        !connection.preserveIncomplete?.(this.active, this.importedAbsUrl)
+      )) continue;
       const missing = connection.fields.find((field) => !settings[field]);
       if (missing) {
         const file = fileFor(this.settings.get(missing)!);
@@ -373,22 +283,13 @@ export class InstallationConfiguration {
       this.isConfigured(connection, settings) &&
       connection.fields.some((field) => settings[field] !== this.active[field]),
     );
-    const results = await Promise.all(changed.map(async (connection) => {
-      try {
-        await connection.check(settings);
-      } catch (error) {
-        if (!(error instanceof ConfigurationError)) throw error;
-        return error;
-      }
-    }));
-    const failure = results.find((result) => result !== undefined);
-    if (failure) {
-      throw new CandidateConnectionError(failure, Object.fromEntries<InstallationConnectionStatus>(
-        changed.map(({ name }, index) => {
-          const result = results[index];
-          return [name, result ? { status: 'unavailable', diagnostic: result.toJSON() } : { status: 'connected' }];
-        }),
-      ));
+    const results = await Promise.all(changed.map(async (connection) =>
+      [connection.name, await probeConnection(connection, settings)] as const
+    ));
+    const failure = results.find(([, result]) => result.status === 'unavailable')?.[1];
+    if (failure?.status === 'unavailable') {
+      const { file, setting, message } = failure.diagnostic;
+      throw new CandidateConnectionError(new ConfigurationError(file, setting, message), Object.fromEntries(results));
     }
     return changed;
   }
@@ -415,14 +316,7 @@ export class InstallationConfiguration {
     await Promise.all(this.connections.map(async (connection) => {
       if (!this.isConfigured(connection, active) || Date.now() < (this.nextHealthCheckAt.get(connection.name) ?? 0)) return;
       this.scheduleHealthCheck(connection);
-      let outcome: InstallationConnectionStatus;
-      try {
-        await connection.check(active);
-        outcome = { status: 'connected' };
-      } catch (error) {
-        if (!(error instanceof ConfigurationError)) throw error;
-        outcome = { status: 'unavailable', diagnostic: error.toJSON() };
-      }
+      const outcome = await probeConnection(connection, active);
       if (this.closed || connection.fields.some((field) => active[field] !== this.active[field])) return;
       const previous = this.statuses.get(connection.name);
       if (outcome.status === 'unavailable' && JSON.stringify(previous) !== JSON.stringify(outcome)) {
@@ -433,9 +327,10 @@ export class InstallationConfiguration {
   }
 
   private async reload(): Promise<void> {
-    if (this.closed) return;
+    const documents = this.documents;
+    if (this.closed || !documents) return;
     try {
-      const sources = this.sources();
+      const sources = documents.sources();
       const signature = JSON.stringify(sources);
       if (signature === this.lastRead) {
         this.diagnostic = null;
@@ -460,15 +355,15 @@ export class InstallationConfiguration {
       try {
         checked = await this.checkCandidate(candidate);
       } catch (error) {
-        if (!this.closed && signature === JSON.stringify(this.sources())) {
+        if (!this.closed && signature === JSON.stringify(documents.sources())) {
           this.rejectedSource = { signature, retryAt: Date.now() + CONNECTION_CHECK_INTERVAL_MS };
           this.reject(error);
         }
         return;
       }
-      if (this.closed || signature !== JSON.stringify(this.sources())) return;
-      if (JSON.stringify(candidate) !== JSON.stringify(this.persisted) || readFile(this.checkpoint) === undefined) {
-        this.writeCheckpoint(candidate);
+      if (this.closed || signature !== JSON.stringify(documents.sources())) return;
+      if (JSON.stringify(candidate) !== JSON.stringify(this.persisted) || !documents.hasCheckpoint()) {
+        documents.writeCheckpoint({ values: candidate, importedAbsUrl: this.importedAbsUrl });
       }
       this.lastRead = signature;
       this.accept(candidate, checked);
@@ -536,14 +431,15 @@ export class InstallationConfiguration {
 
   update(input: unknown): Promise<void> {
     return this.enqueue(async () => {
-      if (this.directory) await this.reload();
+      const documents = this.documents;
+      if (documents) await this.reload();
       const patch = this.parseEntries(input);
       const candidate = { ...this.persisted, ...patch };
-      const before = this.directory ? this.sources() : [];
+      const before = documents?.sources() ?? [];
       const signature = JSON.stringify(before);
       const checked = await this.checkCandidate(candidate);
-      if (this.directory) {
-        if (signature !== JSON.stringify(this.sources())) {
+      if (documents) {
+        if (signature !== JSON.stringify(documents.sources())) {
           throw new ConfigurationError(this.filename('config.json'), '(file)', 'Configuration files changed during the check. Save again.');
         }
         const modifiedFiles = new Set(Object.keys(patch).map((name) => fileFor(this.settings.get(name)!)));
@@ -552,12 +448,16 @@ export class InstallationConfiguration {
           before: raw,
           after: documentFor(this.valuesFor(file, candidate)),
         }));
-        this.commitDocuments(candidate, changes);
+        documents.commit(
+          { values: this.persisted, importedAbsUrl: this.importedAbsUrl },
+          { values: candidate, importedAbsUrl: this.importedAbsUrl },
+          changes,
+        );
         this.lastRead = undefined;
         this.rejectedSource = undefined;
       }
       this.accept(candidate, checked);
-      if (this.directory) await this.reload();
+      if (documents) await this.reload();
     });
   }
 }

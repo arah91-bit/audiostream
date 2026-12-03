@@ -42,6 +42,8 @@ function libraryFrom(response: unknown): Record<string, unknown> {
 export const audiobookshelfConnection: InstallationConnection = {
   name: 'audiobookshelf',
   fields: ['absUrl', 'absLibraryId', 'absApiKey'],
+  preserveIncomplete: ({ absUrl, absLibraryId }, importedAbsUrl) =>
+    Boolean(importedAbsUrl && absUrl === importedAbsUrl && absLibraryId),
   async check({ absUrl, absLibraryId, absApiKey }) {
     const signal = AbortSignal.timeout(3500);
     let response: Response;

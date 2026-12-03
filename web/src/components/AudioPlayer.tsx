@@ -48,7 +48,16 @@ export interface ActivePlaybackState {
 
 export interface AudioPlayerControls {
   resume: () => void;
-  applyPosition: (itemId: string, currentTime: number, rejectedAt: number) => void;
+  applyPosition: (libraryItemId: string, currentTime: number, rejectedAt: number) => void;
+}
+
+interface PlaybackCheckpoint {
+  libraryItemId: string;
+  sessionId: string;
+  currentTime: number;
+  timeListened: number;
+  duration: number;
+  timestamp: number;
 }
 
 interface Props {
@@ -75,14 +84,7 @@ interface Props {
   downloading?: boolean;
   downloadProgress?: number;
   onDownload?: (libraryItemId: string) => void;
-  onOfflineProgress?: (info: {
-    libraryItemId: string;
-    sessionId: string;
-    currentTime: number;
-    timeListened: number;
-    duration: number;
-    timestamp: number;
-  }) => void;
+  onOfflineProgress?: (info: PlaybackCheckpoint) => void;
 }
 
 const MAX_PLAYBACK_SPEED = 3.5;
@@ -231,7 +233,10 @@ export function AudioPlayer({
   const lastReportedPosition = useRef(session.currentTime);
   const latestChangeAt = useRef(0);
   const currentChapterButton = useRef<HTMLButtonElement>(null);
-  const syncLatestRef = useRef<() => void>(() => {});
+  const syncLatestRef = useRef<(keepalive?: boolean, audio?: HTMLAudioElement | null) => void>(() => {});
+  const observedPosition = useRef({ time: session.currentTime, timestamp: 0 });
+  const isPlaying = useRef(false);
+  const pendingUpload = useRef<PlaybackCheckpoint | null>(null);
 
   function saveBookSpeed(value: number | null) {
     if (!speedKey) return;
@@ -404,10 +409,19 @@ export function AudioPlayer({
     return [];
   }, [session.series, session.seriesName]);
 
-  function syncProgress(time: number) {
-    if (time === lastReportedPosition.current) return;
+  function observePosition(time: number) {
+    if (time === observedPosition.current.time) return;
+    const timestamp = Math.max(Date.now(), observedPosition.current.timestamp + 1, latestChangeAt.current + 1);
+    observedPosition.current = { time, timestamp };
+  }
+
+  function syncProgress(time: number, keepalive = false) {
+    if (time === lastReportedPosition.current) {
+      if (keepalive && pendingUpload.current) onOfflineProgress?.(pendingUpload.current);
+      return;
+    }
     const now = Date.now();
-    const timestamp = Math.max(now, latestChangeAt.current + 1);
+    const { timestamp } = observedPosition.current;
     const info = {
       libraryItemId: session.libraryItemId,
       sessionId: session.sessionId,
@@ -419,15 +433,14 @@ export function AudioPlayer({
     lastSyncTimeRef.current = now;
     lastReportedPosition.current = time;
     latestChangeAt.current = timestamp;
-    if (navigator.onLine === false) {
-      onOfflineProgress?.(info);
-      return;
-    }
+    if (keepalive || navigator.onLine === false) onOfflineProgress?.(info);
+    if (navigator.onLine === false) return;
 
+    pendingUpload.current = info;
     const upload = session.sessionId.startsWith('offline-')
-      ? api.syncItemProgress(session.libraryItemId, time, session.duration, timestamp, listenerId)
+      ? api.syncItemProgress(session.libraryItemId, time, session.duration, timestamp, listenerId, keepalive)
       : api.syncSession(session.sessionId, time, info.timeListened, session.duration, {
-        itemId: session.libraryItemId, changedAt: timestamp, listenerId,
+        libraryItemId: session.libraryItemId, changedAt: timestamp, listenerId, keepalive,
       });
     void upload.then((result) => {
       if (!result.position || result.changedAt === undefined) return;
@@ -437,11 +450,13 @@ export function AudioPlayer({
           currentTime, lastUpdate, changedAt: result.changedAt,
         });
       }
-      if (result.applied === false && latestChangeAt.current === timestamp) {
+      if (result.applied === false && observedPosition.current.timestamp === timestamp) {
         lastReportedPosition.current = currentTime;
         seekToGlobal(currentTime, false);
       }
-    }).catch(() => onOfflineProgress?.(info));
+    }).catch(() => { if (!keepalive) onOfflineProgress?.(info); }).finally(() => {
+      if (pendingUpload.current === info) pendingUpload.current = null;
+    });
   }
 
   function seekToGlobal(targetTime: number, report = true) {
@@ -460,7 +475,12 @@ export function AudioPlayer({
         pendingSeekRef.current = localTime;
       }
     }
-    if (report) syncProgress(clamped);
+    if (report) {
+      observePosition(clamped);
+      syncProgress(clamped);
+    } else {
+      observedPosition.current = { time: clamped, timestamp: latestChangeAt.current };
+    }
   }
 
   async function resume() {
@@ -475,8 +495,8 @@ export function AudioPlayer({
 
   useImperativeHandle(ref, () => ({
     resume: () => void resume(),
-    applyPosition: (itemId, currentTime, rejectedAt) => {
-      if (itemId !== session.libraryItemId || latestChangeAt.current > rejectedAt) return;
+    applyPosition: (libraryItemId, currentTime, rejectedAt) => {
+      if (libraryItemId !== session.libraryItemId || observedPosition.current.timestamp > rejectedAt) return;
       lastReportedPosition.current = currentTime;
       seekToGlobal(currentTime, false);
     },
@@ -489,7 +509,6 @@ export function AudioPlayer({
       await resume();
     } else {
       audio.pause();
-      syncProgress(globalTime);
     }
   }
 
@@ -497,6 +516,10 @@ export function AudioPlayer({
   useEffect(() => {
     setGlobalTime(session.currentTime);
     lastReportedPosition.current = session.currentTime;
+    observedPosition.current = { time: session.currentTime, timestamp: 0 };
+    latestChangeAt.current = 0;
+    pendingUpload.current = null;
+    isPlaying.current = false;
     setControlsLocked(false);
     lastSyncTimeRef.current = Date.now();
     const audio = audioRef.current;
@@ -539,8 +562,23 @@ export function AudioPlayer({
   }, [playing, globalTime, speed, onPlaybackStateChange]);
 
   useEffect(() => {
-    syncLatestRef.current = () => syncProgress(globalTime);
+    syncLatestRef.current = (keepalive, audio = audioRef.current) => {
+      if (isPlaying.current && audio && activeTrack && pendingSeekRef.current === null) {
+        observePosition(activeTrack.startOffset + audio.currentTime);
+      }
+      syncProgress(observedPosition.current.time, keepalive);
+    };
   });
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    const checkpoint = () => syncLatestRef.current(true, audio);
+    window.addEventListener('pagehide', checkpoint);
+    return () => {
+      window.removeEventListener('pagehide', checkpoint);
+      checkpoint();
+    };
+  }, [session.sessionId]);
 
   // Periodic sync every 15s while playing
   useEffect(() => {
@@ -629,7 +667,6 @@ export function AudioPlayer({
     });
     safeSetHandler('pause', () => {
       audioRef.current?.pause();
-      syncProgress(globalTime);
     });
     safeSetHandler('seekbackward', (details) => {
       seekToGlobal(globalTime - (details?.seekOffset ?? skipBackSeconds));
@@ -712,13 +749,14 @@ export function AudioPlayer({
           if (pendingSeekRef.current !== null && audioRef.current.readyState === 0 && audioRef.current.currentTime === 0) return;
           const nextGlobal =
             activeTrack.startOffset + audioRef.current.currentTime;
+          if (isPlaying.current && pendingSeekRef.current === null) observePosition(nextGlobal);
           if (
             sleepChapter &&
             nextGlobal >= sleepChapter.end - 0.5
           ) {
             audioRef.current.pause();
             setSleepChapter(null);
-            syncProgress(nextGlobal);
+            syncLatestRef.current();
           }
           setGlobalTime(nextGlobal);
 
@@ -734,11 +772,14 @@ export function AudioPlayer({
           }
         }}
         onPlay={() => {
+          isPlaying.current = true;
           setPlaying(true);
           setNeedsTapToPlay(false);
           lastSyncTimeRef.current = Date.now();
         }}
         onPause={() => {
+          syncLatestRef.current();
+          isPlaying.current = false;
           setPlaying(false);
         }}
         onEnded={() => {
@@ -749,6 +790,7 @@ export function AudioPlayer({
             setTimeout(() => void audioRef.current?.play(), 50);
           } else {
             setPlaying(false);
+            observePosition(session.duration);
             syncProgress(session.duration);
             onBookEnded?.();
           }

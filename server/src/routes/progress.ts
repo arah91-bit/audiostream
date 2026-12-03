@@ -24,17 +24,17 @@ export function registerProgressRoutes(
     try {
       const { changedAt } = request.body ?? {};
       const session = request.session!;
-      const itemId = request.params.itemId;
+      const libraryItemId = request.params.itemId;
       if (changedAt !== undefined) {
         if (!Number.isSafeInteger(changedAt) || changedAt <= 0) {
           return reply.code(400).send({ error: 'Invalid playback change time' });
         }
-        const result = await reconcile(session, itemId, changedAt, () =>
-          abs.updateProgress(session.absToken, itemId, { ...update, lastUpdate: changedAt })
+        const result = await reconcile(session, libraryItemId, changedAt, update, () =>
+          abs.updateProgress(session.absToken, libraryItemId, { ...update, lastUpdate: changedAt })
         );
         return { ok: true, isFinished: result.position.isFinished, ...result };
       }
-      await abs.updateProgress(session.absToken, itemId, update);
+      await abs.updateProgress(session.absToken, libraryItemId, update);
       return { ok: true, isFinished };
     } catch (err) {
       request.log.error(err, 'Failed to update ABS progress');
@@ -78,7 +78,8 @@ export function registerProgressRoutes(
         currentTime = 0,
         duration = 0,
         progress,
-        isFinished = false,
+        isFinished,
+        changedAt,
       } = request.body ?? {};
       const computedProgress =
         typeof progress === 'number'
@@ -93,9 +94,9 @@ export function registerProgressRoutes(
           currentTime,
           duration,
           progress: computedProgress,
-          isFinished,
+          isFinished: changedAt === undefined ? isFinished ?? false : isFinished,
         },
-        isFinished
+        isFinished ?? false
       );
     }
   );

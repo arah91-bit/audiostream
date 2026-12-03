@@ -19,7 +19,7 @@ export interface FlushSyncParams {
   preferences: UserPreferences;
   queue: PlayQueueState;
   saved: SavedBook[];
-  applyPosition?: (itemId: string, currentTime: number, rejectedAt: number) => void;
+  applyPosition?: (libraryItemId: string, currentTime: number, rejectedAt: number) => void;
 }
 
 const flushes = new Map<string, Promise<SyncReconcileResponse>>();
@@ -41,7 +41,7 @@ async function uploadPlaybackProgress(
   if (sessionId && !sessionId.startsWith('offline-')) {
     try {
       return await api.syncSession(sessionId, currentTime, timeListened, duration, {
-        itemId: libraryItemId, changedAt: timestamp, listenerId: userId,
+        libraryItemId, changedAt: timestamp, listenerId: userId,
       });
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 409)) throw err;
