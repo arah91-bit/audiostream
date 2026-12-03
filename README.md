@@ -15,6 +15,27 @@ Open [the setup dashboard](http://localhost:5058/setup) from the Docker host. Fr
 
 Compose creates the `audiostream-data` volume at `/app/data` in the container. Keep that volume when recreating the service.
 
+## Establish owner access
+
+Run this command on the Docker host from the directory containing the Compose file.
+
+```sh
+docker compose exec audiostream node server/dist/owner-cli.js code
+```
+
+Paste the code into the setup dashboard at `/setup`. A code expires after 10 minutes and can be used once. If you lose access, run the same command and redeem the new code. Redeeming it revokes the previous owner credential. Server settings, secrets, and listener data stay in place.
+
+Run these commands to establish and verify access without opening the dashboard.
+
+```sh
+OWNER_TOKEN="$(docker compose exec -T audiostream node server/dist/owner-cli.js establish)"
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer $OWNER_TOKEN" \
+  http://localhost:5058/api/owner/session
+```
+
+A successful check returns HTTP 204. Use the published port from your Compose configuration. The `establish` command replaces any previous owner credential and clears any outstanding code. Keep the token private. Browser sessions use one-time codes and are independent of Audiobookshelf listener sign-in. Use HTTPS when administering the installation over an untrusted network.
+
 ## Upgrade when you choose
 
 The setup dashboard shows the version served by the running container. To upgrade, change the `image` tag in your Compose file to the version you want and run:
