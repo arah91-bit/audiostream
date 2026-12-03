@@ -1,12 +1,14 @@
-export async function sendPushbulletAlert(
+import type { DatabaseSync } from 'node:sqlite';
+
+async function sendPushbulletAlert(
   apiKey: string,
   title: string,
   body: string
-): Promise<void> {
-  if (!apiKey) return;
+): Promise<boolean> {
   try {
     const res = await fetch('https://api.pushbullet.com/v2/pushes', {
       method: 'POST',
+      signal: AbortSignal.timeout(10_000),
       headers: {
         'Access-Token': apiKey,
         'Content-Type': 'application/json',
@@ -20,7 +22,66 @@ export async function sendPushbulletAlert(
     if (!res.ok) {
       console.warn(`Pushbullet alert failed (${res.status})`);
     }
+    return res.ok;
   } catch (err) {
     console.warn('Pushbullet alert error:', err);
+    return false;
+  }
+}
+
+export class PushbulletAlerts {
+  private readonly inFlight = new Map<string | symbol, Promise<void>>();
+
+  constructor(
+    private readonly apiKey: string,
+    private readonly db: DatabaseSync
+  ) {}
+
+  get enabled(): boolean {
+    return Boolean(this.apiKey);
+  }
+
+  async drain(): Promise<void> {
+    await Promise.all(this.inFlight.values());
+  }
+
+  async send(title: string, body: string, deliveryKey?: string): Promise<void> {
+    if (!this.enabled) return;
+
+    const key = deliveryKey ?? Symbol();
+    const inFlight = this.inFlight.get(key);
+    if (inFlight) return inFlight;
+
+    const delivery = this.deliver(title, body, deliveryKey).finally(() => {
+      this.inFlight.delete(key);
+    });
+    this.inFlight.set(key, delivery);
+    return delivery;
+  }
+
+  private async deliver(
+    title: string,
+    body: string,
+    deliveryKey?: string
+  ): Promise<void> {
+    try {
+      if (
+        deliveryKey &&
+        this.db.prepare(
+          'SELECT 1 FROM delivered_grab_failure_alerts WHERE delivery_key = ?'
+        ).get(deliveryKey)
+      ) {
+        return;
+      }
+
+      const delivered = await sendPushbulletAlert(this.apiKey, title, body);
+      if (delivered && deliveryKey) {
+        this.db.prepare(
+          'INSERT OR IGNORE INTO delivered_grab_failure_alerts (delivery_key) VALUES (?)'
+        ).run(deliveryKey);
+      }
+    } catch (err) {
+      console.warn('Could not track Pushbullet alert delivery:', err);
+    }
   }
 }
