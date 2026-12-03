@@ -61,6 +61,13 @@ export type OfflineMutation =
       type: 'reset_progress';
       libraryItemId: string;
       timestamp: number;
+    }
+  | {
+      id: string;
+      type: 'book_speed';
+      libraryItemId: string;
+      speed: number | null;
+      timestamp: number;
     };
 
 export interface OfflineSnapshot {
@@ -69,6 +76,7 @@ export interface OfflineSnapshot {
   saved: SavedBook[];
   queue: PlayQueueState;
   preferences: UserPreferences | null;
+  bookSpeeds?: Record<string, number>;
   downloads: OfflineDownloadRecord[];
   lastPlayedItemId?: string | null;
 }
@@ -86,6 +94,7 @@ function emptySnapshot(): OfflineSnapshot {
     saved: [],
     queue: { items: [], overridden: false, updatedAt: 0 },
     preferences: null,
+    bookSpeeds: {},
     downloads: [],
     lastPlayedItemId: null,
   };
@@ -246,6 +255,11 @@ export function enqueueOfflineMutation(
 ): OfflineMutation[] {
   const existing = readOfflineMutations(userId);
   const next = existing.filter((entry) => {
+    if (mutation.type === 'book_speed' && entry.type === 'book_speed') {
+      if (entry.libraryItemId !== mutation.libraryItemId) return true;
+      mutation = entry.timestamp > mutation.timestamp ? entry : mutation;
+      return false;
+    }
     if (mutation.type !== 'playback_progress' || entry.type !== 'playback_progress') {
       return true;
     }

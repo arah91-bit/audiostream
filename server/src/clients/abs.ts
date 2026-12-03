@@ -7,6 +7,7 @@ import {
   type AuthSession,
   type AuthSessionsResponse,
   type AuthUser,
+  type Chapter,
   type LibraryItem,
   type ListeningSessionsPage,
   type ListeningStats,
@@ -70,6 +71,8 @@ export interface AbsRawItem {
   media?: {
     duration?: number;
     metadata?: AbsRawMetadata;
+    chapters?: Chapter[];
+    tracks?: AbsAudioTrack[];
   };
 }
 
@@ -182,6 +185,8 @@ export function mapAbsItem(
   const meta = raw.media?.metadata;
   const norm = normalizeAbsMetadata(meta);
   const description = meta?.description?.trim() || null;
+  const chapters = raw.media?.chapters;
+  const tracks = raw.media?.tracks;
   const prog = progressMap?.get(raw.id) ?? null;
   return {
     id: raw.id,
@@ -197,6 +202,8 @@ export function mapAbsItem(
     ...(norm.releaseDate ? { releaseDate: norm.releaseDate } : {}),
     ...(norm.asin ? { asin: norm.asin } : {}),
     ...(description ? { description } : {}),
+    ...(chapters && chapters.length > 0 ? { chapters } : {}),
+    ...(tracks && tracks.length > 0 ? { tracks: mapAudioTracks(raw.id, tracks) } : {}),
     progress: prog
       ? {
           currentTime: prog.currentTime,

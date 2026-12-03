@@ -426,4 +426,107 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
       book.defaultEdition
     );
   });
+
+  it('allows inspecting chapters with durations, start timestamps, and Part dividers for owned multi-part CatalogBooks', async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      if (url === '/api/items/item-ga-1') {
+        return Response.json({
+          item: {
+            id: 'item-ga-1',
+            title: 'The Way of Kings',
+            subtitle: null,
+            authorName: 'Brandon Sanderson',
+            narratorName: 'Full Cast',
+            seriesName: null,
+            duration: 3645,
+            coverUrl: '/api/covers/item-ga-1',
+            progress: null,
+            chapters: [
+              { id: 0, start: 0, end: 45, title: 'Opening Credits' },
+              { id: 1, start: 45, end: 1245, title: 'Prelude to the Stormlight' },
+              { id: 2, start: 1245, end: 3645, title: 'To Kill' },
+            ],
+            tracks: [
+              {
+                index: 0,
+                ino: 'p1',
+                startOffset: 0,
+                duration: 1245,
+                mimeType: 'audio/mp4',
+                streamUrl: '/api/player/stream/item-ga-1/p1',
+              },
+              {
+                index: 1,
+                ino: 'p2',
+                startOffset: 1245,
+                duration: 2400,
+                mimeType: 'audio/mp4',
+                streamUrl: '/api/player/stream/item-ga-1/p2',
+              },
+            ],
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${String(url)}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const user = userEvent.setup();
+      const gaOwned = makeEdition({
+        primaryAsin: 'B00GA00001',
+        asins: ['B00GA00001', 'B00GA00002'],
+        isGraphicAudio: true,
+        partCount: 2,
+        narrators: ['Full Cast'],
+        libraryItemId: 'item-ga-1',
+      });
+      const book = makeCatalogBook({
+        inLibrary: true,
+        libraryItemId: 'item-ga-1',
+        defaultEdition: gaOwned,
+        editions: [gaOwned],
+      });
+
+      render(
+        <BookDetailModal
+          book={book}
+          activeGrab={null}
+          onClose={vi.fn()}
+          onPlayLibraryItem={vi.fn()}
+          onGrabEdition={vi.fn()}
+        />
+      );
+
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole('button', { name: /^chapters$/i }));
+
+      expect(await screen.findByText('Prelude to the Stormlight')).toBeInTheDocument();
+      expect(screen.getByText('Part 1')).toBeInTheDocument();
+      expect(screen.getByText('Part 2')).toBeInTheDocument();
+      expect(screen.getByText('45s')).toBeInTheDocument();
+      expect(screen.getByText('0:00')).toBeInTheDocument();
+      expect(screen.getByText('20m')).toBeInTheDocument();
+      expect(screen.getByText('0:45')).toBeInTheDocument();
+      expect(screen.getByText('40m')).toBeInTheDocument();
+      expect(screen.getByText('20:45')).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not render Chapters inspector for unowned CatalogBooks', () => {
+    render(
+      <BookDetailModal
+        book={makeCatalogBook({ inLibrary: false, libraryItemId: null })}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: /^chapters$/i })).not.toBeInTheDocument();
+  });
 });

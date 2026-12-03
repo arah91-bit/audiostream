@@ -1,20 +1,23 @@
 import type { FastifyInstance } from 'fastify';
 import type {
+  BookSpeedSyncEntry,
   SyncReconcileRequest,
   SyncReconcileResponse,
 } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
+import type { BookSettingsStore } from '../db/book-settings-store.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import type { QueueStore } from '../db/queue-store.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import { parseAudioProcessingPreferences } from '../lib/audio-processing-preferences.js';
 import { parseSleepTimerPreferences } from '../lib/sleep-timer-preferences.js';
+import { parseBookSpeed } from './book-settings.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 /**
  * Registers the latest-timestamp-wins sync reconciliation endpoint for
- * Saved, Play Queue, and user preferences.
+ * Saved, Play Queue, user preferences, and per-book settings.
  */
 export function registerSyncRoutes(
   app: FastifyInstance,
@@ -22,6 +25,7 @@ export function registerSyncRoutes(
     preferencesStore: PreferencesStore;
     queueStore: QueueStore;
     savedStore: SavedStore;
+    bookSettingsStore?: BookSettingsStore;
   },
   config: AppConfig,
   orchestrator?: GrabOrchestrator
@@ -54,6 +58,10 @@ export function registerSyncRoutes(
             autoFinishNearEnd:
               typeof body.preferences.autoFinishNearEnd === 'boolean'
                 ? body.preferences.autoFinishNearEnd
+                : undefined,
+            adjustRemainingTimeForSpeed:
+              typeof body.preferences.adjustRemainingTimeForSpeed === 'boolean'
+                ? body.preferences.adjustRemainingTimeForSpeed
                 : undefined,
           },
           body.preferences.updatedAt
@@ -105,10 +113,38 @@ export function registerSyncRoutes(
           )
         : rawSaved;
 
+      let bookSpeeds: Record<string, number> | undefined;
+      if (stores.bookSettingsStore) {
+        const incomingSpeeds: BookSpeedSyncEntry[] = [];
+        for (const entry of body.bookSpeeds ?? []) {
+          if (
+            !entry ||
+            typeof entry.libraryItemId !== 'string' ||
+            !entry.libraryItemId.trim() ||
+            typeof entry.updatedAt !== 'number' ||
+            !Number.isFinite(entry.updatedAt)
+          ) {
+            continue;
+          }
+          const parsed = parseBookSpeed(entry.speed);
+          if (!parsed.valid) continue;
+          incomingSpeeds.push({
+            libraryItemId: entry.libraryItemId.trim(),
+            speed: parsed.speed,
+            updatedAt: entry.updatedAt,
+          });
+        }
+        bookSpeeds =
+          incomingSpeeds.length > 0
+            ? stores.bookSettingsStore.reconcile(userId, incomingSpeeds)
+            : stores.bookSettingsStore.listSpeeds(userId);
+      }
+
       return {
         preferences,
         queue,
         saved,
+        ...(bookSpeeds !== undefined ? { bookSpeeds } : {}),
         syncedAt: Date.now(),
       };
     }
