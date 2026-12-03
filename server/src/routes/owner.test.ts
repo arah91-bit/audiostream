@@ -274,3 +274,167 @@ it('verifies the owner-selected audiobook library and keeps listener playback an
   expect((await app.inject({ url: '/api/auth/me', headers: listener })).statusCode).toBe(401);
   expect(fetch).toHaveBeenCalledTimes(before);
 }, 10_000);
+
+it('requires both individually verified dependencies for initial setup readiness', async () => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const url = '/api/owner/configuration';
+  const patch = (payload: Record<string, string>) => app.inject({ method: 'PATCH', url, headers, payload });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    switch (String(input)) {
+      case 'http://books.test/api/libraries/audiobooks':
+        return Response.json({ id: 'audiobooks', mediaType: 'book' });
+      case 'http://spokarr.test/api/auth/login':
+        return Response.json({}, { headers: { 'set-cookie': 'spokarr_session=fixture; Path=/' } });
+      case 'http://spokarr.test/api/requests':
+        return Response.json([]);
+      default:
+        throw new Error('Unexpected upstream request');
+    }
+  });
+  expect((await app.inject({ url, headers })).json()).toMatchObject({
+    ready: false,
+    connections: { audiobookshelf: { status: 'unconfigured' }, spokarr: { status: 'unconfigured' } },
+  });
+  expect((await patch({ absUrl: 'http://books.test', absLibraryId: 'audiobooks', absApiKey: 'check-key' })).json())
+    .toMatchObject({ ready: false, connections: { audiobookshelf: { status: 'connected' } } });
+  expect((await patch({ spokarrUrl: 'http://spokarr.test', spokarrAdminUser: 'service', spokarrAdminPass: 'password' })).json())
+    .toMatchObject({ ready: true, connections: { spokarr: { status: 'connected' } } });
+});
+
+it('keeps the entire accepted configuration when a file edit removes a verified dependency credential', async () => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const url = '/api/owner/configuration';
+  const absUrl = 'http://books.test';
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ id: 'audiobooks', mediaType: 'book' }));
+  expect((await app.inject({
+    method: 'PATCH', url, headers,
+    payload: { listenerUrl: 'https://listen.example.org/', absUrl, absLibraryId: 'audiobooks', absApiKey: 'owner-check' },
+  })).statusCode).toBe(200);
+  const secrets = join(directory, 'secrets.json');
+  const { absApiKey, ...remainingSecrets } = JSON.parse(readFileSync(secrets, 'utf8'));
+  expect(absApiKey).toBe('owner-check');
+  writeFileSync(secrets, JSON.stringify(remainingSecrets));
+  writeFileSync(join(directory, 'config.json'), JSON.stringify({ listenerUrl: 'https://typo.example.org/', absUrl, absLibraryId: 'audiobooks' }));
+
+  const expected = {
+    settings: { listenerUrl: 'https://listen.example.org/' },
+    secretsConfigured: { absApiKey: true },
+    diagnostic: { setting: 'absApiKey' },
+  };
+  await expect.poll(async () => (await app.inject({ url, headers })).json(), { timeout: 3000 }).toMatchObject(expected);
+  await app.close();
+  app = await buildApp({ config });
+  expect((await app.inject({ url, headers })).json()).toMatchObject(expected);
+});
+
+it('persists listener sessions with the generated secret and reports when a replacement needs a restart', async () => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const url = '/api/owner/configuration';
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    if (String(input) === config.absUrl + '/login') {
+      return Response.json({ user: { id: 'listener', username: 'listener', type: 'user', token: 'listener-token' } });
+    }
+    throw new Error('Unexpected upstream request');
+  });
+  const login = await app.inject({
+    method: 'POST', url: '/api/auth/login', payload: { username: 'listener', password: 'password' },
+  });
+  expect(login.statusCode).toBe(200);
+  const listener = { cookie: SESSION_COOKIE_NAME + '=' + login.cookies[0]!.value };
+  const prefs = { url: '/api/preferences', headers: listener };
+  await app.close();
+  app = await buildApp({ config: { ...config, sessionSecret: 'different-startup-key' } });
+  expect((await app.inject(prefs)).statusCode).toBe(200);
+
+  const replacement = 'a-new-session-secret-with-32-characters';
+  const saved = await app.inject({ method: 'PATCH', url, headers, payload: { sessionSecret: replacement } });
+  expect(saved.statusCode).toBe(200);
+  expect(saved.json()).toMatchObject({ restartRequired: ['sessionSecret'], secretsConfigured: { sessionSecret: true } });
+  expect(saved.body).not.toContain(replacement);
+  expect((await app.inject(prefs)).statusCode).toBe(200);
+
+  const fileReplacement = 'session-key-replaced-from-the-file-lane';
+  const secrets = join(directory, 'secrets.json');
+  writeFileSync(secrets, JSON.stringify({ ...JSON.parse(readFileSync(secrets, 'utf8')), sessionSecret: fileReplacement }));
+  await expect.poll(async () => (await app.inject({ url, headers })).json().restartRequired, { timeout: 3000 }).toEqual(['sessionSecret']);
+  await app.close();
+  app = await buildApp({ config });
+  expect((await app.inject({ url, headers })).json()).toMatchObject({ restartRequired: [] });
+  expect((await app.inject(prefs)).statusCode).toBe(401);
+  const rotated = sealSession({
+    absToken: 'listener-token',
+    absServer: config.absUrl,
+    user: { id: 'listener', username: 'listener', type: 'user' },
+  }, fileReplacement);
+  expect((await app.inject({ url: prefs.url, headers: { cookie: SESSION_COOKIE_NAME + '=' + rotated } })).statusCode).toBe(200);
+});
+
+it('checks Pushbullet key replacements from both lanes and lets the owner disable alerts', async () => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const url = '/api/owner/configuration';
+  const firstKey = 'first-key';
+  const secondKey = 'second-key';
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (String(input) !== 'https://api.pushbullet.com/v2/users/me') throw new Error('Unexpected upstream request');
+    const token = new Headers(init?.headers).get('Access-Token');
+    return token === firstKey || token === secondKey
+      ? Response.json({ iden: 'pushbullet-user' })
+      : new Response(null, { status: 401 });
+  });
+  const patch = (pushbulletApiKey: string) => app.inject({ method: 'PATCH', url, headers, payload: { pushbulletApiKey } });
+  const saved = await patch(firstKey);
+  expect(saved.statusCode).toBe(200);
+  expect(saved.json()).toMatchObject({
+    secretsConfigured: { pushbulletApiKey: true },
+    connections: { pushbullet: { status: 'connected' } },
+    restartRequired: [],
+  });
+  expect(saved.body).not.toContain(firstKey);
+
+  const path = join(directory, 'secrets.json');
+  const secrets = JSON.parse(readFileSync(path, 'utf8'));
+  expect(secrets.pushbulletApiKey).toBe(firstKey);
+  writeFileSync(path, JSON.stringify({ ...secrets, pushbulletApiKey: 'invalid-key' }));
+  await expect.poll(async () => (await app.inject({ url, headers })).json(), { timeout: 3000 }).toMatchObject({
+    secretsConfigured: { pushbulletApiKey: true },
+    diagnostic: { file: 'secrets.json', setting: 'pushbulletApiKey' },
+  });
+  writeFileSync(path, JSON.stringify({ ...secrets, pushbulletApiKey: secondKey }));
+  await expect.poll(async () => (await app.inject({ url, headers })).json(), { timeout: 3000 }).toMatchObject({
+    secretsConfigured: { pushbulletApiKey: true }, diagnostic: null,
+  });
+  expect(fetch).toHaveBeenCalledWith('https://api.pushbullet.com/v2/users/me', expect.objectContaining({
+    headers: { 'Access-Token': secondKey },
+  }));
+  expect((await patch('')).json()).toMatchObject({
+    secretsConfigured: { pushbulletApiKey: false },
+    connections: { pushbullet: { status: 'unconfigured' } },
+  });
+});
+
+it('reports both connection checks for a rejected file candidate without activating either setting', async () => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const url = '/api/owner/configuration';
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    if (String(input) === 'http://books.test/api/libraries/audiobooks') {
+      return Response.json({ id: 'audiobooks', mediaType: 'book' });
+    }
+    return new Response(null, { status: 401 });
+  });
+  const secrets = join(directory, 'secrets.json');
+  writeFileSync(secrets, JSON.stringify({
+    ...JSON.parse(readFileSync(secrets, 'utf8')),
+    absApiKey: 'books-check', spokarrAdminUser: 'service', spokarrAdminPass: 'bad-password',
+  }));
+  writeFileSync(join(directory, 'config.json'), JSON.stringify({
+    absUrl: 'http://books.test', absLibraryId: 'audiobooks', spokarrUrl: 'http://spokarr.test',
+  }));
+  await expect.poll(async () => (await app.inject({ url, headers })).json(), { timeout: 3000 }).toMatchObject({
+    ready: false,
+    secretsConfigured: { absApiKey: false, spokarrAdminPass: false },
+    candidateConnections: {
+      audiobookshelf: { status: 'connected' },
+      spokarr: { status: 'unavailable', diagnostic: { setting: 'spokarrAdminPass' } },
+    },
+  });
+});

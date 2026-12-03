@@ -16,7 +16,7 @@ export function registerOwnerConfigurationRoutes(
     const image = await QRCode.toBuffer(listenerUrl, { type: 'png' });
     return reply.type('image/png').send(image);
   });
-  app.patch('/api/owner/configuration', { preHandler, bodyLimit: 16_384 }, async (request, reply) => {
+  app.patch('/api/owner/configuration', { preHandler, bodyLimit: 128_000 }, async (request, reply) => {
     try {
       await configuration.update(request.body);
       return configuration.view();
