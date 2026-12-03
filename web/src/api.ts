@@ -42,6 +42,8 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  version: (signal: AbortSignal) =>
+    jsonFetch<{ version: string }>('/api/version', { signal }),
   me: () => jsonFetch<{ user: AuthUser }>('/api/auth/me'),
   login: (username: string, password: string) =>
     jsonFetch<{ user: AuthUser }>('/api/auth/login', {

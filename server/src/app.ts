@@ -27,6 +27,9 @@ import { GrabOrchestrator } from './services/orchestrator.js';
 import { PushbulletAlerts } from './services/pushbullet.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const { version } = JSON.parse(
+  fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+) as { version: string };
 
 export interface BuildAppOptions {
   config?: AppConfig;
@@ -74,6 +77,9 @@ export async function buildApp(
   const savedStore = new SavedStore(db);
 
   app.get('/api/health', async () => ({ ok: true }));
+  app.get('/api/version', async (_request, reply) => {
+    return reply.header('Cache-Control', 'no-store').send({ version });
+  });
 
   registerAuthRoutes(app, abs, config);
   registerLibraryRoutes(app, abs, spokarr, config);
