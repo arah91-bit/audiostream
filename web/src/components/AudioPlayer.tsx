@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type Hls from 'hls.js';
 import {
   Bookmark,
+  Car,
   CheckCircle2,
   ChevronDown,
   Download,
@@ -49,6 +50,7 @@ import { getPlaybackAudioGraph } from '../playbackAudioGraph';
 import type { ResolvedTheme } from '../theme';
 import { AudioProcessingSettings as AudioProcessingSettingsPanel } from './AudioProcessingSettings';
 import type { ActivePlaybackState } from './BottomNav';
+import { CarModeView } from './CarModeView';
 import { PlayQueueList } from './PlayQueueList';
 import { useSleepTimer } from './useSleepTimer';
 import {
@@ -89,6 +91,7 @@ interface Props {
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+const CAR_MODE_SPEEDS = [1, 1.25, 1.5, 1.75, 2, 0.75];
 const CLOSING_CHAPTER = /^(?:chapter \d+\s*[:.-]\s*)?(?:(?:closing|end(?:ing)?|final)\s+)?(?:credits?|outro)\b/i;
 
 function shouldAutoFinish(session: PlaybackSession, time: number) {
@@ -145,9 +148,13 @@ export function AudioPlayer({
   const [internalExpanded, setInternalExpanded] = useState(false);
   const expanded = controlledExpanded ?? internalExpanded;
   const setExpanded = (next: boolean) => {
+    if (!next) setShowCarMode(false);
     setInternalExpanded(next);
     onExpandedChange?.(next);
   };
+  useEffect(() => {
+    if (!expanded) setShowCarMode(false);
+  }, [expanded]);
 
   const skipBackSeconds = preferences?.skipBackSeconds ?? 15;
   const sleepPreferences = preferences?.sleepTimer ?? DEFAULT_SLEEP_TIMER_PREFERENCES;
@@ -169,6 +176,7 @@ export function AudioPlayer({
   const [showChapters, setShowChapters] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
+  const [showCarMode, setShowCarMode] = useState(false);
   const [queueSearchQuery, setQueueSearchQuery] = useState('');
   const [queueSearchResults, setQueueSearchResults] = useState<CatalogBook[] | null>(null);
   const [queueSearching, setQueueSearching] = useState(false);
@@ -255,18 +263,19 @@ export function AudioPlayer({
     };
   }, [showBookmarks, session.libraryItemId]);
 
-  const handleCreateBookmark = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (bookmarkSaving) return;
+  async function createBookmarkAtCurrentTime(
+    title?: string
+  ): Promise<AudioBookmark | null> {
+    if (bookmarkSaving) return null;
     const time = Math.max(0, globalTime);
-    const title =
-      bookmarkTitle.trim() || `Bookmark at ${formatTimestamp(time)}`;
+    const resolvedTitle =
+      title?.trim() || `Bookmark at ${formatTimestamp(time)}`;
     setBookmarkSaving(true);
     setBookmarkError(null);
     try {
       const { bookmark } = await api.createBookmark(
         session.libraryItemId,
-        title,
+        resolvedTitle,
         time
       );
       setBookmarks((prev) =>
@@ -274,13 +283,22 @@ export function AudioPlayer({
           (a, b) => a.time - b.time
         )
       );
-      setBookmarkTitle('');
+      return bookmark;
     } catch (err) {
       setBookmarkError(
         err instanceof Error ? err.message : 'Failed to create bookmark'
       );
+      return null;
     } finally {
       setBookmarkSaving(false);
+    }
+  }
+
+  const handleCreateBookmark = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const created = await createBookmarkAtCurrentTime(bookmarkTitle);
+    if (created) {
+      setBookmarkTitle('');
     }
   };
 
@@ -810,6 +828,11 @@ export function AudioPlayer({
     }
   }
 
+  function cycleCarModeSpeed() {
+    const idx = CAR_MODE_SPEEDS.findIndex((s) => Math.abs(speed - s) < 0.01);
+    setSpeed(CAR_MODE_SPEEDS[(idx + 1) % CAR_MODE_SPEEDS.length]);
+  }
+
   const chapterDuration = activeChapter ? Math.max(0, activeChapter.end - activeChapter.start) : 0;
   const chapterElapsed = activeChapter
     ? Math.max(0, Math.min(chapterDuration, globalTime - activeChapter.start))
@@ -946,7 +969,7 @@ export function AudioPlayer({
       )}
 
       {/* Full Screen Player */}
-      {expanded && (
+      {expanded && !showCarMode && (
         <div
           role="dialog"
           aria-label="Now Playing"
@@ -973,6 +996,14 @@ export function AudioPlayer({
               Now Playing
             </span>
             <div className="flex items-center gap-1 -mr-2">
+              <button
+                type="button"
+                onClick={() => setShowCarMode(true)}
+                className="p-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                aria-label="Car mode"
+              >
+                <Car className="w-5 h-5" />
+              </button>
               {onDownload && (
                 <button
                   type="button"
@@ -1730,6 +1761,34 @@ export function AudioPlayer({
             </div>
           )}
         </div>
+      )}
+
+      {expanded && showCarMode && (
+        <CarModeView
+          title={session.title}
+          chapterTitle={activeChapter?.title ?? null}
+          playing={playing}
+          globalTime={globalTime}
+          duration={session.duration}
+          skipBackSeconds={skipBackSeconds}
+          skipForwardSeconds={skipForwardSeconds}
+          speed={speed}
+          sleepLabel={sleepLabel}
+          sleepActive={sleep.timer !== null}
+          hasChapters={session.chapters.length > 0}
+          canNextChapter={
+            activeChapterIndex >= 0 &&
+            activeChapterIndex < session.chapters.length - 1
+          }
+          onTogglePlay={togglePlay}
+          onSkipBack={() => seekToGlobal(globalTime - skipBackSeconds)}
+          onSkipForward={() => seekToGlobal(globalTime + skipForwardSeconds)}
+          onPreviousChapter={handlePreviousChapter}
+          onNextChapter={handleNextChapter}
+          onCycleSpeed={cycleCarModeSpeed}
+          onQuickBookmark={() => createBookmarkAtCurrentTime()}
+          onExit={() => setShowCarMode(false)}
+        />
       )}
     </>
   );
