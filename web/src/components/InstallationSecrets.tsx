@@ -42,8 +42,8 @@ export function InstallationSecrets({ configuration, onSaved }: Props) {
   }
 
   return (
-    <section aria-labelledby="installation-secrets" className="space-y-3">
-      <h2 id="installation-secrets" className="listening-title text-2xl">Installation secrets</h2>
+    <details className="space-y-3" open={configuration.restartRequired?.includes('sessionSecret') || undefined}>
+      <summary className="listening-title cursor-pointer text-2xl">Optional settings</summary>
       <form onSubmit={save} className="space-y-4">
         <div className="space-y-2">
           <label className="block space-y-1 text-sm font-semibold">
@@ -91,6 +91,6 @@ export function InstallationSecrets({ configuration, onSaved }: Props) {
         </button>
         {error && <p role="alert" className="break-words text-sm">{error}</p>}
       </form>
-    </section>
+    </details>
   );
 }

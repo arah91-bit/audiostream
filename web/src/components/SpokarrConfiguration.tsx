@@ -5,7 +5,7 @@ import { api } from '../api';
 const statusLabels = {
   unconfigured: 'Setup required',
   checking: 'Checking connection…',
-  connected: 'Connected',
+  connected: 'Spokarr connection verified.',
   unavailable: 'Unavailable',
 };
 
@@ -21,6 +21,7 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState('');
   const connection = configuration.connections?.spokarr;
   const currentUrl = configuration.settings.spokarrUrl ?? '';
@@ -34,11 +35,13 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
     if (password) patch.spokarrAdminPass = password;
     setSaving(true);
     setSaveError('');
+    setSaved(false);
     try {
       onSaved(await api.updateOwnerConfiguration(patch));
       setUrl(undefined);
       setUsername('');
       setPassword('');
+      setSaved(true);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : 'AudioStream could not save the Spokarr connection.');
     } finally {
@@ -58,6 +61,12 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
           {connection.status === 'unavailable' && <p>{connection.diagnostic.message}</p>}
         </div>
       )}
+      {spokarrAdminUser && spokarrAdminPass && (
+        <p className="text-sm text-[var(--text-secondary)]">
+          Service credentials are saved. Enter new values to replace them.
+        </p>
+      )}
+      {saved && <p role="status" className="text-sm font-semibold">Spokarr settings saved.</p>}
       <form onSubmit={save} className="space-y-3">
         <label className="block space-y-1 text-sm font-semibold">
           <span>Spokarr server URL</span>
@@ -73,7 +82,7 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
           />
         </label>
         <label className="block space-y-1 text-sm font-semibold">
-          <span>Service username {spokarrAdminUser && '(configured)'}</span>
+          <span>Service username</span>
           <input
             value={username}
             onChange={(event) => setUsername(event.currentTarget.value)}
@@ -84,7 +93,7 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
           />
         </label>
         <label className="block space-y-1 text-sm font-semibold">
-          <span>Service password {spokarrAdminPass && '(configured)'}</span>
+          <span>Service password</span>
           <input
             type="password"
             value={password}
