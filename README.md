@@ -36,6 +36,20 @@ curl --fail --silent --show-error \
 
 A successful check returns HTTP 204. Use the published port from your Compose configuration. The `establish` command replaces any previous owner credential and clears any outstanding code. Keep the token private. Browser sessions use one-time codes and are independent of Audiobookshelf listener sign-in. Use HTTPS when administering the installation over an untrusted network.
 
+## Share the listener address
+
+In the owner dashboard, save the full HTTP or HTTPS URL your listeners can reach on your LAN, VPN, or public domain. Share the pairing link or have a listener scan its QR code. Both open that address. Use HTTPS for offline playback in the web app on other devices.
+
+To configure the address from the Docker host, edit `/app/data/config.json` in the mounted data directory. Add or change `listenerUrl` in the JSON object, keeping any other settings.
+
+```json
+{
+  "listenerUrl": "http://192.168.1.50:5058/"
+}
+```
+
+AudioStream applies a valid file edit while it is running. If an edit fails validation, the dashboard and `docker compose logs audiostream` show which file and setting need attention. The last valid configuration stays in use across restarts. Keep the hidden last-valid files with the rest of the data directory when backing it up.
+
 ## Upgrade when you choose
 
 The setup dashboard shows the version served by the running container. To upgrade, change the `image` tag in your Compose file to the version you want and run:

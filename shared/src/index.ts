@@ -452,3 +452,5 @@ export function parseSeriesLabel(raw: string): {
   }
   return { title: trimmed, seq: null };
 }
+
+export type { ConfigurationDiagnostic, ConfigurationView } from './installation.js';

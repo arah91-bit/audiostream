@@ -6,6 +6,7 @@ import type {
   BrowseFeed,
   CatalogBook,
   CatalogSortOption,
+  ConfigurationView,
   Edition,
   GenreCatalogResponse,
   GrabJob,
@@ -44,6 +45,13 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   version: (signal: AbortSignal) =>
     jsonFetch<{ version: string }>('/api/version', { signal }),
+  ownerConfiguration: (signal: AbortSignal) =>
+    jsonFetch<ConfigurationView>('/api/owner/configuration', { signal }),
+  updateOwnerConfiguration: (settings: Record<string, string>) =>
+    jsonFetch<ConfigurationView>('/api/owner/configuration', {
+      method: 'PATCH',
+      body: JSON.stringify(settings),
+    }),
   me: () => jsonFetch<{ user: AuthUser }>('/api/auth/me'),
   login: (username: string, password: string) =>
     jsonFetch<{ user: AuthUser }>('/api/auth/login', {
