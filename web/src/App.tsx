@@ -248,6 +248,13 @@ export function App() {
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const connectionOnlineRef = useRef(isOnline);
+  const updateConnection = useCallback((online: boolean) => {
+    if (connectionOnlineRef.current === online) return false;
+    connectionOnlineRef.current = online;
+    setIsOnline(online);
+    return true;
+  }, []);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [catalogView, setCatalogView] = useState<{
     type: CatalogCollectionType;
@@ -433,27 +440,24 @@ export function App() {
       try {
         const ok = await checkHealth(controller.signal);
         if (ok) {
-          setIsOnline((wasOnline) => {
-            if (!wasOnline) void reconnectSyncRef.current();
-            return true;
-          });
+          if (updateConnection(true)) void reconnectSyncRef.current();
           return true;
         }
       } finally {
         window.clearTimeout(timeout);
       }
-      setIsOnline(false);
+      updateConnection(false);
       return false;
     })().finally(() => {
       connectivityCheckRef.current = null;
     });
     connectivityCheckRef.current = check;
     return check;
-  }, []);
+  }, [updateConnection]);
 
   useEffect(() => {
     const handleOnline = () => {
-      setIsOnline(true);
+      updateConnection(true);
       logDiagnostic({ category: 'network', level: 'info', message: 'Connection restored' });
       void reconnectSyncRef.current();
     };
@@ -466,14 +470,9 @@ export function App() {
       void verifyConnectivity();
     };
     const handleNetworkRecovered = () => {
-      setIsOnline((wasOnline) => {
-        if (!wasOnline) {
-          logDiagnostic({ category: 'network', level: 'info', message: 'Network connectivity recovered' });
-          void reconnectSyncRef.current();
-          return true;
-        }
-        return wasOnline;
-      });
+      if (!updateConnection(true)) return;
+      logDiagnostic({ category: 'network', level: 'info', message: 'Network connectivity recovered' });
+      void reconnectSyncRef.current();
     };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
@@ -485,7 +484,7 @@ export function App() {
       window.removeEventListener(NETWORK_FAILURE_EVENT, handleNetworkFailure);
       window.removeEventListener(NETWORK_RECOVERED_EVENT, handleNetworkRecovered);
     };
-  }, [verifyConnectivity]);
+  }, [updateConnection, verifyConnectivity]);
 
   const checkAuth = useCallback(async () => {
     setAuthChecked(false);
