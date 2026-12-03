@@ -27,6 +27,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
       auto_finish_near_end INTEGER NOT NULL DEFAULT 1,
       sleep_timer_json TEXT,
       audio_processing_json TEXT,
+      player_toolbar_json TEXT,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
 
@@ -65,6 +66,30 @@ export function openDatabase(dbPath: string): DatabaseSync {
       overridden INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
+
+    CREATE TABLE IF NOT EXISTS book_ratings (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, book_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS series_character_notes (
+      user_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      series_key TEXT NOT NULL,
+      series_name TEXT NOT NULL,
+      character_name TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_series_notes_user_series
+      ON series_character_notes (user_id, series_key, updated_at DESC);
   `);
 
   const preferenceColumns = db.prepare('PRAGMA table_info(user_preferences)').all();
@@ -78,6 +103,10 @@ export function openDatabase(dbPath: string): DatabaseSync {
 
   if (!preferenceColumns.some((column) => column.name === 'audio_processing_json')) {
     db.exec('ALTER TABLE user_preferences ADD COLUMN audio_processing_json TEXT');
+  }
+
+  if (!preferenceColumns.some((column) => column.name === 'player_toolbar_json')) {
+    db.exec('ALTER TABLE user_preferences ADD COLUMN player_toolbar_json TEXT');
   }
 
   return db;

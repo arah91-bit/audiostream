@@ -1,8 +1,10 @@
 import type {
   AudioBookmark,
+  AudioStreamBackup,
   AuthorCatalogResponse,
   AuthSessionsResponse,
   AuthUser,
+  BookRating,
   BrowseCategoryResponse,
   BrowseFeed,
   CatalogBook,
@@ -24,6 +26,7 @@ import type {
   SavedBook,
   SearchCatalogResponse,
   SeriesCatalogResponse,
+  SeriesCharacterNote,
   SyncReconcileRequest,
   SyncReconcileResponse,
   UserPreferences,
@@ -275,6 +278,65 @@ export const api = {
   clearQueue: () =>
     jsonFetch<{ ok: boolean } & PlayQueueState>('/api/queue', {
       method: 'DELETE',
+    }),
+  getRatings: () =>
+    jsonFetch<{ ratings: BookRating[] }>('/api/ratings'),
+  setRating: (bookId: string, rating: number) =>
+    jsonFetch<{ rating: BookRating }>(
+      `/api/ratings/${encodeURIComponent(bookId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ rating }),
+      }
+    ),
+  deleteRating: (bookId: string) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/ratings/${encodeURIComponent(bookId)}`,
+      { method: 'DELETE' }
+    ),
+  listSeriesNotes: (seriesName?: string) => {
+    const qs = seriesName ? `?series=${encodeURIComponent(seriesName)}` : '';
+    return jsonFetch<{ notes: SeriesCharacterNote[] }>(`/api/series-notes${qs}`);
+  },
+  createSeriesNote: (input: {
+    seriesName: string;
+    name: string;
+    role?: string;
+    notes: string;
+  }) =>
+    jsonFetch<{ note: SeriesCharacterNote }>('/api/series-notes', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateSeriesNote: (
+    id: string,
+    patch: { name?: string; role?: string; notes?: string }
+  ) =>
+    jsonFetch<{ note: SeriesCharacterNote }>(
+      `/api/series-notes/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      }
+    ),
+  deleteSeriesNote: (id: string) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/series-notes/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  exportBackup: () => jsonFetch<AudioStreamBackup>('/api/backup'),
+  importBackup: (backup: AudioStreamBackup) =>
+    jsonFetch<{
+      ok: boolean;
+      importedAt: number;
+      preferences: UserPreferences;
+      saved: SavedBook[];
+      queue: PlayQueueState;
+      ratings: BookRating[];
+      notes: SeriesCharacterNote[];
+    }>('/api/backup/import', {
+      method: 'POST',
+      body: JSON.stringify(backup),
     }),
 };
 

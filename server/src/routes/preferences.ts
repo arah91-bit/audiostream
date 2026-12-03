@@ -4,6 +4,7 @@ import type { AppConfig } from '../config.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import { parseAudioProcessingPreferences } from '../lib/audio-processing-preferences.js';
+import { parsePlayerToolbarActions } from '../lib/player-toolbar-preferences.js';
 import { parseSleepTimerPreferences } from '../lib/sleep-timer-preferences.js';
 
 function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: string } {
@@ -74,6 +75,12 @@ function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: stri
     const audioProcessing = parseAudioProcessingPreferences(raw.audioProcessing);
     if (!audioProcessing) return { error: 'Invalid audio processing settings' };
     patch.audioProcessing = audioProcessing;
+  }
+
+  if (raw.playerToolbarActions !== undefined) {
+    const playerToolbarActions = parsePlayerToolbarActions(raw.playerToolbarActions);
+    if (!playerToolbarActions) return { error: 'Invalid player toolbar shortcuts' };
+    patch.playerToolbarActions = playerToolbarActions;
   }
 
   return { patch };

@@ -400,6 +400,34 @@ export const DEFAULT_AUDIO_PROCESSING: AudioProcessingSettings = {
   voiceEq: 'off',
 };
 
+export const PLAYER_TOOLBAR_ACTIONS = [
+  'speed',
+  'audio',
+  'sleep',
+  'chapters',
+  'bookmarks',
+  'queue',
+  'characters',
+  'download',
+] as const;
+
+export type PlayerToolbarAction = (typeof PLAYER_TOOLBAR_ACTIONS)[number];
+
+export const DEFAULT_PLAYER_TOOLBAR_ACTIONS: readonly PlayerToolbarAction[] = [
+  'chapters',
+  'bookmarks',
+  'queue',
+  'characters',
+  'speed',
+  'audio',
+  'sleep',
+  'download',
+];
+
+export function isPlayerToolbarAction(value: unknown): value is PlayerToolbarAction {
+  return PLAYER_TOOLBAR_ACTIONS.some((action) => action === value);
+}
+
 export interface UserPreferences {
   theme: ThemeMode;
   defaultSpeed: number;
@@ -408,13 +436,21 @@ export interface UserPreferences {
   autoFinishNearEnd?: boolean;
   sleepTimer?: SleepTimerPreferences;
   audioProcessing?: AudioProcessingPreferences;
+  playerToolbarActions?: PlayerToolbarAction[];
   updatedAt: number;
 }
 
 export type UserPreferencesPatch = Partial<
   Pick<
     UserPreferences,
-    'theme' | 'defaultSpeed' | 'skipForwardSeconds' | 'skipBackSeconds' | 'autoFinishNearEnd' | 'sleepTimer' | 'audioProcessing'
+    | 'theme'
+    | 'defaultSpeed'
+    | 'skipForwardSeconds'
+    | 'skipBackSeconds'
+    | 'autoFinishNearEnd'
+    | 'sleepTimer'
+    | 'audioProcessing'
+    | 'playerToolbarActions'
   >
 >;
 
@@ -545,6 +581,31 @@ export interface YearListeningStats {
   topAuthors: { name: string; time: number }[];
 }
 
+export interface BookRating {
+  bookId: string;
+  rating: number;
+  updatedAt: number;
+}
+
+export function isValidStarRating(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 5;
+}
+
+export interface SeriesCharacterNote {
+  id: string;
+  seriesKey: string;
+  seriesName: string;
+  name: string;
+  role: string;
+  notes: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export function normalizeSeriesKey(seriesName: string): string {
+  return seriesName.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 export interface ListeningSessionEntry {
   id: string;
   date: string;
@@ -560,3 +621,9 @@ export interface ListeningSessionsPage {
   itemsPerPage: number;
   sessions: ListeningSessionEntry[];
 }
+
+export {
+  BACKUP_SCHEMA_VERSION,
+  validateAudioStreamBackup,
+  type AudioStreamBackup,
+} from './backup.js';

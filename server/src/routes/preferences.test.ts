@@ -279,6 +279,71 @@ describe('preferences routes (SQLite + app.inject)', () => {
     expect(otherUser.json().preferences.audioProcessing).toBeUndefined();
   });
 
+  it('validates, persists, and syncs customizable Now Playing toolbar shortcuts', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:') });
+    apps.push(app);
+    const headers = { cookie: authCookie(config, 'user-1') };
+
+    const toolbar = ['sleep', 'speed', 'bookmarks', 'characters'];
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers,
+      payload: { playerToolbarActions: toolbar },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().preferences.playerToolbarActions).toEqual(toolbar);
+
+    const invalidAction = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers,
+      payload: { playerToolbarActions: ['speed', 'bogus'] },
+    });
+    expect(invalidAction.statusCode).toBe(400);
+
+    const duplicateAction = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers,
+      payload: { playerToolbarActions: ['speed', 'speed'] },
+    });
+    expect(duplicateAction.statusCode).toBe(400);
+
+    const emptyAction = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers,
+      payload: { playerToolbarActions: [] },
+    });
+    expect(emptyAction.statusCode).toBe(400);
+
+    // Unrelated update preserves playerToolbarActions
+    const updated = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers,
+      payload: { defaultSpeed: 1.25 },
+    });
+    expect(updated.json().preferences.playerToolbarActions).toEqual(toolbar);
+
+    const syncedToolbar = ['chapters', 'queue', 'speed'];
+    const synced = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers,
+      payload: {
+        preferences: {
+          ...updated.json().preferences,
+          playerToolbarActions: syncedToolbar,
+          updatedAt: updated.json().preferences.updatedAt + 1,
+        },
+      },
+    });
+    expect(synced.json().preferences.playerToolbarActions).toEqual(syncedToolbar);
+  });
+
   it('rejects invalid preference payloads with 400', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');

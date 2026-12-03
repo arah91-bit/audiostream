@@ -1,5 +1,6 @@
 import type {
   AuthUser,
+  BookRating,
   CatalogBook,
   HomeFeed,
   OfflineDownloadRecord,
@@ -7,6 +8,7 @@ import type {
   PlayQueueItem,
   PlayQueueState,
   SavedBook,
+  SeriesCharacterNote,
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
@@ -71,6 +73,8 @@ export interface OfflineSnapshot {
   preferences: UserPreferences | null;
   downloads: OfflineDownloadRecord[];
   lastPlayedItemId?: string | null;
+  ratings?: BookRating[];
+  seriesNotes?: SeriesCharacterNote[];
 }
 
 const SNAPSHOT_KEY_PREFIX = 'audiostream:offline:snapshot:';

@@ -7,17 +7,19 @@ interface CatalogCardProps {
   onClick: () => void;
   onSelectAuthor?: (author: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
+  personalRating?: number | null;
 }
 
 /**
  * Universal catalog book card displaying cover art, subtle green inLibrary checkmark,
- * GraphicAudio badge, and interactive author/series links.
+ * GraphicAudio badge, personal star rating, and interactive author/series links.
  */
 export function CatalogCard({
   book,
   onClick,
   onSelectAuthor,
   onSelectSeries,
+  personalRating = null,
 }: CatalogCardProps) {
   const primaryAuthor = book.authors[0];
   const primarySeries = book.series[0];
@@ -89,8 +91,24 @@ export function CatalogCard({
           {primarySeries.seq ? ` #${primarySeries.seq}` : ''}
         </button>
       )}
-      {(book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
-        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5">
+      {(personalRating != null || book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
+        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5 flex-wrap">
+          {personalRating != null && (
+            <span
+              className="inline-flex items-center gap-0.5 text-amber-400 font-semibold"
+              aria-label={`Your rating: ${personalRating} out of 5 stars`}
+              title={`Your rating: ${personalRating}/5`}
+            >
+              <Star
+                className="w-3 h-3 fill-amber-400 text-amber-400"
+                aria-hidden="true"
+              />
+              <span>{personalRating}/5</span>
+            </span>
+          )}
+          {personalRating != null && (book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
+            <span aria-hidden="true">·</span>
+          )}
           {book.rating != null && (
             <span className="inline-flex items-center gap-0.5">
               <Star

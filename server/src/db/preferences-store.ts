@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   isThemeMode,
+  type PlayerToolbarAction,
   type SleepTimerPreferences,
   type AudioProcessingPreferences,
   type UserPreferences,
@@ -25,6 +26,7 @@ interface PreferencesRow {
   auto_finish_near_end: number;
   sleep_timer_json: string | null;
   audio_processing_json: string | null;
+  player_toolbar_json: string | null;
   updated_at: number;
 }
 
@@ -36,7 +38,7 @@ export class PreferencesStore {
 
   get(userId: string): UserPreferences {
     const stmt = this.db.prepare(
-      `SELECT user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, sleep_timer_json, audio_processing_json, updated_at
+      `SELECT user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, sleep_timer_json, audio_processing_json, player_toolbar_json, updated_at
        FROM user_preferences
        WHERE user_id = ?`
     );
@@ -56,6 +58,9 @@ export class PreferencesStore {
       ...(row.audio_processing_json && {
         audioProcessing: JSON.parse(row.audio_processing_json) as AudioProcessingPreferences,
       }),
+      ...(row.player_toolbar_json && {
+        playerToolbarActions: JSON.parse(row.player_toolbar_json) as PlayerToolbarAction[],
+      }),
       updatedAt: row.updated_at,
     };
   }
@@ -74,13 +79,14 @@ export class PreferencesStore {
       autoFinishNearEnd: patch.autoFinishNearEnd ?? current.autoFinishNearEnd,
       sleepTimer: patch.sleepTimer ?? current.sleepTimer,
       audioProcessing: patch.audioProcessing ?? current.audioProcessing,
+      playerToolbarActions: patch.playerToolbarActions ?? current.playerToolbarActions,
       updatedAt,
     };
 
     const stmt = this.db.prepare(
       `INSERT INTO user_preferences (
-         user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, sleep_timer_json, audio_processing_json, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, sleep_timer_json, audio_processing_json, player_toolbar_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
          theme = excluded.theme,
          default_speed = excluded.default_speed,
@@ -89,6 +95,7 @@ export class PreferencesStore {
          auto_finish_near_end = excluded.auto_finish_near_end,
          sleep_timer_json = excluded.sleep_timer_json,
          audio_processing_json = excluded.audio_processing_json,
+         player_toolbar_json = excluded.player_toolbar_json,
          updated_at = excluded.updated_at`
     );
     stmt.run(
@@ -100,9 +107,41 @@ export class PreferencesStore {
       next.autoFinishNearEnd === false ? 0 : 1,
       next.sleepTimer ? JSON.stringify(next.sleepTimer) : null,
       next.audioProcessing ? JSON.stringify(next.audioProcessing) : null,
+      next.playerToolbarActions ? JSON.stringify(next.playerToolbarActions) : null,
       next.updatedAt
     );
 
     return next;
+  }
+
+  replace(userId: string, next: UserPreferences): UserPreferences {
+    const stmt = this.db.prepare(
+      `INSERT INTO user_preferences (
+         user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, sleep_timer_json, audio_processing_json, player_toolbar_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         theme = excluded.theme,
+         default_speed = excluded.default_speed,
+         skip_forward_seconds = excluded.skip_forward_seconds,
+         skip_back_seconds = excluded.skip_back_seconds,
+         auto_finish_near_end = excluded.auto_finish_near_end,
+         sleep_timer_json = excluded.sleep_timer_json,
+         audio_processing_json = excluded.audio_processing_json,
+         player_toolbar_json = excluded.player_toolbar_json,
+         updated_at = excluded.updated_at`
+    );
+    stmt.run(
+      userId,
+      next.theme,
+      next.defaultSpeed,
+      next.skipForwardSeconds,
+      next.skipBackSeconds,
+      next.autoFinishNearEnd === false ? 0 : 1,
+      next.sleepTimer ? JSON.stringify(next.sleepTimer) : null,
+      next.audioProcessing ? JSON.stringify(next.audioProcessing) : null,
+      next.playerToolbarActions ? JSON.stringify(next.playerToolbarActions) : null,
+      next.updatedAt
+    );
+    return this.get(userId);
   }
 }

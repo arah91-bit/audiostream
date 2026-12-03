@@ -7,13 +7,16 @@ import {
   Mic,
   Tag,
   User,
+  Users,
 } from 'lucide-react';
 import {
   sortCatalogBooks,
   type CatalogBook,
   type CatalogCollectionType,
   type CatalogSortOption,
+  type SeriesCharacterNote,
 } from '@audiostream/shared';
+import { SeriesCharacterGlossary } from './SeriesCharacterGlossary';
 
 interface Props {
   type: CatalogCollectionType;
@@ -23,6 +26,8 @@ interface Props {
   error: string | null;
   onBack: () => void;
   renderCard: (book: CatalogBook) => ReactNode;
+  seriesNotes?: SeriesCharacterNote[];
+  onSeriesNotesChanged?: (seriesName: string, notes: SeriesCharacterNote[]) => void;
 }
 
 const COLLECTION_META: Record<
@@ -59,13 +64,17 @@ export function CatalogCollectionView({
   error,
   onBack,
   renderCard,
+  seriesNotes,
+  onSeriesNotesChanged,
 }: Props) {
   const [sort, setSort] = useState<CatalogSortOption>('featured');
+  const [showGlossary, setShowGlossary] = useState(false);
   const sortSelectId = useId();
   const meta = COLLECTION_META[type];
 
   useEffect(() => {
     setSort('featured');
+    setShowGlossary(false);
   }, [type, name]);
 
   const sortedItems = useMemo(
@@ -107,6 +116,22 @@ export function CatalogCollectionView({
             </div>
           </div>
 
+          {type === 'series' && (
+            <button
+              type="button"
+              aria-expanded={showGlossary}
+              onClick={() => setShowGlossary((open) => !open)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer shrink-0 transition ${
+                showGlossary
+                  ? 'bg-[var(--accent-soft)] border-[var(--accent)]/50 text-[var(--accent)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" aria-hidden="true" />
+              Character Glossary
+            </button>
+          )}
+
           {!loading && !error && items.length > 1 && (
             <div className="flex items-center gap-2 shrink-0">
               <label
@@ -134,6 +159,14 @@ export function CatalogCollectionView({
           )}
         </div>
       </header>
+
+      {type === 'series' && showGlossary && (
+        <SeriesCharacterGlossary
+          seriesName={name}
+          cachedNotes={seriesNotes}
+          onNotesChanged={onSeriesNotesChanged}
+        />
+      )}
 
       {loading ? (
         <div className="flex justify-center py-16">
