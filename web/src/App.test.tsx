@@ -13,6 +13,7 @@ import type {
   UserPreferences,
 } from '@audiostream/shared';
 import { App } from './App';
+import { enqueueOfflineMutation, setLastKnownUser, writeOfflineSnapshot } from './offline/offlineStore';
 
 function makeHomeFeed(): HomeFeed {
   return {
@@ -2194,5 +2195,59 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       await screen.findByRole('heading', { name: 'Macmillan Audio' })
     ).toBeInTheDocument();
     expect(screen.getByText('Publisher Catalog')).toBeInTheDocument();
+  });
+});
+
+
+it('keeps the last listener’s downloads available during expiry and uploads pending progress after sign-in', async () => {
+  const listener = { id: 'u1', username: 'alice', type: 'user' };
+  const book = makeHomeFeed().discoverRows[0].items[0];
+  await setLastKnownUser(listener);
+  await writeOfflineSnapshot(listener.id, {
+    downloads: [{
+      libraryItemId: 'item-1',
+      book: { ...book, title: 'Offline audiobook' },
+      session: makePlaybackSession(),
+      trackUrls: [],
+      totalBytes: 123,
+      downloadedAt: 1,
+    }],
+  });
+  enqueueOfflineMutation(listener.id, {
+    id: 'offline-position', type: 'playback_progress', libraryItemId: 'item-1',
+    sessionId: 'offline-item-1', currentTime: 1200,
+    timeListened: 60, duration: 3600, timestamp: 1000,
+  });
+  const { fetchMock } = stubApiFetch();
+  const base = fetchMock.getMockImplementation()!;
+  let signedIn = false;
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url === '/api/auth/me' && !signedIn) return Response.json({}, { status: 401 });
+    if (url === '/api/auth/login') {
+      signedIn = true;
+      return Response.json({ user: listener });
+    }
+    if (url === '/api/items/item-1/progress' && signedIn) return Response.json({ ok: true });
+    if (url === '/api/sync' && signedIn) {
+      const { preferences, queue } = JSON.parse(String(init?.body));
+      return Response.json({ preferences, queue, saved: [], syncedAt: 2000 });
+    }
+    return base(url, init);
+  });
+
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: 'Settings' }));
+  expect(await screen.findByText('Offline audiobook')).toBeInTheDocument();
+  expect(fetchMock.mock.calls.some(([url]) => url === '/api/items/item-1/progress')).toBe(false);
+  await user.click(screen.getByRole('button', { name: 'Sign in to reconnect' }));
+  await user.type(screen.getByPlaceholderText('Username'), 'alice');
+  await user.type(screen.getByPlaceholderText('Password'), 'example');
+  await user.click(screen.getByRole('button', { name: 'Sign In' }));
+
+  await waitFor(() => {
+    const upload = fetchMock.mock.calls.find(([url]) => url === '/api/items/item-1/progress');
+    expect(upload).toBeDefined();
+    expect(JSON.parse(String(upload?.[1]?.body))).toMatchObject({ changedAt: 1000, currentTime: 1200 });
   });
 });

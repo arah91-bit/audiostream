@@ -77,6 +77,7 @@ export interface OfflineSnapshot {
   preferences: UserPreferences | null;
   downloads: StoredOfflineDownloadRecord[];
   lastPlayedItemId?: string | null;
+  playbackPositions?: Record<string, { currentTime: number; changedAt: number; lastUpdate: number }>;
 }
 
 const { IDB_NAME, IDB_STORE, SNAPSHOT_KEY_PREFIX } = offlineStorage;
@@ -156,6 +157,14 @@ export function getLastKnownUser(): AuthUser | null {
   }
 }
 
+export function wasExplicitlySignedOut(): boolean {
+  try {
+    return localStorage.getItem(LAST_USER_KEY) === 'null';
+  } catch {
+    return false;
+  }
+}
+
 export async function setLastKnownUser(user: AuthUser | null): Promise<void> {
   // A newly signed-in listener renders only after the service worker can see
   // their identity. Sign-out clears the relaunch identity immediately.
@@ -164,7 +173,7 @@ export async function setLastKnownUser(user: AuthUser | null): Promise<void> {
     if (user) {
       localStorage.setItem(LAST_USER_KEY, JSON.stringify(user));
     } else {
-      localStorage.removeItem(LAST_USER_KEY);
+      localStorage.setItem(LAST_USER_KEY, 'null');
     }
   } catch {
     // Ignore storage errors
@@ -241,6 +250,10 @@ export function enqueueOfflineMutation(
   mutation: OfflineMutation
 ): OfflineMutation[] {
   const existing = readOfflineMutations(userId);
+  if (mutation.type === 'playback_progress' && existing.some(
+    (previous) => previous.type === 'playback_progress' &&
+      previous.libraryItemId === mutation.libraryItemId && previous.timestamp > mutation.timestamp
+  )) return existing;
   // Coalesce repeated playback_progress for the same libraryItemId
   const filtered =
     mutation.type === 'playback_progress'

@@ -29,7 +29,7 @@ import {
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
-import { api, formatDuration, formatTimestamp } from './api';
+import { api, ApiError, SESSION_EXPIRED_EVENT, formatDuration, formatTimestamp } from './api';
 import { AudioPlayer, type ActivePlaybackState, type AudioPlayerControls } from './components/AudioPlayer';
 import { BookDetailModal } from './components/BookDetailModal';
 import { CatalogCollectionView } from './components/CatalogCollectionView';
@@ -48,6 +48,7 @@ import {
 import {
   enqueueOfflineMutation,
   getLastKnownUser,
+  wasExplicitlySignedOut,
   isOfflineOrNetworkError,
   LAST_USER_KEY,
   readOfflineMutations,
@@ -140,24 +141,36 @@ export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [needsSignIn, setNeedsSignIn] = useState(false);
+  const [showSignIn, setShowSignIn] = useState(false);
 
   async function activateListener(listener: AuthUser | null) {
     await setLastKnownUser(listener);
     setUser(listener);
+    setNeedsSignIn(false);
+    setShowSignIn(false);
   }
 
   useEffect(() => {
     let cancelled = false;
     async function checkIdentity() {
+      if (wasExplicitlySignedOut()) {
+        setAuthChecked(true);
+        return;
+      }
+      const cachedListener = getLastKnownUser();
       let listener: AuthUser | null;
+      let expired = false;
       try {
         listener = (await api.me()).user;
       } catch (err) {
-        listener = isOfflineOrNetworkError(err) ? getLastKnownUser() : null;
+        listener = cachedListener;
+        expired = err instanceof ApiError && err.status === 401;
       }
       if (cancelled) return;
-      await setLastKnownUser(listener);
+      if (listener) await setLastKnownUser(listener);
       if (cancelled) return;
+      setNeedsSignIn(expired);
       setUser(listener);
       setAuthChecked(true);
     }
@@ -165,12 +178,17 @@ export function App() {
       if (event.key !== LAST_USER_KEY) return;
       cancelled = true;
       setUser(getLastKnownUser());
+      setNeedsSignIn(false);
+      setShowSignIn(false);
       setAuthChecked(true);
     }
+    const sessionExpired = () => setNeedsSignIn(true);
+    window.addEventListener(SESSION_EXPIRED_EVENT, sessionExpired);
     window.addEventListener('storage', syncIdentity);
     void checkIdentity();
     return () => {
       cancelled = true;
+      window.removeEventListener(SESSION_EXPIRED_EVENT, sessionExpired);
       window.removeEventListener('storage', syncIdentity);
     };
   }, []);
@@ -191,14 +209,23 @@ export function App() {
     );
   }
 
-  if (!user) {
-    return <LoginView onSuccess={(listener) => void activateListener(listener)} />;
+  if (!user || showSignIn) {
+    return <LoginView onSuccess={(listener) => void activateListener(listener)}
+      onCancel={user ? () => setShowSignIn(false) : undefined} />;
   }
 
-  return <ListenerApp key={user.id} user={user} onLogout={() => void handleLogout()} />;
+  return <ListenerApp key={user.id} user={user} onLogout={() => void handleLogout()}
+    needsSignIn={needsSignIn} onSignIn={() => setShowSignIn(true)} />;
 }
 
-function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
+function ListenerApp({
+  user, onLogout, needsSignIn, onSignIn,
+}: {
+  user: AuthUser;
+  onLogout: () => void;
+  needsSignIn: boolean;
+  onSignIn: () => void;
+}) {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [preferences, setPreferences] = useState<UserPreferences>(
     makeDefaultPreferences
@@ -351,8 +378,12 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
     []
   );
 
+  const applyReconciledPosition = useCallback((itemId: string, currentTime: number) => {
+    playerControls.current?.applyPosition(itemId, currentTime);
+  }, []);
+
   const performReconnectSync = useCallback(async () => {
-    if (!user) return;
+    if (needsSignIn) return;
     setSyncingPrefs(true);
     try {
       const reconciled = await flushOfflineSync({
@@ -364,6 +395,7 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
           updatedAt: queueUpdatedAt,
         },
         saved: savedItems,
+        applyPosition: applyReconciledPosition,
       });
       setPreferences(reconciled.preferences);
       applyTheme(reconciled.preferences.theme);
@@ -372,12 +404,15 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
       setQueueUpdatedAt(reconciled.queue.updatedAt);
       setSavedItems(withoutDismissedGrabs(reconciled.saved));
       setPendingSyncCount(readOfflineMutations(user.id).length);
+      const feed = await api.home();
+      setHome(feed);
+      void writeOfflineSnapshot(user.id, { home: feed });
     } catch {
       // Will retry on next reconnect or manual sync
     } finally {
       setSyncingPrefs(false);
     }
-  }, [user, preferences, queueUpdatedAt, savedItems, withoutDismissedGrabs]);
+  }, [user, preferences, queueUpdatedAt, savedItems, withoutDismissedGrabs, needsSignIn, applyReconciledPosition]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -422,18 +457,20 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
 
     setPendingSyncCount(pending.length);
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (needsSignIn || navigator.onLine === false) {
       setLoadingHome(false);
       return;
     }
 
     setLoadingHome(true);
+    let pendingSync = Promise.resolve();
     if (pending.length > 0) {
-      void flushOfflineSync({
+      pendingSync = flushOfflineSync({
         userId: user.id,
         preferences: snap.preferences ?? preferences,
         queue: snap.queue,
         saved: cachedSaved,
+        applyPosition: applyReconciledPosition,
       })
         .then((reconciled) => {
           setPreferences(reconciled.preferences);
@@ -466,8 +503,7 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
         })
         .catch(() => {});
     }
-    api
-      .home()
+    void pendingSync.then(() => api.home())
       .then((feed) => {
         setHome(feed);
         void writeOfflineSnapshot(user.id, { home: feed });
@@ -794,7 +830,7 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
       setPreferences(res.preferences);
       applyTheme(res.preferences.theme);
     } catch (err) {
-      if (user && isOfflineOrNetworkError(err)) {
+      if (isOfflineOrNetworkError(err) || (err instanceof ApiError && (err.status === 401 || err.status >= 500))) {
         const next = enqueueOfflineMutation(user.id, {
           id: `pref-${now}`,
           type: 'preferences',
@@ -901,7 +937,7 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
       );
     };
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false && user) {
+    if (needsSignIn || navigator.onLine === false) {
       const offlineSession = getOfflinePlaybackSession(user.id, itemId);
       if (offlineSession) {
         launchSession(offlineSession);
@@ -1369,9 +1405,8 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
     currentTime: number;
     timeListened: number;
     duration: number;
+    timestamp: number;
   }) {
-    if (!user) return;
-    const now = Date.now();
     const next = enqueueOfflineMutation(user.id, {
       id: `prog-${info.libraryItemId}`,
       type: 'playback_progress',
@@ -1380,7 +1415,7 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
       currentTime: info.currentTime,
       timeListened: info.timeListened,
       duration: info.duration,
-      timestamp: now,
+      timestamp: info.timestamp,
     });
     setPendingSyncCount(next.length);
   }
@@ -1790,6 +1825,14 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
       style={{ paddingBottom: `calc(${session ? 148 : 88}px + env(safe-area-inset-bottom))` }}
     >
       <main inert={playerExpanded} className="max-w-5xl mx-auto px-4 pt-[calc(env(safe-area-inset-top)+1rem)] space-y-6">
+        {needsSignIn && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] p-3 text-sm">
+            <span>You can keep listening to downloads.</span>
+            <button type="button" onClick={onSignIn} className="font-semibold text-[var(--accent)]">
+              Sign in to reconnect
+            </button>
+          </div>
+        )}
         {catalogView ? (
           <CatalogCollectionView
             type={catalogView.type}
@@ -2035,6 +2078,7 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
                 selectedBook.defaultEdition.libraryItemId)
           }
           downloadProgress={downloadProgress}
+          listenerId={user.id}
           onProgressUpdated={() => void refreshHome()}
         />
       )}

@@ -18,10 +18,19 @@ export interface AbsUserProgress {
 
 export interface AbsLoginResult {
   token: string;
+  refreshToken?: string;
   user: AuthUser;
 }
 
+function parseLogin(data: { user: AuthUser & { token?: string; accessToken?: string; refreshToken?: string } }): AbsLoginResult {
+  const { id, username, type, accessToken, token, refreshToken } = data.user;
+  const credential = accessToken ?? token;
+  if (!credential || !id) throw new Error('Invalid Audiobookshelf login response');
+  return { token: credential, refreshToken, user: { id, username, type } };
+}
+
 export interface AbsProgressUpdate {
+  lastUpdate?: number;
   isFinished?: boolean;
   currentTime?: number;
   duration?: number;
@@ -205,23 +214,38 @@ export class AbsClient {
   async login(username: string, password: string): Promise<AbsLoginResult> {
     const res = await fetch(`${this.baseUrl}/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-return-tokens': 'true' },
       body: JSON.stringify({ username, password }),
     });
     if (!res.ok) {
       throw new Error(`ABS login failed (${res.status})`);
     }
-    const data = (await res.json()) as {
-      user: { id: string; username: string; type: string; token: string };
-    };
-    return {
-      token: data.user.token,
-      user: {
-        id: data.user.id,
-        username: data.user.username,
-        type: data.user.type,
-      },
-    };
+    return parseLogin(await res.json());
+  }
+
+  async refreshSession(refreshToken: string): Promise<AbsLoginResult | null> {
+    const response = await fetch(`${this.baseUrl}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'x-refresh-token': refreshToken },
+    });
+    if (response.status === 401 || response.status === 403) return null;
+    if (!response.ok) throw new Error(`ABS session refresh failed (${response.status})`);
+    return parseLogin(await response.json());
+  }
+
+  async sessionIsValid(token: string): Promise<boolean> {
+    const response = await fetch(`${this.baseUrl}/api/me`, { headers: this.headers(token) });
+    if (response.status === 401 || response.status === 403) return false;
+    if (!response.ok) throw new Error(`ABS session verification failed (${response.status})`);
+    return true;
+  }
+
+  async logout(refreshToken: string): Promise<void> {
+    await fetch(`${this.baseUrl}/logout`, {
+      method: 'POST',
+      headers: { 'x-refresh-token': refreshToken },
+      signal: AbortSignal.timeout(3000),
+    });
   }
 
   async getMeProgress(token: string): Promise<Map<string, AbsUserProgress>> {
@@ -452,11 +476,12 @@ export class AbsClient {
     timeListened: number,
     duration: number
   ): Promise<void> {
-    await fetch(`${this.baseUrl}/api/session/${sessionId}/sync`, {
+    const res = await fetch(`${this.baseUrl}/api/session/${encodeURIComponent(sessionId)}/sync`, {
       method: 'POST',
       headers: this.headers(token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ currentTime, timeListened, duration }),
     });
+    if (!res.ok) throw new Error(`ABS session sync failed (${res.status})`);
   }
 
   async fetchCover(token: string, itemId: string): Promise<Response> {
@@ -480,6 +505,16 @@ export class AbsClient {
     return fetch(`${this.baseUrl}/api/items/${itemId}/file/${ino}`, {
       headers,
     });
+  }
+
+  async getItemProgress(token: string, itemId: string): Promise<AbsUserProgress | null> {
+    const res = await fetch(
+      `${this.baseUrl}/api/me/progress/${encodeURIComponent(itemId)}`,
+      { headers: this.headers(token) }
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`ABS progress fetch failed (${res.status})`);
+    return (await res.json()) as AbsUserProgress;
   }
 
   async updateProgress(

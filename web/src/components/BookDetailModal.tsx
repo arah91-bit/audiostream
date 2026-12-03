@@ -37,6 +37,7 @@ function formatReleaseDate(value: string): string {
 
 interface Props {
   book: CatalogBook;
+  listenerId?: string;
   initialEdition?: Edition;
   activeGrab: GrabJob | null;
   onClose: () => void;
@@ -65,6 +66,7 @@ interface Props {
 
 export function BookDetailModal({
   book,
+  listenerId,
   initialEdition,
   activeGrab,
   onClose,
@@ -133,11 +135,11 @@ export function BookDetailModal({
     setProgressError(null);
     try {
       if (action === 'finish') {
-        await api.markFinished(resolvedItemId);
+        await api.markFinished(resolvedItemId, Date.now(), listenerId);
         setProgressNotice('Marked as finished');
         onProgressUpdated?.(resolvedItemId, { isFinished: true });
       } else {
-        await api.resetProgress(resolvedItemId);
+        await api.resetProgress(resolvedItemId, Date.now(), listenerId);
         setProgressNotice('Progress reset');
         onProgressUpdated?.(resolvedItemId, { isFinished: false });
       }

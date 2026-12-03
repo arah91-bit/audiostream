@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
+import type { ReconcilePlaybackProgress } from '../services/playback-progress.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 
 async function proxyAudioStream(
@@ -60,7 +61,8 @@ export function registerPlayerRoutes(
   app: FastifyInstance,
   abs: AbsClient,
   config: AppConfig,
-  savedStore?: SavedStore
+  savedStore: SavedStore | undefined,
+  reconcile: ReconcilePlaybackProgress
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -106,21 +108,30 @@ export function registerPlayerRoutes(
 
   app.post<{
     Params: { sessionId: string };
-    Body: { currentTime?: number; timeListened?: number; duration?: number };
+    Body: { currentTime?: number; timeListened?: number; duration?: number; itemId?: string; changedAt?: number };
   }>(
     '/api/player/session/:sessionId/sync',
     { preHandler: requireAuth },
-    async (request) => {
-      const { currentTime = 0, timeListened = 0, duration = 0 } =
+    async (request, reply) => {
+      const { currentTime = 0, timeListened = 0, duration = 0, itemId, changedAt } =
         request.body ?? {};
-      await abs.syncSession(
-        request.session!.absToken,
-        request.params.sessionId,
-        currentTime,
-        timeListened,
-        duration
+      const session = request.session!;
+      const write = () => abs.syncSession(
+        session.absToken, request.params.sessionId, currentTime, timeListened, duration
       );
-      return { ok: true };
+      try {
+        if (changedAt !== undefined) {
+          if (!itemId || !Number.isSafeInteger(changedAt) || changedAt <= 0) {
+            return reply.code(400).send({ error: 'Invalid playback change' });
+          }
+          return { ok: true, ...await reconcile(session, itemId, changedAt, write) };
+        }
+        await write();
+        return { ok: true };
+      } catch (err) {
+        request.log.error(err, 'Failed to sync ABS playback session');
+        return reply.code(502).send({ error: 'Failed to sync playback session' });
+      }
     }
   );
 

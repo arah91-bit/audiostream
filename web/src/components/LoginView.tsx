@@ -5,9 +5,10 @@ import { api } from '../api';
 
 interface Props {
   onSuccess: (user: AuthUser) => void;
+  onCancel?: () => void;
 }
 
-export function LoginView({ onSuccess }: Props) {
+export function LoginView({ onSuccess, onCancel }: Props) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -86,6 +87,11 @@ export function LoginView({ onSuccess }: Props) {
           >
             {loading ? 'Signing in…' : 'Sign In'}
           </button>
+          {onCancel && (
+            <button type="button" onClick={onCancel} className="w-full text-sm text-zinc-300">
+              Continue offline
+            </button>
+          )}
         </form>
       </div>
     </div>

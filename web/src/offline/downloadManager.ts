@@ -220,23 +220,25 @@ export function getOfflinePlaybackSession(
   const record = snap.downloads.find((d) => d.libraryItemId === libraryItemId);
   if (!record) return null;
 
-  // Prefer latest queued offline progress, then home continueListening snapshot
-  const mutations = readOfflineMutations(userId);
-  const queuedProgress = mutations.find(
-    (m) =>
-      m.type === 'playback_progress' && m.libraryItemId === libraryItemId
-  );
-  const homeMatch = snap.home?.continueListening.find(
+  const accepted = snap.playbackPositions?.[libraryItemId];
+  const pending = readOfflineMutations(userId)
+    .filter((mutation) => 'libraryItemId' in mutation && mutation.libraryItemId === libraryItemId)
+    .sort((a, b) => b.timestamp - a.timestamp)[0];
+  const homeProgress = snap.home?.continueListening.find(
     (item) => item.id === libraryItemId
-  );
-  const currentTime =
-    queuedProgress && queuedProgress.type === 'playback_progress'
-      ? queuedProgress.currentTime
-      : (homeMatch?.progress?.currentTime ?? record.session.currentTime);
+  )?.progress;
+  let currentTime = (accepted && accepted.lastUpdate >= (homeProgress?.lastUpdate ?? 0))
+    ? accepted.currentTime
+    : homeProgress?.currentTime ?? record.session.currentTime;
+  if (pending && pending.timestamp > (accepted?.changedAt ?? 0)) {
+    if (pending.type === 'playback_progress') currentTime = pending.currentTime;
+    if (pending.type === 'reset_progress') currentTime = 0;
+    if (pending.type === 'mark_finished') currentTime = record.session.duration;
+  }
 
   return {
     ...record.session,
-    sessionId: record.session.sessionId || `offline-${libraryItemId}`,
+    sessionId: `offline-${libraryItemId}`,
     currentTime,
   };
 }

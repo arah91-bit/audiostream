@@ -36,6 +36,20 @@ describe('offline playback progress sync', () => {
     localStorage.clear();
   });
 
+  it('uploads the original playback change time and keeps the authoritative position', async () => {
+    enqueue('item-1', 80, 100);
+    const rewind = { currentTime: 60, duration: 100, lastUpdate: 300, isFinished: false };
+    const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/sync') return syncResponse();
+      return Response.json({ ok: true, applied: false, position: rewind, changedAt: 200 });
+    });
+    const applyPosition = vi.fn();
+    await flushOfflineSync({ ...params, applyPosition });
+    expect(JSON.parse(String(requests.mock.calls[0][1]?.body)).changedAt).toBe(100);
+    expect(applyPosition).toHaveBeenCalledWith('item-1', 60);
+    expect(readOfflineMutations(userId)).toEqual([]);
+  });
+
   it('delivers the newer position on the next flush after a delayed response', async () => {
     enqueue('item-1', 150, 100);
     const positions: number[] = [];
