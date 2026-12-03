@@ -74,6 +74,11 @@ export const api = {
     jsonFetch<{ version: string }>('/api/version', { signal }),
   ownerConfiguration: (signal: AbortSignal) =>
     jsonFetch<ConfigurationView>('/api/owner/configuration', { signal }),
+  listOwnerAudiobookLibraries: (absUrl: string, absApiKey: string) =>
+    jsonFetch<{ libraries: { id: string; name: string }[] }>('/api/owner/configuration/audiobookshelf/libraries', {
+      method: 'POST',
+      body: JSON.stringify({ absUrl, absApiKey }),
+    }),
   updateOwnerConfiguration: (settings: Record<string, string>) =>
     jsonFetch<ConfigurationView>('/api/owner/configuration', {
       method: 'PATCH',

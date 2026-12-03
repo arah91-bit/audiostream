@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { listAudiobookLibraries } from '../lib/audiobookshelf-connection.js';
 import QRCode from 'qrcode';
 import { ConfigurationError, type InstallationConfiguration } from '../lib/installation-configuration.js';
 import { makeOwnerGuard, type OwnerAccess } from '../lib/owner-access.js';
@@ -16,6 +17,21 @@ export function registerOwnerConfigurationRoutes(
     const image = await QRCode.toBuffer(listenerUrl, { type: 'png' });
     return reply.type('image/png').send(image);
   });
+  app.post<{ Body: { absUrl?: string; absApiKey?: string } }>(
+    '/api/owner/configuration/audiobookshelf/libraries',
+    { preHandler, bodyLimit: 16_384 },
+    async (request, reply) => {
+      try {
+        const libraries = await listAudiobookLibraries(
+          request.body?.absUrl, request.body?.absApiKey, configuration.snapshot(),
+        );
+        return { libraries };
+      } catch (error) {
+        if (!(error instanceof ConfigurationError)) throw error;
+        return reply.code(400).send({ error: error.message });
+      }
+    },
+  );
   app.patch('/api/owner/configuration', { preHandler, bodyLimit: 128_000 }, async (request, reply) => {
     try {
       await configuration.update(request.body);

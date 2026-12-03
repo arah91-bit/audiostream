@@ -52,7 +52,7 @@ AudioStream applies a valid file edit while it is running. If an edit fails vali
 
 ## Connect Audiobookshelf
 
-In the owner dashboard, enter the Audiobookshelf URL as seen by the AudioStream container and the audiobook library ID. The library ID is the part after `/library/` in the Audiobookshelf web address when you open that library. Use an Audiobookshelf API key for a user who can read the selected library. AudioStream uses that key to verify the connection when you save and to check its status afterward. Listeners use their own Audiobookshelf accounts for playback and progress.
+In the owner dashboard, enter the Audiobookshelf URL as seen by the AudioStream container and an API key. Click **Find libraries**, choose the audiobook library by name, then click **Verify and save Audiobookshelf**. Use an Audiobookshelf API key for a user who can read the selected library. AudioStream uses that key to verify the connection when you save and to check its status afterward. Listeners use their own Audiobookshelf accounts for playback and progress.
 
 From the Docker host, add `absUrl` and `absLibraryId` to `/app/data/config.json` in the mounted data directory. Add `absApiKey` to `/app/data/secrets.json` and restrict it to the account running AudioStream (`chmod 600`). Keep other entries in both JSON objects.
 
@@ -69,7 +69,7 @@ From the Docker host, add `absUrl` and `absLibraryId` to `/app/data/config.json`
 }
 ```
 
-The selected library must contain audiobooks. If verification fails, check the file and setting reported in the dashboard or in `docker compose logs audiostream`.
+For file setup, use the selected library’s `id` from Audiobookshelf’s `GET /api/libraries` response, authenticated with the same API key as a bearer token. The selected library must contain audiobooks. If verification fails, check the file and setting reported in the dashboard or in `docker compose logs audiostream`.
 
 ## Connect Spokarr
 
