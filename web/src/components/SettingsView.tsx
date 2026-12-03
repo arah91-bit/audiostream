@@ -34,7 +34,6 @@ interface SettingsViewProps {
   storageUsage?: {
     totalBytes: number;
     downloadCount: number;
-    quotaBytes: number | null;
   };
   isOnline?: boolean;
   pendingSyncCount?: number;
@@ -292,9 +291,6 @@ export function SettingsView({
               )}{' '}
               used across {downloads.length}{' '}
               {downloads.length === 1 ? 'book' : 'books'}
-              {storageUsage?.quotaBytes
-                ? ` · ${formatBytes(storageUsage.quotaBytes)} quota`
-                : ''}
             </p>
           </div>
         </div>

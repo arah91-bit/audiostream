@@ -1,6 +1,14 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
-import type { CatalogBook, SearchCatalogResponse } from '@audiostream/shared';
+import {
+  parseCatalogSortOption,
+  sortCatalogBooks,
+  type CatalogBook,
+  type GenreCatalogResponse,
+  type NarratorCatalogResponse,
+  type PublisherCatalogResponse,
+  type SearchCatalogResponse,
+} from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
@@ -11,7 +19,11 @@ import {
   TtlCache,
 } from '../lib/pagination.js';
 import {
+  dedupeAbsItems,
   filterAuthorCatalogInputs,
+  filterGenreCatalogInputs,
+  filterNarratorCatalogInputs,
+  filterPublisherCatalogInputs,
   filterSeriesCatalogInputs,
   mergeAndAnnotateCatalog,
   sortSeriesCatalogBooks,
@@ -37,7 +49,9 @@ export function registerLibraryRoutes(
     return { ok: true };
   });
 
-  app.get<{ Querystring: { q?: string; offset?: string; limit?: string } }>(
+  app.get<{
+    Querystring: { q?: string; offset?: string; limit?: string; sort?: string };
+  }>(
     '/api/search',
     { preHandler: requireAuth },
     async (request): Promise<SearchCatalogResponse> => {
@@ -46,6 +60,7 @@ export function registerLibraryRoutes(
 
       const token = request.session!.absToken;
       const pagination = parsePaginationParams(request.query);
+      const sort = parseCatalogSortOption(request.query?.sort);
       const allItems = await searchCache.getOrLoad(`${token}:${q}`, async () => {
         const t0 = Date.now();
         let absErr: string | null = null;
@@ -78,7 +93,8 @@ export function registerLibraryRoutes(
         return items;
       });
 
-      return paginateItems(allItems, pagination);
+      const sortedItems = sortCatalogBooks(allItems, sort);
+      return paginateItems(sortedItems, pagination);
     }
   );
 
@@ -132,6 +148,118 @@ export function registerLibraryRoutes(
       );
       const items = sortSeriesCatalogBooks(merged, series);
       return { series, items };
+    }
+  );
+
+  app.get<{ Params: { name: string } }>(
+    '/api/narrators/:name',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const narrator = request.params.name.trim();
+      if (!narrator) {
+        return reply.code(400).send({ error: 'Narrator name is required' });
+      }
+
+      const token = request.session!.absToken;
+      const [absSearchRaw, absLibraryRaw, spokarrRaw, progressMap] =
+        await Promise.all([
+          abs.searchLibrary(token, narrator).catch(() => []),
+          abs.getLibraryItems?.(token).catch(() => []) ?? Promise.resolve([]),
+          spokarr.search(narrator, 100).catch(() => []),
+          abs.getMeProgress(token).catch(() => new Map()),
+        ]);
+
+      const absAll = dedupeAbsItems([...absSearchRaw, ...absLibraryRaw]);
+      const filtered = filterNarratorCatalogInputs(narrator, spokarrRaw, absAll);
+      const items = mergeAndAnnotateCatalog(
+        filtered.spokarr,
+        filtered.abs,
+        progressMap,
+        absAll
+      );
+      const response: NarratorCatalogResponse = { narrator, items };
+      return response;
+    }
+  );
+
+  app.get<{ Params: { name: string } }>(
+    '/api/publishers/:name',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const publisher = request.params.name.trim();
+      if (!publisher) {
+        return reply.code(400).send({ error: 'Publisher name is required' });
+      }
+
+      const token = request.session!.absToken;
+      const [absSearchRaw, absLibraryRaw, spokarrRaw, progressMap] =
+        await Promise.all([
+          abs.searchLibrary(token, publisher).catch(() => []),
+          abs.getLibraryItems?.(token).catch(() => []) ?? Promise.resolve([]),
+          spokarr.search(publisher, 100).catch(() => []),
+          abs.getMeProgress(token).catch(() => new Map()),
+        ]);
+
+      const absAll = dedupeAbsItems([...absSearchRaw, ...absLibraryRaw]);
+      const filtered = filterPublisherCatalogInputs(
+        publisher,
+        spokarrRaw,
+        absAll
+      );
+      const items = mergeAndAnnotateCatalog(
+        filtered.spokarr,
+        filtered.abs,
+        progressMap,
+        absAll
+      );
+      const response: PublisherCatalogResponse = { publisher, items };
+      return response;
+    }
+  );
+
+  app.get<{ Params: { name: string } }>(
+    '/api/genres/:name',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const genre = request.params.name.trim();
+      if (!genre) {
+        return reply.code(400).send({ error: 'Genre name is required' });
+      }
+
+      const token = request.session!.absToken;
+      const [spokarrByGenre, absSearchRaw, absLibraryRaw, progressMap] =
+        await Promise.all([
+          spokarr.search('', 250, { genre }).catch(() => []),
+          abs.searchLibrary(token, genre).catch(() => []),
+          abs.getLibraryItems?.(token).catch(() => []) ?? Promise.resolve([]),
+          abs.getMeProgress(token).catch(() => new Map()),
+        ]);
+
+      const absAll = dedupeAbsItems([...absSearchRaw, ...absLibraryRaw]);
+      const absMatchedGenre = filterGenreCatalogInputs(genre, [], absAll).abs;
+
+      let spokarrItems = spokarrByGenre;
+      if (spokarrItems.length === 0) {
+        const fallbackRaw = await spokarr.search(genre, 100).catch(() => []);
+        const filteredFallback = filterGenreCatalogInputs(
+          genre,
+          fallbackRaw,
+          []
+        ).spokarr;
+        const anyHasGenreMeta = fallbackRaw.some(
+          (b) => (b.genres?.length ?? 0) > 0 || (b.categories?.length ?? 0) > 0
+        );
+        spokarrItems = anyHasGenreMeta ? filteredFallback : fallbackRaw;
+      }
+
+      const items = mergeAndAnnotateCatalog(
+        spokarrItems,
+        absMatchedGenre,
+        progressMap,
+        absAll
+      );
+      const response: GenreCatalogResponse = { genre, items };
+      return response;
     }
   );
 
