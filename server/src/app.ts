@@ -46,10 +46,6 @@ export async function buildApp(
   const db = options.db ?? openDatabase(config.dbPath);
   const app = Fastify({ logger: options.logger ?? false });
 
-  app.addHook('onClose', async () => {
-    db.close();
-  });
-
   await app.register(cookie);
 
   const abs = options.abs ?? new AbsClient(config.absUrl, config.absLibraryId);
@@ -66,6 +62,10 @@ export async function buildApp(
     options.grabPollIntervalMs,
     abs
   );
+  app.addHook('onClose', async () => {
+    orchestrator.close();
+    db.close();
+  });
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
   const savedStore = new SavedStore(db);
