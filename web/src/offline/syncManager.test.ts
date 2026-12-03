@@ -1,0 +1,116 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { enqueueOfflineMutation, readOfflineMutations } from './offlineStore';
+import { flushOfflineSync } from './syncManager';
+
+const userId = 'progress-test';
+const preferences = {
+  theme: 'dark' as const,
+  defaultSpeed: 1,
+  skipForwardSeconds: 30,
+  skipBackSeconds: 15,
+  updatedAt: 0,
+};
+const queue = { items: [], overridden: false, updatedAt: 0 };
+const params = { userId, preferences, queue, saved: [] };
+
+function enqueue(libraryItemId: string, currentTime: number, timestamp: number) {
+  enqueueOfflineMutation(userId, {
+    id: `prog-${libraryItemId}`,
+    type: 'playback_progress',
+    libraryItemId,
+    sessionId: `offline-${libraryItemId}`,
+    currentTime,
+    timeListened: 25,
+    duration: 3600,
+    timestamp,
+  });
+}
+
+function syncResponse() {
+  return Response.json({ preferences, queue, saved: [], syncedAt: 300 });
+}
+
+describe('offline playback progress sync', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it('delivers the newer position on the next flush after a delayed response', async () => {
+    enqueue('item-1', 150, 100);
+    const positions: number[] = [];
+    let respond!: (response: Response) => void;
+    const delayedResponse = new Promise<Response>((resolve) => {
+      respond = resolve;
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/sync') return syncResponse();
+      const { currentTime } = JSON.parse(String(init?.body));
+      positions.push(currentTime);
+      return currentTime === 150 ? delayedResponse : Response.json({ ok: true });
+    });
+
+    const first = flushOfflineSync(params);
+    enqueue('item-1', 175, 100);
+    respond(Response.json({ ok: true }));
+    await first;
+    await flushOfflineSync(params);
+
+    expect(positions).toEqual([150, 175]);
+    expect(readOfflineMutations(userId)).toEqual([]);
+  });
+
+  it('retains newer work across overlapping reconnect attempts', async () => {
+    enqueue('item-1', 150, 100);
+    let remotePosition = 0;
+    let finishFirstWrite!: () => void;
+    const firstWrite = new Promise<void>((resolve) => {
+      finishFirstWrite = resolve;
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/sync') return syncResponse();
+      const { currentTime } = JSON.parse(String(init?.body));
+      if (currentTime === 150) await firstWrite;
+      remotePosition = currentTime;
+      return Response.json({ ok: true });
+    });
+
+    const first = flushOfflineSync(params);
+    enqueue('item-1', 175, 250);
+    const second = flushOfflineSync(params);
+    finishFirstWrite();
+    await Promise.all([first, second]);
+    await flushOfflineSync(params);
+
+    expect(remotePosition).toBe(175);
+    expect(readOfflineMutations(userId)).toEqual([]);
+  });
+
+  it('retries failed progress without resending successful updates after reconciliation fails', async () => {
+    enqueue('item-1', 150, 100);
+    enqueue('item-2', 200, 100);
+    let firstAttempt = true;
+    const successfulItems: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/sync') {
+        return firstAttempt ? Response.json({}, { status: 502 }) : syncResponse();
+      }
+      if (url === '/api/items/item-2/progress' && firstAttempt) {
+        return Response.json({}, { status: 502 });
+      }
+      successfulItems.push(String(url));
+      return Response.json({ ok: true });
+    });
+
+    await expect(flushOfflineSync(params)).rejects.toThrow();
+    expect(readOfflineMutations(userId)).toMatchObject([
+      { libraryItemId: 'item-2', currentTime: 200 },
+    ]);
+
+    firstAttempt = false;
+    await flushOfflineSync(params);
+
+    expect(successfulItems).toEqual(['/api/items/item-1/progress', '/api/items/item-2/progress']);
+    expect(readOfflineMutations(userId)).toEqual([]);
+  });
+});

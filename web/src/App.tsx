@@ -1125,7 +1125,12 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
         prev.flatMap((item) => {
           if (item.id !== book.id) return [item];
           if (item.unstartedGrab) {
-            return [{ ...item, isBookmarked: false, updatedAt: now }];
+            return [{
+              ...item,
+              isBookmarked: false,
+              bookmarkUpdatedAt: now,
+              updatedAt: now,
+            }];
           }
           return [];
         })
@@ -1168,7 +1173,13 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
       if (existing) {
         return prev.map((item) =>
           item.id === book.id
-            ? { ...item, book, isBookmarked: true, updatedAt: now }
+            ? {
+                ...item,
+                book,
+                isBookmarked: true,
+                bookmarkUpdatedAt: now,
+                updatedAt: now,
+              }
             : item
         );
       }
@@ -1177,6 +1188,7 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
           id: book.id,
           book,
           isBookmarked: true,
+          bookmarkUpdatedAt: now,
           unstartedGrab: null,
           savedAt: now,
           updatedAt: now,
@@ -1396,6 +1408,8 @@ function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void 
                       }
                     : item.book,
                 unstartedGrab: job,
+                bookmarkUpdatedAt:
+                  item.bookmarkUpdatedAt ?? (item.isBookmarked ? item.updatedAt : undefined),
                 updatedAt: now,
               }
             : item
