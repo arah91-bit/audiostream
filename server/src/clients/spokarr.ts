@@ -76,8 +76,8 @@ class SpokarrSession {
     return this.baseUrl === baseUrl && this.adminUser === adminUser && this.adminPass === adminPass;
   }
 
-  private async ensureSession(signal: AbortSignal, force = false): Promise<void> {
-    if (this.sessionCookie && !force) return;
+  private async ensureSession(signal: AbortSignal): Promise<void> {
+    if (this.sessionCookie) return;
     if (this.loginPromise) return this.loginPromise;
 
     this.loginPromise = (async () => {
@@ -94,6 +94,7 @@ class SpokarrSession {
           password: this.adminPass,
         }),
       });
+      void res.body?.cancel().catch(() => {});
       if (!res.ok) {
         throw new SpokarrHttpError(res.status, `Spokarr service login failed (${res.status})`);
       }
@@ -136,15 +137,14 @@ class SpokarrSession {
       headers,
     });
 
+    if (res.ok) return (await res.json()) as T;
+
+    void res.body?.cancel().catch(() => {});
     if (res.status === 401 && !retried) {
-      await this.ensureSession(signal, true);
+      if (this.sessionCookie === headers.Cookie) this.sessionCookie = null;
       return this.request<T>(path, init, signal, true);
     }
-
-    if (!res.ok) {
-      throw new SpokarrHttpError(res.status, `Spokarr API request failed (${res.status})`);
-    }
-    return (await res.json()) as T;
+    throw new SpokarrHttpError(res.status, `Spokarr API request failed (${res.status})`);
   }
 
   getBook(asin: string): Promise<SpokarrBook & { request?: SpokarrRequest | null }> {
