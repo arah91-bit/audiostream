@@ -1509,6 +1509,92 @@ describe('AudioPlayer Now Playing sheet', () => {
       screen.getByRole('button', { name: 'Play' })
     ).toBeInTheDocument();
   });
+
+  it('opens Car Mode and Gesture Mode from Now Playing with Quick Bookmark and Screen Wake Lock lifecycle', async () => {
+    const sentinel = Object.assign(new EventTarget(), {
+      released: false,
+      type: 'screen' as const,
+      onrelease: null,
+      release: vi.fn(async () => {
+        sentinel.released = true;
+      }),
+    });
+    const requestWakeLock = vi.fn().mockResolvedValue(sentinel);
+    Object.defineProperty(navigator, 'wakeLock', {
+      configurable: true,
+      value: { request: requestWakeLock },
+    });
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/items/item-1/bookmarks' && init?.method === 'POST') {
+        return Response.json({
+          bookmark: {
+            libraryItemId: 'item-1',
+            createdAt: 100,
+            ...JSON.parse(String(init.body)),
+          },
+        });
+      }
+      return Response.json({ ok: true });
+    });
+
+    const player = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1300 })}
+        preferences={makePreferences({ skipBackSeconds: 10, skipForwardSeconds: 45, defaultSpeed: 1.5 })}
+        expanded
+        autoPlay={false}
+        onClose={vi.fn()}
+      />
+    );
+    const audio = player.container.querySelector('audio')!;
+    fireEvent.loadedMetadata(audio);
+
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Car mode' }));
+      });
+
+      expect(screen.getByRole('dialog', { name: 'Car Mode' })).toBeInTheDocument();
+      expect(requestWakeLock).toHaveBeenCalledWith('screen');
+      expect(screen.getByText('1.5x Speed')).toBeInTheDocument();
+      expect(screen.getByText('Sleep: Off')).toBeInTheDocument();
+
+      // Quick Bookmark from Car Mode posts AudioBookmark at currentTime
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Quick bookmark' }));
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/items/item-1/bookmarks',
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.stringContaining('"time":1300'),
+        })
+      );
+      expect(screen.getByRole('status')).toHaveTextContent(/Bookmark saved at 21:40/i);
+
+      // Forward skip from Car Mode seeks audio
+      fireEvent.click(screen.getByRole('button', { name: 'Forward 45 seconds' }));
+      expect(audio.currentTime).toBe(1345);
+
+      // Switch to Gesture Mode and swipe left to rewind 10s
+      fireEvent.click(screen.getByRole('button', { name: 'Gestures' }));
+      const surface = screen.getByTestId('gesture-surface');
+      fireEvent.touchStart(surface, { touches: [{ clientX: 260, clientY: 300 }] });
+      fireEvent.touchEnd(surface, { changedTouches: [{ clientX: 120, clientY: 300 }] });
+      expect(audio.currentTime).toBe(1335);
+
+      // Exit Car Mode releases wake lock and returns to Now Playing
+      fireEvent.click(screen.getByRole('button', { name: 'Exit Car Mode' }));
+      expect(screen.queryByRole('dialog', { name: 'Car Mode' })).not.toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: 'Now Playing' })).toBeInTheDocument();
+      expect(sentinel.release).toHaveBeenCalledTimes(1);
+    } finally {
+      player.unmount();
+      Reflect.deleteProperty(navigator, 'wakeLock');
+      fetchMock.mockRestore();
+    }
+  });
 });
 
 describe('AudioPlayer smart auto-rewind on resume', () => {
