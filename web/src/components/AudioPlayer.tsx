@@ -2,10 +2,12 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type Hls from 'hls.js';
 import {
   Bookmark,
+  BookmarkPlus,
   Car,
   CheckCircle2,
   ChevronDown,
   Download,
+  FileText,
   ListMusic,
   ListOrdered,
   Loader2,
@@ -22,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_SLEEP_TIMER_PREFERENCES,
+  catalogBookKey,
   isAtPlaybackEnd,
   HLS_MIME_TYPE,
   parseSeriesLabel,
@@ -49,9 +52,12 @@ import { bookAudioOverride, DEFAULT_AUDIO_PROCESSING_PREFERENCES } from '../audi
 import { getPlaybackAudioGraph } from '../playbackAudioGraph';
 import type { ResolvedTheme } from '../theme';
 import { AudioProcessingSettings as AudioProcessingSettingsPanel } from './AudioProcessingSettings';
+import { AudioBookmarkRow } from './AudioBookmarkRow';
+import { BookNotes, bookNoteId } from './BookNotes';
 import type { ActivePlaybackState } from './BottomNav';
 import { CarModeView } from './CarModeView';
 import { PlayQueueList } from './PlayQueueList';
+import { useBookmarkPreview } from './useBookmarkPreview';
 import { useSleepTimer } from './useSleepTimer';
 import {
   usePlaybackSessionSync,
@@ -60,6 +66,7 @@ import {
 
 interface Props {
   session: PlaybackSession;
+  book?: CatalogBook | null;
   liveUpdate?: Extract<ListeningEvent, { type: 'progress' | 'resync' }>;
   onClose: () => void;
   autoPlay?: boolean;
@@ -111,6 +118,7 @@ function shouldAutoFinish(session: PlaybackSession, time: number) {
 
 export function AudioPlayer({
   session: requestedSession,
+  book,
   liveUpdate,
   onClose,
   autoPlay = true,
@@ -175,6 +183,8 @@ export function AudioPlayer({
 
   const [showChapters, setShowChapters] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
+  const [showNotes, setShowNotes] = useState(false);
+  const bookmarkPreview = useBookmarkPreview(session.tracks, expanded && showBookmarks);
   const [showQueue, setShowQueue] = useState(false);
   const [showCarMode, setShowCarMode] = useState(false);
   const [queueSearchQuery, setQueueSearchQuery] = useState('');
@@ -185,6 +195,9 @@ export function AudioPlayer({
   const [bookmarkError, setBookmarkError] = useState<string | null>(null);
   const [bookmarkTitle, setBookmarkTitle] = useState('');
   const [bookmarkSaving, setBookmarkSaving] = useState(false);
+  const [quickBookmarkNotice, setQuickBookmarkNotice] = useState<string | null>(null);
+  const creatingBookmarkRef = useRef(false);
+  const loadingBookmarkChangesRef = useRef<Map<number, AudioBookmark | null> | null>(null);
   const [showSpeedPicker, setShowSpeedPicker] = useState(false);
   const [showSleepPicker, setShowSleepPicker] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -229,14 +242,24 @@ export function AudioPlayer({
 
   useEffect(() => {
     setShowBookmarks(false);
+    setShowNotes(false);
     setBookmarks([]);
     setBookmarkTitle('');
     setBookmarkError(null);
+    setQuickBookmarkNotice(null);
   }, [session.libraryItemId]);
+
+  useEffect(() => {
+    if (!quickBookmarkNotice) return;
+    const timeout = window.setTimeout(() => setQuickBookmarkNotice(null), 2800);
+    return () => window.clearTimeout(timeout);
+  }, [quickBookmarkNotice]);
 
   useEffect(() => {
     if (!showBookmarks) return;
     let cancelled = false;
+    const changes = new Map<number, AudioBookmark | null>();
+    loadingBookmarkChangesRef.current = changes;
     setBookmarksLoading(true);
     setBookmarkError(null);
 
@@ -244,7 +267,12 @@ export function AudioPlayer({
       .listBookmarks(session.libraryItemId)
       .then((data) => {
         if (!cancelled) {
-          setBookmarks(data.bookmarks);
+          const byTime = new Map(data.bookmarks.map((bookmark) => [bookmark.time, bookmark]));
+          for (const [time, bookmark] of changes) {
+            if (bookmark) byTime.set(time, bookmark);
+            else byTime.delete(time);
+          }
+          setBookmarks([...byTime.values()].sort((a, b) => a.time - b.time));
         }
       })
       .catch((err) => {
@@ -255,34 +283,38 @@ export function AudioPlayer({
         }
       })
       .finally(() => {
-        if (!cancelled) setBookmarksLoading(false);
+        if (!cancelled) {
+          loadingBookmarkChangesRef.current = null;
+          setBookmarksLoading(false);
+        }
       });
 
     return () => {
       cancelled = true;
+      loadingBookmarkChangesRef.current = null;
     };
   }, [showBookmarks, session.libraryItemId]);
 
-  async function createBookmarkAtCurrentTime(
-    title?: string
-  ): Promise<AudioBookmark | null> {
-    if (bookmarkSaving) return null;
-    const time = Math.max(0, globalTime);
-    const resolvedTitle =
-      title?.trim() || `Bookmark at ${formatTimestamp(time)}`;
+  function recordBookmarkChange(time: number, bookmark: AudioBookmark | null) {
+    loadingBookmarkChangesRef.current?.set(time, bookmark);
+    setBookmarks((previous) => {
+      const others = previous.filter((entry) => entry.time !== time);
+      return bookmark ? [...others, bookmark].sort((a, b) => a.time - b.time) : others;
+    });
+  }
+
+  async function createBookmark(title: string, time: number): Promise<AudioBookmark | null> {
+    if (creatingBookmarkRef.current) return null;
+    creatingBookmarkRef.current = true;
     setBookmarkSaving(true);
     setBookmarkError(null);
     try {
       const { bookmark } = await api.createBookmark(
         session.libraryItemId,
-        resolvedTitle,
+        title.trim() || `Bookmark at ${formatTimestamp(time)}`,
         time
       );
-      setBookmarks((prev) =>
-        [...prev.filter((b) => b.time !== bookmark.time), bookmark].sort(
-          (a, b) => a.time - b.time
-        )
-      );
+      recordBookmarkChange(bookmark.time, bookmark);
       return bookmark;
     } catch (err) {
       setBookmarkError(
@@ -290,29 +322,52 @@ export function AudioPlayer({
       );
       return null;
     } finally {
+      creatingBookmarkRef.current = false;
       setBookmarkSaving(false);
     }
   }
 
+  async function createQuickBookmark(): Promise<AudioBookmark | null> {
+    if (creatingBookmarkRef.current) return null;
+    const audio = audioRef.current;
+    const liveTime = audio && activeTrack && audio.readyState >= audio.HAVE_METADATA &&
+      pendingSeekRef.current === null && !audio.seeking
+      ? activeTrack.startOffset + audio.currentTime
+      : globalTime;
+    setQuickBookmarkNotice(null);
+    const saved = await createBookmark('', Math.max(0, liveTime));
+    setQuickBookmarkNotice(saved ? 'Bookmark saved' : 'Could not save bookmark');
+    return saved;
+  }
+
   const handleCreateBookmark = async (e: React.FormEvent) => {
     e.preventDefault();
-    const created = await createBookmarkAtCurrentTime(bookmarkTitle);
-    if (created) {
-      setBookmarkTitle('');
-    }
+    if (await createBookmark(bookmarkTitle, Math.max(0, globalTime))) setBookmarkTitle('');
   };
 
   const handleDeleteBookmark = async (time: number) => {
     setBookmarkError(null);
     try {
       await api.deleteBookmark(session.libraryItemId, time);
-      setBookmarks((prev) => prev.filter((b) => b.time !== time));
+      recordBookmarkChange(time, null);
     } catch (err) {
       setBookmarkError(
         err instanceof Error ? err.message : 'Failed to delete bookmark'
       );
     }
   };
+
+  async function handleRenameBookmark(time: number, title: string): Promise<boolean> {
+    setBookmarkError(null);
+    try {
+      const { bookmark } = await api.renameBookmark(session.libraryItemId, time, title);
+      recordBookmarkChange(time, bookmark);
+      return true;
+    } catch (err) {
+      setBookmarkError(err instanceof Error ? err.message : 'Failed to rename bookmark');
+      return false;
+    }
+  }
 
   const activeTrackIndex = useMemo(() => {
     const idx = session.tracks.findIndex(
@@ -984,6 +1039,12 @@ export function AudioPlayer({
             }}
           />
 
+          {quickBookmarkNotice && (
+            <div role="status" aria-label="Quick Bookmark" className="absolute bottom-8 left-1/2 z-30 -translate-x-1/2 rounded-full bg-[var(--bg-surface-elevated)] px-4 py-2 text-center text-xs shadow-lg">
+              {quickBookmarkNotice}
+            </div>
+          )}
+
           <div className="relative z-10 flex items-center justify-between px-5 py-4">
             <button
               onClick={() => setExpanded(false)}
@@ -992,7 +1053,7 @@ export function AudioPlayer({
             >
               <ChevronDown className="w-6 h-6" />
             </button>
-            <span className="text-xs font-medium uppercase tracking-widest text-[var(--text-secondary)]">
+            <span className="text-center text-[10px] sm:text-xs font-medium uppercase tracking-widest text-[var(--text-secondary)]">
               Now Playing
             </span>
             <div className="flex items-center gap-1 -mr-2">
@@ -1047,6 +1108,7 @@ export function AudioPlayer({
                 onClick={() => {
                   setShowChapters(false);
                   setShowBookmarks(false);
+                  setShowNotes(false);
                   setShowQueue((s) => !s);
                 }}
                 className="relative p-2 cursor-pointer"
@@ -1073,6 +1135,7 @@ export function AudioPlayer({
                 onClick={() => {
                   setShowChapters(false);
                   setShowQueue(false);
+                  setShowNotes(false);
                   setShowBookmarks((s) => !s);
                 }}
                 className="p-2 cursor-pointer"
@@ -1084,9 +1147,26 @@ export function AudioPlayer({
                 <Bookmark className="w-5 h-5" />
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setShowBookmarks(false);
                   setShowQueue(false);
+                  setShowChapters(false);
+                  setShowNotes((show) => !show);
+                }}
+                style={{ color: showNotes ? ambient.primary : 'var(--text-secondary)' }}
+                className="p-2 cursor-pointer"
+                aria-label="Notes"
+                aria-expanded={showNotes}
+                title="Notes"
+              >
+                <FileText aria-hidden="true" className="w-5 h-5" />
+              </button>
+              <button
+                onClick={() => {
+                  setShowBookmarks(false);
+                  setShowQueue(false);
+                  setShowNotes(false);
                   setShowChapters((s) => !s);
                 }}
                 className="p-2 cursor-pointer"
@@ -1239,6 +1319,13 @@ export function AudioPlayer({
             </div>
           ) : showBookmarks ? (
             <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
+              <audio
+                ref={bookmarkPreview.audioRef}
+                preload="none"
+                onTimeUpdate={bookmarkPreview.onTimeUpdate}
+                onEnded={bookmarkPreview.onEnded}
+                onError={bookmarkPreview.onError}
+              />
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
                   Bookmarks ({bookmarks.length})
@@ -1274,6 +1361,7 @@ export function AudioPlayer({
               {bookmarkError && (
                 <p className="text-xs text-red-400">{bookmarkError}</p>
               )}
+              {bookmarkPreview.error && <p role="alert" className="text-xs text-red-400">{bookmarkPreview.error}</p>}
 
               {bookmarksLoading ? (
                 <p className="text-xs text-[var(--text-secondary)] py-4 text-center">
@@ -1285,41 +1373,39 @@ export function AudioPlayer({
                 </p>
               ) : (
                 <div className="space-y-1.5">
-                  {bookmarks.map((bm) => (
-                    <div
-                      key={`${bm.libraryItemId}-${bm.time}`}
-                      className="rounded-xl bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] flex items-center gap-2 pr-2"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          seekToGlobal(bm.time);
-                          setShowBookmarks(false);
-                        }}
-                        className="flex-1 text-left px-4 py-3 flex items-center justify-between gap-3 cursor-pointer min-w-0"
-                      >
-                        <span className="text-sm font-medium truncate text-[var(--text-primary)]">
-                          {bm.title}
-                        </span>
-                        <span
-                          className="text-xs font-medium shrink-0"
-                          style={{ color: ambient.primary }}
-                        >
-                          {formatTimestamp(bm.time)}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteBookmark(bm.time)}
-                        aria-label={`Delete bookmark ${bm.title}`}
-                        className="p-2 text-[var(--text-secondary)] hover:text-red-400 cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                  {bookmarks.map((bookmark) => (
+                    <AudioBookmarkRow
+                      key={bookmark.time}
+                      bookmark={bookmark}
+                      chapter={session.chapters.find((chapter) => bookmark.time >= chapter.start && bookmark.time < chapter.end)}
+                      previewing={bookmarkPreview.time === bookmark.time}
+                      onPreview={() => bookmarkPreview.toggle(bookmark.time)}
+                      onJump={() => {
+                        bookmarkPreview.stop();
+                        seekToGlobal(bookmark.time);
+                        setShowBookmarks(false);
+                      }}
+                      onRename={(title) => handleRenameBookmark(bookmark.time, title)}
+                      onDelete={() => {
+                        if (bookmarkPreview.time === bookmark.time) bookmarkPreview.stop();
+                        void handleDeleteBookmark(bookmark.time);
+                      }}
+                    />
                   ))}
                 </div>
               )}
+            </div>
+          ) : showNotes ? (
+            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
+              <h3 className="text-sm font-semibold text-[var(--text-secondary)]">Notes</h3>
+              <BookNotes
+                key={session.libraryItemId}
+                bookId={book ? bookNoteId(book) : catalogBookKey(
+                  session.title,
+                  session.authors?.[0] ?? (session.authorName === 'Unknown Author' ? '' : session.authorName.split(',')[0]),
+                  `abs::${session.libraryItemId}`,
+                )}
+              />
             </div>
           ) : showChapters ? (
             <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-1.5">
@@ -1733,6 +1819,17 @@ export function AudioPlayer({
 
                   <button
                     type="button"
+                    onClick={() => void createQuickBookmark()}
+                    disabled={bookmarkSaving}
+                    aria-label="Quick Bookmark"
+                    title="Quick Bookmark"
+                    className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3 py-2 text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                  >
+                    <BookmarkPlus aria-hidden="true" className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => {
                       setShowAudioSettings(false);
                       setShowSpeedPicker(false);
@@ -1786,7 +1883,7 @@ export function AudioPlayer({
           onPreviousChapter={handlePreviousChapter}
           onNextChapter={handleNextChapter}
           onCycleSpeed={cycleCarModeSpeed}
-          onQuickBookmark={() => createBookmarkAtCurrentTime()}
+          onQuickBookmark={createQuickBookmark}
           onExit={() => setShowCarMode(false)}
         />
       )}

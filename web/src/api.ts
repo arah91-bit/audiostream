@@ -3,6 +3,7 @@ import type {
   AuthorCatalogResponse,
   AuthSessionsResponse,
   AuthUser,
+  BookNote,
   BrowseCategoryResponse,
   BrowseFeed,
   CatalogBook,
@@ -247,11 +248,24 @@ export const api = {
         body: JSON.stringify({ title, time }),
       }
     ),
+  renameBookmark: (itemId: string, time: number, title: string) =>
+    jsonFetch<{ bookmark: AudioBookmark }>(
+      `/api/items/${encodeURIComponent(itemId)}/bookmarks/${encodeURIComponent(String(time))}`,
+      { method: 'PATCH', body: JSON.stringify({ title }) }
+    ),
   deleteBookmark: (itemId: string, time: number) =>
     jsonFetch<{ ok: boolean }>(
       `/api/items/${encodeURIComponent(itemId)}/bookmarks/${encodeURIComponent(String(time))}`,
       { method: 'DELETE' }
     ),
+  getBookNote: (bookId: string, signal?: AbortSignal) =>
+    jsonFetch<{ note: BookNote | null }>(`/api/book-notes?bookId=${encodeURIComponent(bookId)}`, { signal }),
+  saveBookNote: (bookId: string, text: string) =>
+    jsonFetch<{ note: BookNote }>(`/api/book-notes?bookId=${encodeURIComponent(bookId)}`, {
+      method: 'PUT', body: JSON.stringify({ text }),
+    }),
+  deleteBookNote: (bookId: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/book-notes?bookId=${encodeURIComponent(bookId)}`, { method: 'DELETE' }),
   getQueue: () => jsonFetch<PlayQueueState>('/api/queue'),
   addToQueue: (
     book: CatalogBook,
