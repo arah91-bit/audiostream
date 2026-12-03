@@ -1,3 +1,5 @@
+export { catalogBookKey, normalizeKey, stripReleaseNoise } from './catalog-identity.js';
+
 export interface AuthSession {
   id: string;
   device: string;
@@ -56,6 +58,27 @@ export interface CatalogBook {
   editions: Edition[];
   /** Optional ABS user listening progress / completion state when inLibrary. */
   progress?: LibraryItem['progress'];
+}
+
+export function upcomingReleaseDate(book: CatalogBook, today: string): string | null {
+  const editions = book.editions.length ? book.editions : [book.defaultEdition];
+  let earliest: string | null = null;
+  for (const edition of editions) {
+    const release = edition.releaseDate;
+    if (!release || !/^\d{4}-\d{2}-\d{2}(?:$|T)/.test(release)) continue;
+    const date = release.slice(0, 10);
+    const parsed = Date.parse(date);
+    if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== date) continue;
+    if (earliest === null || date < earliest) earliest = date;
+  }
+  return earliest && earliest > today ? earliest : null;
+}
+
+export function canGrabSeriesBook(book: CatalogBook, today: string): boolean {
+  const asins = book.defaultEdition.asins;
+  return !book.inLibrary && !book.libraryItemId &&
+    asins.length > 0 && asins.every((asin) => /^[A-Z0-9]{10}$/i.test(asin)) &&
+    upcomingReleaseDate(book, today) === null;
 }
 
 export interface AuthorCatalogResponse {
@@ -523,6 +546,7 @@ export interface HomeFeed {
 }
 
 export type GrabJobStatus =
+  | 'queued'
   | 'searching'
   | 'downloading'
   | 'processing'
@@ -537,6 +561,7 @@ export interface GrabJob {
   progress: number;
   message: string | null;
   libraryItemId: string | null;
+  seriesGrabOrder?: number;
 }
 
 export interface Chapter {
@@ -659,6 +684,12 @@ export interface SavedBook {
   updatedAt: number;
 }
 
+export interface BookNote {
+  bookId: string;
+  text: string;
+  updatedAt: number;
+}
+
 export interface AudioBookmark {
   libraryItemId: string;
   title: string;
@@ -670,6 +701,10 @@ export interface BrowseCategory {
   id: string;
   label: string;
   query: string;
+}
+
+export function genreBrowseCategory(genre: string): BrowseCategory {
+  return { id: `genre:${genre}`, label: genre, query: genre };
 }
 
 export interface BrowseSection {

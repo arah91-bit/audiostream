@@ -1,12 +1,10 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertCircle,
   Bookmark,
   CheckCircle2,
   Download,
   HardDriveDownload,
   ListMusic,
-  Loader2,
   Pin,
   Play,
   Trash2,
@@ -17,7 +15,6 @@ import {
   matchesLibraryStatusFilter,
   sortLibraryItems,
   type CatalogBook,
-  type GrabJob,
   type OfflineDownloadRecord,
   type PlayQueueItem,
   type SavedBook,
@@ -30,6 +27,7 @@ import {
   type LibraryViewControls,
 } from '../libraryControls';
 import { formatBytes } from '../offline/downloadManager';
+import { GrabProgressBar, GrabStatusPill, isGrabInProgress } from './GrabProgress';
 import { LibraryControlsBar } from './LibraryControlsBar';
 import { PlayQueueList } from './PlayQueueList';
 
@@ -47,40 +45,6 @@ interface SavedViewProps {
   onRemoveFromQueue?: (bookId: string) => void;
   onClearQueue?: () => void;
   onRemoveDownload?: (libraryItemId: string) => void;
-}
-
-function GrabStatusPill({ grab }: { grab: GrabJob }) {
-  if (grab.status === 'ready') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500">
-        <CheckCircle2 className="w-3 h-3" />
-        Ready
-      </span>
-    );
-  }
-  if (grab.status === 'failed') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-red-500/15 border border-red-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-red-400">
-        <AlertCircle className="w-3 h-3" />
-        Failed
-      </span>
-    );
-  }
-  const label =
-    grab.status === 'processing'
-      ? 'Importing…'
-      : grab.status === 'downloading'
-        ? grab.progress > 0
-          ? `Downloading ${grab.progress}%`
-          : 'Downloading…'
-        : 'Searching…';
-
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] border border-[var(--accent)]/30 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
-      <Loader2 className="w-3 h-3 animate-spin" />
-      {label}
-    </span>
-  );
 }
 
 /**
@@ -146,10 +110,7 @@ export function SavedView({
           <div className="space-y-2.5">
             {grabItems.map((item) => {
               const grab = item.unstartedGrab!;
-              const inProgress =
-                grab.status === 'searching' ||
-                grab.status === 'downloading' ||
-                grab.status === 'processing';
+              const inProgress = isGrabInProgress(grab);
               return (
                 <div
                   key={`grab-${item.id}`}
@@ -197,22 +158,7 @@ export function SavedView({
                     )}
                   </div>
 
-                  {inProgress && (
-                    <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
-                      <div
-                        className="h-full bg-[var(--accent)] transition-all duration-300"
-                        style={{
-                          width: `${
-                            grab.status === 'searching'
-                              ? 12
-                              : grab.status === 'processing'
-                                ? 95
-                                : Math.max(15, grab.progress)
-                          }%`,
-                        }}
-                      />
-                    </div>
-                  )}
+                  {inProgress && <GrabProgressBar grab={grab} />}
                 </div>
               );
             })}

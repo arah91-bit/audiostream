@@ -1,21 +1,26 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   ArrowLeft,
   BookOpen,
   Building2,
   CheckCircle2,
+  Download,
   Loader2,
   Mic,
+  Play,
   Tag,
   User,
 } from 'lucide-react';
 import {
+  canGrabSeriesBook,
   getCatalogBookProgressRatio,
   isCatalogBookDownloaded,
   matchesLibraryStatusFilter,
   sortLibraryItems,
+  upcomingReleaseDate,
   type CatalogBook,
   type CatalogCollectionType,
+  type GrabJob,
 } from '@audiostream/shared';
 import { formatDuration } from '../api';
 import {
@@ -24,6 +29,7 @@ import {
   writeLibraryViewControls,
   type LibraryViewControls,
 } from '../libraryControls';
+import { GrabProgressBar, GrabStatusPill, isGrabInProgress } from './GrabProgress';
 import { LibraryControlsBar } from './LibraryControlsBar';
 
 interface Props {
@@ -36,6 +42,9 @@ interface Props {
   onBack: () => void;
   onSelectBook?: (book: CatalogBook) => void;
   renderCard: (book: CatalogBook) => ReactNode;
+  grabsByBookId?: Map<string, GrabJob>;
+  onGrabSeries?: (seriesTitle: string, bookIds?: string[]) => Promise<void> | void;
+  onPlayLibraryItem?: (itemId: string) => void;
 }
 
 const COLLECTION_META: Record<
@@ -74,18 +83,24 @@ export function CatalogCollectionView({
   onBack,
   onSelectBook,
   renderCard,
+  grabsByBookId,
+  onGrabSeries,
+  onPlayLibraryItem,
 }: Props) {
   const controlKey = `collection:${type}`;
   const [controls, setControls] = useState<LibraryViewControls>(() =>
     readLibraryViewControls(controlKey, DEFAULT_COLLECTION_VIEW_CONTROLS)
   );
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [submittingGrab, setSubmittingGrab] = useState(false);
   const meta = COLLECTION_META[type];
 
   useEffect(() => {
     setControls(
       readLibraryViewControls(controlKey, DEFAULT_COLLECTION_VIEW_CONTROLS)
     );
-  }, [controlKey]);
+    setSelectedIds(new Set());
+  }, [controlKey, name]);
 
   function updateControls(next: LibraryViewControls) {
     setControls(next);
@@ -102,6 +117,64 @@ export function CatalogCollectionView({
       getBook: (book) => book,
     });
   }, [items, controls, downloadedIds]);
+
+  const today = new Date(Date.now()).toISOString().slice(0, 10);
+
+  const isBookSelectable = useCallback(
+    (book: CatalogBook) => {
+      if (type !== 'series' || !onGrabSeries) return false;
+      if (!canGrabSeriesBook(book, today)) return false;
+      const grab = grabsByBookId?.get(book.id);
+      return !grab || grab.status === 'failed';
+    },
+    [type, onGrabSeries, today, grabsByBookId]
+  );
+
+  const missingBooks = useMemo(
+    () => (type === 'series' ? items.filter(isBookSelectable) : []),
+    [type, items, isBookSelectable]
+  );
+
+  const selectableIdSet = useMemo(
+    () => new Set(missingBooks.map((b) => b.id)),
+    [missingBooks]
+  );
+
+  const effectiveSelectedIds = useMemo(
+    () => [...selectedIds].filter((id) => selectableIdSet.has(id)),
+    [selectedIds, selectableIdSet]
+  );
+
+  const activeGrabCount = useMemo(() => {
+    if (type !== 'series' || !grabsByBookId) return 0;
+    return items.filter((book) => {
+      const grab = grabsByBookId.get(book.id);
+      return grab ? isGrabInProgress(grab) : false;
+    }).length;
+  }, [type, items, grabsByBookId]);
+
+  function toggleBookSelection(bookId: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(bookId)) {
+        next.delete(bookId);
+      } else {
+        next.add(bookId);
+      }
+      return next;
+    });
+  }
+
+  async function triggerSeriesGrab(bookIds?: string[]) {
+    if (!onGrabSeries || submittingGrab) return;
+    setSubmittingGrab(true);
+    try {
+      await onGrabSeries(name, bookIds);
+      setSelectedIds(new Set());
+    } finally {
+      setSubmittingGrab(false);
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -147,6 +220,59 @@ export function CatalogCollectionView({
         )}
       </header>
 
+      {type === 'series' &&
+        !loading &&
+        !error &&
+        onGrabSeries &&
+        (missingBooks.length > 0 || activeGrabCount > 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {effectiveSelectedIds.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={submittingGrab}
+                    onClick={() => void triggerSeriesGrab(effectiveSelectedIds)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-contrast)] px-3.5 py-2 text-xs font-bold shadow cursor-pointer hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    Grab Selected ({effectiveSelectedIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submittingGrab}
+                    onClick={() => setSelectedIds(new Set())}
+                    className="rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-3 py-2 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                  >
+                    Clear
+                  </button>
+                </>
+              )}
+              {missingBooks.length > 0 && (
+                <button
+                  type="button"
+                  disabled={submittingGrab}
+                  onClick={() => void triggerSeriesGrab()}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer transition disabled:opacity-50 ${
+                    effectiveSelectedIds.length > 0
+                      ? 'bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40'
+                      : 'bg-[var(--accent)] text-[var(--accent-contrast)] shadow hover:opacity-90'
+                  }`}
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  Grab All Missing ({missingBooks.length})
+                </button>
+              )}
+            </div>
+            {activeGrabCount > 0 && (
+              <span className="text-xs font-medium text-[var(--accent)]">
+                Grabbing {activeGrabCount}{' '}
+                {activeGrabCount === 1 ? 'book' : 'books'} in queue…
+              </span>
+            )}
+          </div>
+        )}
+
       {loading ? (
         <div className="flex justify-center py-16">
           <Loader2 className="w-7 h-7 animate-spin text-[var(--accent)]" />
@@ -185,9 +311,64 @@ export function CatalogCollectionView({
           }
         >
           {displayedItems.map((book) => {
+            const grab = type === 'series' ? grabsByBookId?.get(book.id) : undefined;
+            const selectable = isBookSelectable(book);
+            const isSelected = selectable && selectedIds.has(book.id);
+            const upcomingDate =
+              type === 'series' && !book.inLibrary && !book.libraryItemId
+                ? upcomingReleaseDate(book, today)
+                : null;
+
+            const grabSection = (
+              <>
+                {grab && (
+                  <div className="space-y-1.5 pt-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <GrabStatusPill grab={grab} />
+                      {grab.status === 'ready' &&
+                        grab.libraryItemId &&
+                        onPlayLibraryItem && (
+                          <button
+                            type="button"
+                            onClick={() => onPlayLibraryItem(grab.libraryItemId!)}
+                            aria-label={`Play ${book.title}`}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] px-2 py-0.5 text-[11px] font-bold cursor-pointer hover:opacity-90"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                            Play
+                          </button>
+                        )}
+                    </div>
+                    {isGrabInProgress(grab) && <GrabProgressBar grab={grab} />}
+                  </div>
+                )}
+                {!grab && upcomingDate && (
+                  <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                    Upcoming · {upcomingDate}
+                  </p>
+                )}
+              </>
+            );
+
             if (controls.layout === 'grid' || !onSelectBook) {
-              return <div key={book.id}>{renderCard(book)}</div>;
+              return (
+                <div key={book.id} className="relative space-y-2">
+                  {selectable && (
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleBookSelection(book.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Select ${book.title}`}
+                      className="absolute top-2 right-2 z-10 w-5 h-5 rounded accent-[var(--accent)] cursor-pointer shadow"
+                    />
+                  )}
+                  {renderCard(book)}
+                  {grabSection}
+                </div>
+              );
             }
+
             const progressRatio = getCatalogBookProgressRatio(book);
             const durationSec =
               book.progress?.duration && book.progress.duration > 0
@@ -200,61 +381,77 @@ export function CatalogCollectionView({
             const downloaded = isCatalogBookDownloaded(book, downloadedIds);
 
             return (
-              <button
+              <div
                 key={book.id}
-                type="button"
-                onClick={() => onSelectBook(book)}
-                className="w-full flex items-center gap-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 text-left hover:border-[var(--accent)]/40 transition cursor-pointer"
+                className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 space-y-2"
               >
-                <img
-                  src={book.coverUrl ?? '/icon.svg'}
-                  alt={book.title}
-                  className="w-14 h-14 rounded-xl object-cover bg-[var(--bg-surface-elevated)] shrink-0"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                      {book.title}
-                    </p>
-                    {book.inLibrary && (
-                      <CheckCircle2
-                        className="w-3.5 h-3.5 text-emerald-500 shrink-0"
-                        aria-label="In library"
-                      />
-                    )}
-                  </div>
-                  <p className="text-xs text-[var(--text-secondary)] truncate">
-                    {book.authors.join(', ') || 'Unknown Author'}
-                    {book.series[0]
-                      ? ` · ${book.series[0].title}${book.series[0].seq ? ` #${book.series[0].seq}` : ''}`
-                      : ''}
-                  </p>
-                  {(progressRatio > 0 || durationSec > 0 || downloaded) && (
-                    <div className="mt-1 space-y-1">
-                      {progressRatio > 0 && progressRatio < 1 && (
-                        <div className="h-1 w-full rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
-                          <div
-                            className="h-full bg-[var(--accent)]"
-                            style={{
-                              width: `${Math.round(progressRatio * 100)}%`,
-                            }}
+                <div className="flex items-center gap-3">
+                  {selectable && (
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleBookSelection(book.id)}
+                      aria-label={`Select ${book.title}`}
+                      className="w-4 h-4 rounded accent-[var(--accent)] cursor-pointer shrink-0"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onSelectBook(book)}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <img
+                      src={book.coverUrl ?? '/icon.svg'}
+                      alt={book.title}
+                      className="w-14 h-14 rounded-xl object-cover bg-[var(--bg-surface-elevated)] shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                          {book.title}
+                        </p>
+                        {book.inLibrary && (
+                          <CheckCircle2
+                            className="w-3.5 h-3.5 text-emerald-500 shrink-0"
+                            aria-label="In library"
                           />
+                        )}
+                      </div>
+                      <p className="text-xs text-[var(--text-secondary)] truncate">
+                        {book.authors.join(', ') || 'Unknown Author'}
+                        {book.series[0]
+                          ? ` · ${book.series[0].title}${book.series[0].seq ? ` #${book.series[0].seq}` : ''}`
+                          : ''}
+                      </p>
+                      {(progressRatio > 0 || durationSec > 0 || downloaded) && (
+                        <div className="mt-1 space-y-1">
+                          {progressRatio > 0 && progressRatio < 1 && (
+                            <div className="h-1 w-full rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
+                              <div
+                                className="h-full bg-[var(--accent)]"
+                                style={{
+                                  width: `${Math.round(progressRatio * 100)}%`,
+                                }}
+                              />
+                            </div>
+                          )}
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            {book.progress?.isFinished
+                              ? 'Finished'
+                              : remainingSec > 0
+                                ? `${formatDuration(remainingSec)} left`
+                                : durationSec > 0
+                                  ? formatDuration(durationSec)
+                                  : null}
+                            {downloaded ? ' · Downloaded' : ''}
+                          </p>
                         </div>
                       )}
-                      <p className="text-[11px] text-[var(--text-muted)]">
-                        {book.progress?.isFinished
-                          ? 'Finished'
-                          : remainingSec > 0
-                            ? `${formatDuration(remainingSec)} left`
-                            : durationSec > 0
-                              ? formatDuration(durationSec)
-                              : null}
-                        {downloaded ? ' · Downloaded' : ''}
-                      </p>
                     </div>
-                  )}
+                  </button>
                 </div>
-              </button>
+                {grabSection}
+              </div>
             );
           })}
         </div>
