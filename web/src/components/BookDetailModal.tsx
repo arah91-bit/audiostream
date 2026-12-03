@@ -368,12 +368,12 @@ export function BookDetailModal({
                   ) : isDownloaded ? (
                     <>
                       <CheckCircle2 className="w-4 h-4" />
-                      Downloaded
+                      Available offline
                     </>
                   ) : (
                     <>
                       <Download className="w-4 h-4" />
-                      Download
+                      {downloadProgress > 0 ? `Resume download (${downloadProgress}%)` : 'Download'}
                     </>
                   )}
                 </button>

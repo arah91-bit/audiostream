@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   HomeFeed,
   PlaybackSession,
@@ -10,6 +10,7 @@ import type {
   UserPreferences,
 } from '@audiostream/shared';
 import { App } from './App';
+import { createIndexedDb } from './test/indexedDb';
 
 function makeHomeFeed(): HomeFeed {
   return {
@@ -97,7 +98,9 @@ function setNavigatorOnline(online: boolean) {
 }
 
 describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
+  beforeEach(() => vi.stubGlobal('indexedDB', createIndexedDb()));
   afterEach(() => {
+    vi.unstubAllGlobals();
     setNavigatorOnline(true);
   });
 
@@ -444,7 +447,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole('button', { name: /^Downloaded$/i })
+        screen.getByRole('button', { name: /^Available offline$/i })
       ).toBeInTheDocument();
     });
 

@@ -13,11 +13,13 @@ async function proxyAudioStream(
   asAttachment: boolean
 ) {
   const range = request.headers.range;
+  const ifRange = request.headers['if-range'];
   const upstream = await abs.fetchAudioStream(
     request.session!.absToken,
     request.params.itemId,
     request.params.ino,
-    range
+    range,
+    typeof ifRange === 'string' ? ifRange : undefined
   );
 
   if (!upstream.ok && upstream.status !== 206) {

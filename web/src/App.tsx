@@ -41,6 +41,7 @@ import { SavedView } from './components/SavedView';
 import { SettingsView } from './components/SettingsView';
 import {
   downloadLibraryItem,
+  getPausedDownloadProgress,
   getOfflinePlaybackSession,
   getOfflineStorageEstimate,
   removeDownloadedItem,
@@ -1305,7 +1306,7 @@ function ListenerApp({
   }
 
   async function handleDownloadItem(itemId: string, book?: CatalogBook | null) {
-    if (!user) return;
+    if (!user || downloadingItemId) return;
     const matchingSession =
       session?.libraryItemId === itemId ? session : null;
     const sessionAuthors = matchingSession
@@ -1363,7 +1364,7 @@ function ListenerApp({
     };
 
     setDownloadingItemId(itemId);
-    setDownloadProgress(0);
+    setDownloadProgress(getPausedDownloadProgress(user.id, itemId));
     try {
       const record = await downloadLibraryItem(
         user.id,
@@ -1382,7 +1383,10 @@ function ListenerApp({
       setNotice(`Downloaded "${record.book.title}".`);
       setTimeout(() => setNotice(null), 2500);
     } catch {
-      setNotice('Failed to download audiobook for offline playback.');
+      const progress = getPausedDownloadProgress(user.id, itemId);
+      setNotice(progress > 0
+        ? `Download paused at ${progress}%. Resume when connected.`
+        : 'Failed to download audiobook for offline playback.');
       setTimeout(() => setNotice(null), 2500);
     } finally {
       setDownloadingItemId(null);
@@ -1392,10 +1396,14 @@ function ListenerApp({
 
   async function handleRemoveDownload(itemId: string) {
     if (!user) return;
-    const next = await removeDownloadedItem(user.id, itemId);
-    setDownloads(next);
-    void refreshStorageUsage(next);
-    setNotice('Removed offline download.');
+    try {
+      const next = await removeDownloadedItem(user.id, itemId);
+      setDownloads(next);
+      void refreshStorageUsage(next);
+      setNotice('Removed offline download.');
+    } catch {
+      setNotice('Could not remove the offline download.');
+    }
     setTimeout(() => setNotice(null), 2000);
   }
 
@@ -1819,6 +1827,8 @@ function ListenerApp({
   const [resumeItem, ...otherListening] = [...(home?.continueListening ?? [])]
     .sort((a, b) => (b.progress?.lastUpdate ?? 0) - (a.progress?.lastUpdate ?? 0));
 
+  const resolvedDownloadItemId = selectedBook?.libraryItemId ?? selectedBook?.defaultEdition.libraryItemId;
+
   return (
     <div
       className="min-h-dvh bg-[var(--bg-app)] text-[var(--text-primary)] transition-colors duration-200"
@@ -2077,7 +2087,11 @@ function ListenerApp({
               (selectedBook.libraryItemId ??
                 selectedBook.defaultEdition.libraryItemId)
           }
-          downloadProgress={downloadProgress}
+          downloadProgress={
+            downloadingItemId === resolvedDownloadItemId
+              ? downloadProgress
+              : resolvedDownloadItemId ? getPausedDownloadProgress(user.id, resolvedDownloadItemId) : 0
+          }
           listenerId={user.id}
           onProgressUpdated={() => void refreshHome()}
         />
@@ -2114,7 +2128,11 @@ function ListenerApp({
             (d) => d.libraryItemId === session.libraryItemId
           )}
           downloading={downloadingItemId === session.libraryItemId}
-          downloadProgress={downloadProgress}
+          downloadProgress={
+            downloadingItemId === session.libraryItemId
+              ? downloadProgress
+              : getPausedDownloadProgress(user.id, session.libraryItemId)
+          }
           onDownload={(id) => void handleDownloadItem(id)}
           onOfflineProgress={handleOfflineProgress}
           onClose={() => {

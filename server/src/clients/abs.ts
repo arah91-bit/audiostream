@@ -494,13 +494,15 @@ export class AbsClient {
     token: string,
     itemId: string,
     ino: string,
-    rangeHeader?: string
+    rangeHeader?: string,
+    ifRangeHeader?: string
   ): Promise<Response> {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
     };
     if (rangeHeader) {
       headers.Range = rangeHeader;
+      if (ifRangeHeader) headers['If-Range'] = ifRangeHeader;
     }
     return fetch(`${this.baseUrl}/api/items/${itemId}/file/${ino}`, {
       headers,
