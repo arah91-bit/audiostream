@@ -131,6 +131,12 @@ export function OwnerConfiguration() {
                 <a href={listenerUrl} className="break-all text-sm text-[var(--accent)] underline underline-offset-4">
                   {listenerUrl}
                 </a>
+                <a
+                  href={`audiostream://pair?url=${encodeURIComponent(listenerUrl)}`}
+                  className="block text-sm text-[var(--accent)] underline underline-offset-4"
+                >
+                  Open in AudioStream for Android
+                </a>
               </div>
             </div>
           )}
