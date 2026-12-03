@@ -49,10 +49,10 @@ describe('GET /api/home (app.inject)', () => {
         continueListening: [],
         recentlyAdded: [
           {
-            id: 'recent-1',
-            title: 'Should Not Appear',
+            id: 'abs-wok',
+            title: 'The Way of Kings',
             subtitle: null,
-            authorName: 'Author',
+            authorName: 'Brandon Sanderson',
             narratorName: null,
             seriesName: null,
             duration: 1200,
@@ -81,7 +81,7 @@ describe('GET /api/home (app.inject)', () => {
               abridged: false,
               region: 'us',
               release: '2010-08-31',
-              status: { state: 'available', absId: 'abs-wok' },
+              status: { state: 'available', absId: null },
             },
           ],
         },

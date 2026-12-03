@@ -64,6 +64,55 @@ function makeBook(): CatalogBook {
 }
 
 describe('player download proxy routes (app.inject)', () => {
+  it.each([false, true])('serves a negotiated HLS playlist and its segments for the signed-in listener, forcing transcoding: %s', async (forceTranscode) => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config });
+    apps.push(app);
+    const playlist = '#EXTM3U\n#EXTINF:6,\noutput-0.ts\n#EXT-X-ENDLIST';
+    let segmentRequested = false;
+    const upstream = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer token-user-1');
+      const path = new URL(url).pathname;
+      if (path === '/api/items/item-1/play') {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ supportedMimeTypes: ['audio/mpeg'], forceTranscode });
+        return Response.json({
+          id: 'hls-1', libraryItemId: 'item-1', duration: 3600, currentTime: 0,
+          audioTracks: [{ index: 1, startOffset: 0, duration: 3600, mimeType: 'application/vnd.apple.mpegurl', contentUrl: '/hls/hls-1/output.m3u8' }],
+        });
+      }
+      if (path === '/hls/hls-1/output.m3u8') return new Response(playlist);
+      expect(path).toBe('/hls/hls-1/output-0.ts');
+      if (!segmentRequested) {
+        segmentRequested = true;
+        return new Response(null, { status: 404 }); // The advertised segment is still transcoding
+      }
+      expect(new Headers(init?.headers).get('range')).toBe('bytes=1-2');
+      return new Response(Uint8Array.of(2, 3), { status: 206, headers: { 'content-range': 'bytes 1-2/3' } });
+    });
+    vi.stubGlobal('fetch', upstream);
+    const headers = { cookie: authCookie(config) };
+
+    const response = await app.inject({
+      method: 'POST', url: '/api/player/item-1/play', headers,
+      payload: { supportedMimeTypes: ['audio/mpeg'], forceTranscode },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const track = response.json<{ session: PlaybackSession }>().session.tracks[0];
+    expect(track).toMatchObject({ mimeType: 'application/vnd.apple.mpegurl', startOffset: 0 });
+    const denied = await app.inject({ url: track.streamUrl, headers: { cookie: authCookie(config, 'user-2') } });
+    expect(denied.statusCode).toBe(404);
+    const manifest = await app.inject({ url: track.streamUrl, headers });
+    expect(manifest.statusCode).toBe(200);
+    expect(manifest.headers['content-type']).toContain('application/vnd.apple.mpegurl');
+    expect(manifest.body).toBe(playlist);
+    const segmentUrl = new URL('output-0.ts', new URL(track.streamUrl, 'http://app.test')).pathname;
+    const segment = await app.inject({ url: segmentUrl, headers: { ...headers, range: 'bytes=1-2' } });
+    expect(segment.statusCode).toBe(206);
+    expect(segment.headers['content-range']).toBe('bytes 1-2/3');
+    expect(segment.rawPayload).toEqual(Buffer.from([2, 3]));
+  });
+
   const apps: FastifyInstance[] = [];
 
   afterEach(async () => {

@@ -75,6 +75,11 @@ export interface PlaybackPosition {
   lastUpdate: number;
 }
 
+export type ListeningEvent =
+  | { type: 'resync' }
+  | { type: 'library' }
+  | ({ type: 'progress'; libraryItemId: string; isFinished: boolean; sessionId?: string } & PlaybackPosition);
+
 export function shouldPullServer(local: PlaybackPosition, remote: PlaybackPosition | null): boolean {
   return remote !== null && remote.lastUpdate > local.lastUpdate &&
     local.currentTime - remote.currentTime <= 30;
@@ -148,6 +153,8 @@ export interface Chapter {
   end: number;
   title: string;
 }
+
+export const HLS_MIME_TYPE = 'application/vnd.apple.mpegurl';
 
 export interface AudioTrack {
   index: number;

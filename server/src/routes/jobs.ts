@@ -44,7 +44,7 @@ function bindSavedGrabUpdates(
 ): void {
   let finished = false;
   let unsubscribe: (() => void) | null = null;
-  unsubscribe = orchestrator.subscribe(jobId, (updated) => {
+  unsubscribe = orchestrator.subscribe(userId, jobId, (updated) => {
     try {
       savedStore.upsertGrab(userId, targetBook, updated);
     } catch {
@@ -87,18 +87,19 @@ export function registerJobRoutes(
           ? rawBook
           : fallbackCatalogBook(title, asins);
 
+      const userId = request.session!.user.id;
       const job = await orchestrator.startGrab(
         title,
         asins,
         request.session!.user.username,
         {
+          userId,
           absToken: request.session!.absToken,
           authors: targetBook.authors,
         }
       );
 
       if (savedStore) {
-        const userId = request.session!.user.id;
         savedStore.upsertGrab(userId, targetBook, job);
         bindSavedGrabUpdates(
           orchestrator,
@@ -120,6 +121,7 @@ export function registerJobRoutes(
       const userId = request.session!.user.id;
       const savedEntry = savedStore?.getByJobId(userId, request.params.id);
       const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
+        userId,
         absToken: request.session!.absToken,
         fallbackGrab: savedEntry?.unstartedGrab ?? null,
         authors: savedEntry?.book.authors ?? [],
@@ -148,6 +150,7 @@ export function registerJobRoutes(
       const userId = request.session!.user.id;
       const savedEntry = savedStore?.getByJobId(userId, request.params.id);
       const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
+        userId,
         absToken: request.session!.absToken,
         fallbackGrab: savedEntry?.unstartedGrab ?? null,
         authors: savedEntry?.book.authors ?? [],
@@ -192,7 +195,7 @@ export function registerJobRoutes(
         unsubscribe?.();
       };
 
-      unsubscribe = orchestrator.subscribe(job.id, (updated) => {
+      unsubscribe = orchestrator.subscribe(userId, job.id, (updated) => {
         if (closed) return;
         send(updated);
         if (updated.status === 'ready' || updated.status === 'failed') {

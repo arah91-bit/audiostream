@@ -37,7 +37,7 @@ describe('listening statistics endpoints', () => {
     vi.unstubAllGlobals();
   });
 
-  it('returns the signed-in listener’s totals, activity, and finished books', async () => {
+  it.each([false, true])('returns the signed-in listener’s totals, activity, and finished books with legacy Audiobookshelf fallback: %s', async (legacy) => {
     upstream.mockImplementation(async (url, init) => {
       expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer listener-token');
       if (url === 'http://abs.test/api/me/listening-stats') {
@@ -47,7 +47,8 @@ describe('listening statistics endpoints', () => {
           items: { book: { mediaMetadata: { title: 'The Blue Castle' } } },
         });
       }
-      expect(url).toBe('http://abs.test/api/me/progress');
+      if (legacy && url === 'http://abs.test/api/me/progress') return new Response(null, { status: 404 });
+      expect(url).toBe(`http://abs.test/api/me${legacy ? '' : '/progress'}`);
       return Response.json({
         mediaProgress: [
           { libraryItemId: 'book', isFinished: true, finishedAt: 1793923200000 },

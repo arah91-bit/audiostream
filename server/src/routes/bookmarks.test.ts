@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { AudioBookmark } from '@audiostream/shared';
 import { buildApp } from '../app.js';
-import type { AbsClient } from '../clients/abs.js';
+import { AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
@@ -38,6 +38,7 @@ describe('bookmark proxy routes (app.inject + stubbed AbsClient)', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     while (apps.length > 0) {
       const app = apps.pop();
       await app?.close();
@@ -68,6 +69,28 @@ describe('bookmark proxy routes (app.inject + stubbed AbsClient)', () => {
     const response = await app.inject({ method: 'PATCH', url, payload, headers: { cookie: authCookie(config) } });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ bookmark: { ...bookmark, title: 'Bridge Four' } });
+  });
+
+  it.each([false, true])('loads only this LibraryItem’s bookmarks with legacy Audiobookshelf fallback: %s', async (legacy) => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:') });
+    apps.push(app);
+    const earlier = { libraryItemId: 'item-1', title: 'Earlier', time: 12.57, createdAt: 1 };
+    const later = { libraryItemId: 'item-1', title: 'Later', time: 12.89, createdAt: 2 };
+    const readAbs = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer token-user-1');
+      if (new URL(url).pathname === '/api/me/bookmarks/item-1') {
+        return legacy ? new Response(null, { status: 404 }) : Response.json({ bookmarks: [later, earlier] });
+      }
+      expect(legacy && new URL(url).pathname === '/api/me').toBe(true);
+      return Response.json({ bookmarks: [later, { ...earlier, libraryItemId: 'item-2' }, earlier] });
+    });
+    vi.stubGlobal('fetch', readAbs);
+
+    const response = await app.inject({ url: '/api/items/item-1/bookmarks', headers: { cookie: authCookie(config) } });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ bookmarks: [earlier, later] });
   });
 
   it('requires authentication for bookmark endpoints', async () => {
