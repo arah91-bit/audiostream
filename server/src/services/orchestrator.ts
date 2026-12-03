@@ -306,7 +306,8 @@ export class GrabOrchestrator {
             absToken,
             primaryAsin,
             title,
-            authors
+            authors,
+            asins.length > 1
           );
         }
       }

@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getEditionLibraryItemId,
   splitGenreSegments,
   type CatalogBook,
   type Edition,
@@ -102,7 +103,7 @@ export function BookDetailModal({
 
   const selected = editions[selectedIdx] ?? book.defaultEdition;
 
-  const resolvedItemId = selected.libraryItemId ?? book.libraryItemId;
+  const resolvedItemId = getEditionLibraryItemId(book, selected);
 
   const isGrabbingThis =
     !resolvedItemId &&

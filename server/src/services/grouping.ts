@@ -76,6 +76,7 @@ export interface AbsMatchCandidate {
   id: string;
   title: string;
   authorName: string;
+  asin?: string | null;
 }
 
 export function groupCatalogBooks(
@@ -83,10 +84,17 @@ export function groupCatalogBooks(
   absMatches: AbsMatchCandidate[] = []
 ): CatalogBook[] {
   const absByKey = new Map<string, string>();
+  const absByAsin = new Map<string, string>();
   for (const item of absMatches) {
-    const key = `${normalizeKey(item.authorName)}::${normalizeKey(stripReleaseNoise(item.title))}`;
+    const part = extractPartInfo(item.title);
+    const partKey = part ? `::${part.partNumber}of${part.totalParts}` : '';
+    const key = `${normalizeKey(item.authorName)}::${normalizeKey(stripReleaseNoise(item.title))}${partKey}`;
     if (!absByKey.has(key)) {
       absByKey.set(key, item.id);
+    }
+    const asin = item.asin?.trim().toUpperCase();
+    if (asin && !absByAsin.has(asin)) {
+      absByAsin.set(asin, item.id);
     }
   }
 
@@ -125,10 +133,19 @@ export function groupCatalogBooks(
         return px - py;
       });
       const first = parts[0];
+      const isGraphicAudio = isGraphicAudioBook(first);
+      const part = extractPartInfo(first.title);
+      const isMultipart = isGraphicAudio && part !== null && part.totalParts > 1;
+      if (isMultipart && part.partNumber !== 1) continue;
+
       const absIdFromSpokarr =
-        parts.find((p) => p.status?.state === 'available' && p.status.absId)
-          ?.status?.absId ?? null;
-      const absId = absIdFromSpokarr ?? absByKey.get(groupKey) ?? null;
+        first.status?.state === 'available' ? first.status.absId : null;
+      const partKey = part ? `::${part.partNumber}of${part.totalParts}` : '';
+      const absId =
+        absIdFromSpokarr ??
+        absByAsin.get(first.asin.trim().toUpperCase()) ??
+        absByKey.get(groupKey + partKey) ??
+        null;
 
       const totalMinutes = parts.reduce(
         (sum, p) => sum + (p.minutes ?? 0),
@@ -140,25 +157,25 @@ export function groupCatalogBooks(
         primaryAsin: first.asin,
         title: stripReleaseNoise(first.title) || first.title,
         narrators: first.narrators ?? [],
-        isGraphicAudio: isGraphicAudioBook(first),
+        isGraphicAudio,
         isUnabridged: first.abridged !== true,
         isUsaRegion: isUsaBook(first),
         releaseDate: first.release ?? null,
         minutes: totalMinutes > 0 ? totalMinutes : null,
-        partCount: parts.length,
+        partCount: isMultipart ? part.totalParts : parts.length,
         coverUrl: first.cover ?? first.coverSmall ?? null,
         publisher: first.publisher?.trim() || null,
         libraryItemId: absId,
       });
     }
 
+    if (editions.length === 0) continue;
+
     editions.sort(compareEditions);
     const defaultEdition = editions[0];
     const rep = rawItems[0];
     const matchedLibraryId =
-      editions.find((e) => e.libraryItemId)?.libraryItemId ??
-      absByKey.get(groupKey) ??
-      null;
+      editions.find((e) => e.libraryItemId)?.libraryItemId ?? null;
 
     const genres = Array.from(
       new Set(

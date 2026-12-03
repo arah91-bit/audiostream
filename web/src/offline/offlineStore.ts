@@ -66,19 +66,21 @@ export type OfflineMutation =
       timestamp: number;
     };
 
+export type StoredDownload = OfflineDownloadRecord & { mediaCacheVersion?: 2 };
+
 export interface OfflineSnapshot {
   user: AuthUser | null;
   home: HomeFeed | null;
   saved: SavedBook[];
   queue: PlayQueueState;
   preferences: UserPreferences | null;
-  downloads: OfflineDownloadRecord[];
+  downloads: StoredDownload[];
   lastPlayedItemId?: string | null;
 }
 
 const SNAPSHOT_KEY_PREFIX = 'audiostream:offline:snapshot:';
 const MUTATIONS_KEY_PREFIX = 'audiostream:offline:mutations:';
-const LAST_USER_KEY = 'audiostream:offline:last-user';
+export const LAST_USER_KEY = 'audiostream:offline:last-user';
 const IDB_NAME = 'audiostream-offline-v1';
 const IDB_STORE = 'kv';
 
@@ -119,6 +121,7 @@ async function idbGet<T>(key: string): Promise<T | null> {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readonly');
+      db.close();
       const req = tx.objectStore(IDB_STORE).get(key);
       req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
       req.onerror = () => resolve(null);
@@ -134,9 +137,11 @@ async function idbSet(key: string, value: unknown): Promise<void> {
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
+      db.close();
       tx.objectStore(IDB_STORE).put(value, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch {
       resolve();
     }
@@ -152,7 +157,10 @@ export function getLastKnownUser(): AuthUser | null {
   }
 }
 
-export function setLastKnownUser(user: AuthUser | null): void {
+export async function setLastKnownUser(user: AuthUser | null): Promise<void> {
+  // A newly signed-in listener renders only after the service worker can see
+  // their identity. Sign-out clears the relaunch identity immediately.
+  if (user) await idbSet(LAST_USER_KEY, user);
   try {
     if (user) {
       localStorage.setItem(LAST_USER_KEY, JSON.stringify(user));
@@ -162,6 +170,7 @@ export function setLastKnownUser(user: AuthUser | null): void {
   } catch {
     // Ignore storage errors
   }
+  if (!user) await idbSet(LAST_USER_KEY, null);
 }
 
 export function readOfflineSnapshot(userId: string): OfflineSnapshot {
@@ -175,10 +184,10 @@ export function readOfflineSnapshot(userId: string): OfflineSnapshot {
   }
 }
 
-export function writeOfflineSnapshot(
+export async function writeOfflineSnapshot(
   userId: string,
   patch: Partial<OfflineSnapshot>
-): OfflineSnapshot {
+): Promise<OfflineSnapshot> {
   const next: OfflineSnapshot = {
     ...readOfflineSnapshot(userId),
     ...patch,
@@ -189,7 +198,7 @@ export function writeOfflineSnapshot(
   } catch {
     // Ignore storage quota errors on mirror
   }
-  void idbSet(key, next);
+  await idbSet(key, next);
   return next;
 }
 

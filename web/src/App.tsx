@@ -9,6 +9,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  applyReadyGrabToBook,
+  getEditionLibraryItemId,
   parseSeriesLabel,
   type AuthUser,
   BrowseCategory,
@@ -47,6 +49,7 @@ import {
   enqueueOfflineMutation,
   getLastKnownUser,
   isOfflineOrNetworkError,
+  LAST_USER_KEY,
   readOfflineMutations,
   readOfflineSnapshot,
   setLastKnownUser,
@@ -136,7 +139,66 @@ function libraryItemToCatalogBook(item: LibraryItem): CatalogBook {
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
+  async function activateListener(listener: AuthUser | null) {
+    await setLastKnownUser(listener);
+    setUser(listener);
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    async function checkIdentity() {
+      let listener: AuthUser | null;
+      try {
+        listener = (await api.me()).user;
+      } catch (err) {
+        listener = isOfflineOrNetworkError(err) ? getLastKnownUser() : null;
+      }
+      if (cancelled) return;
+      await setLastKnownUser(listener);
+      if (cancelled) return;
+      setUser(listener);
+      setAuthChecked(true);
+    }
+    function syncIdentity(event: StorageEvent) {
+      if (event.key !== LAST_USER_KEY) return;
+      cancelled = true;
+      setUser(getLastKnownUser());
+      setAuthChecked(true);
+    }
+    window.addEventListener('storage', syncIdentity);
+    void checkIdentity();
+    return () => {
+      cancelled = true;
+      window.removeEventListener('storage', syncIdentity);
+    };
+  }, []);
+
+  async function handleLogout() {
+    setSigningOut(true);
+    const clearIdentity = setLastKnownUser(null);
+    setUser(null);
+    await Promise.all([clearIdentity, api.logout().catch(() => {})]);
+    setSigningOut(false);
+  }
+
+  if (!authChecked || signingOut) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[var(--bg-app)]">
+        <Loader2 className="w-7 h-7 animate-spin text-[var(--accent)]" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginView onSuccess={(listener) => void activateListener(listener)} />;
+  }
+
+  return <ListenerApp key={user.id} user={user} onLogout={() => void handleLogout()} />;
+}
+
+function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [preferences, setPreferences] = useState<UserPreferences>(
     makeDefaultPreferences
@@ -334,26 +396,6 @@ export function App() {
   }, [performReconnectSync]);
 
   useEffect(() => {
-    api
-      .me()
-      .then((res) => {
-        setUser(res.user);
-        setLastKnownUser(res.user);
-      })
-      .catch((err) => {
-        if (isOfflineOrNetworkError(err)) {
-          const cachedUser = getLastKnownUser();
-          if (cachedUser) {
-            setUser(cachedUser);
-            return;
-          }
-        }
-        setUser(null);
-      })
-      .finally(() => setAuthChecked(true));
-  }, []);
-
-  useEffect(() => {
     if (!user) return;
     const snap = readOfflineSnapshot(user.id);
     const pending = readOfflineMutations(user.id);
@@ -428,7 +470,7 @@ export function App() {
       .home()
       .then((feed) => {
         setHome(feed);
-        writeOfflineSnapshot(user.id, { home: feed });
+        void writeOfflineSnapshot(user.id, { home: feed });
       })
       .catch(() => {})
       .finally(() => setLoadingHome(false));
@@ -437,7 +479,7 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
-    writeOfflineSnapshot(user.id, {
+    void writeOfflineSnapshot(user.id, {
       user,
       preferences,
       saved: savedItems,
@@ -1023,7 +1065,7 @@ export function App() {
     setQueue((prev) => prev.filter((q) => q.book.id !== item.book.id));
     void api.removeFromQueue(item.book.id, true).catch(() => {});
 
-    const resolvedId = options?.libraryItemId ?? item.book.libraryItemId ?? item.edition.libraryItemId;
+    const resolvedId = options?.libraryItemId ?? getEditionLibraryItemId(item.book, item.edition);
     if (resolvedId) {
       void playLibraryItem(resolvedId, item.book, {
         skipAutoSeries: true,
@@ -1346,10 +1388,7 @@ export function App() {
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
     if (dismissedGrabsRef.current.get(book.id) === job.id) return;
     const now = Date.now();
-    const enrichedBook: CatalogBook =
-      job.libraryItemId && !book.libraryItemId
-        ? { ...book, inLibrary: true, libraryItemId: job.libraryItemId }
-        : book;
+    const enrichedBook = applyReadyGrabToBook(book, job);
     setSavedItems((prev) => {
       const existing = prev.find(
         (item) => item.id === book.id || item.unstartedGrab?.id === job.id
@@ -1359,14 +1398,7 @@ export function App() {
           item.id === existing.id
             ? {
                 ...item,
-                book:
-                  job.libraryItemId && !item.book.libraryItemId
-                    ? {
-                        ...item.book,
-                        inLibrary: true,
-                        libraryItemId: job.libraryItemId,
-                      }
-                    : item.book,
+                book: applyReadyGrabToBook(item.book, job),
                 unstartedGrab: job,
                 bookmarkUpdatedAt:
                   item.bookmarkUpdatedAt ?? (item.isBookmarked ? item.updatedAt : undefined),
@@ -1474,20 +1506,7 @@ export function App() {
           prev?.book.id === targetBook.id
             ? {
                 ...prev,
-                book: {
-                  ...prev.book,
-                  inLibrary: true,
-                  libraryItemId: resolvedId,
-                  defaultEdition: {
-                    ...prev.book.defaultEdition,
-                    libraryItemId: prev.book.defaultEdition.libraryItemId ?? resolvedId,
-                  },
-                  editions: prev.book.editions.map((ed) =>
-                    ed.primaryAsin === updated.asins[0]
-                      ? { ...ed, libraryItemId: resolvedId }
-                      : ed
-                  ),
-                },
+                book: applyReadyGrabToBook(prev.book, updated),
               }
             : prev
         );
@@ -1496,15 +1515,10 @@ export function App() {
             q.book.id === targetBook.id
               ? {
                   ...q,
-                  book: {
-                    ...q.book,
-                    inLibrary: true,
-                    libraryItemId: resolvedId,
-                  },
-                  edition: {
-                    ...q.edition,
-                    libraryItemId: resolvedId,
-                  },
+                  book: applyReadyGrabToBook(q.book, updated),
+                  edition: q.edition.primaryAsin === updated.asins[0]
+                    ? { ...q.edition, libraryItemId: resolvedId }
+                    : q.edition,
                 }
               : q
           )
@@ -1632,28 +1646,6 @@ export function App() {
         });
       }
     }
-  }
-
-  async function handleLogout() {
-    grabCleanupRef.current?.();
-    for (const cleanup of preGrabCleanupsRef.current.values()) {
-      cleanup();
-    }
-    preGrabCleanupsRef.current.clear();
-    dismissedGrabsRef.current.clear();
-    await api.logout().catch(() => {});
-    setUser(null);
-    setHome(null);
-    setSavedItems([]);
-    setQueue([]);
-    setQueueOverridden(false);
-    preGrabbedBookIdsRef.current.clear();
-    setActiveGrab(null);
-    setSession(null);
-    setSessionAutoPlay(true);
-    setLastPlayedItemId(null);
-    setPlayerExpanded(false);
-    setActiveTab('home');
   }
 
   async function handleOpenNowPlaying() {
@@ -1787,18 +1779,6 @@ export function App() {
   function handleSelectTab(tab: NavTab) {
     setCatalogView(null);
     setActiveTab(tab);
-  }
-
-  if (!authChecked) {
-    return (
-      <div className="min-h-dvh flex items-center justify-center bg-[var(--bg-app)]">
-        <Loader2 className="w-7 h-7 animate-spin text-[var(--accent)]" />
-      </div>
-    );
-  }
-
-  if (!user) {
-    return <LoginView onSuccess={setUser} />;
   }
 
   const [resumeItem, ...otherListening] = [...(home?.continueListening ?? [])]
@@ -1977,7 +1957,7 @@ export function App() {
             onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
             onSyncNow={() => void performReconnectSync()}
             onRemoveDownload={(id) => void handleRemoveDownload(id)}
-            onLogout={() => void handleLogout()}
+            onLogout={onLogout}
           />
         )}
           </>
