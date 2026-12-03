@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CatalogBook, HomeFeed } from '@audiostream/shared';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
 import type { AbsClient } from '../clients/abs.js';
-import type { SpokarrClient } from '../clients/spokarr.js';
+import type { SpokarrBook, SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
@@ -37,6 +38,7 @@ describe('GET /api/home (app.inject)', () => {
   const apps: FastifyInstance[] = [];
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     while (apps.length > 0) {
       await apps.pop()?.close();
     }
@@ -117,6 +119,69 @@ describe('GET /api/home (app.inject)', () => {
       inLibrary: true,
       libraryItemId: 'abs-wok',
     });
+  });
+
+  it('finds future releases for listened and bookmarked series by user and earliest release date', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-10T10:00:00Z'));
+    const config = makeTestConfig();
+    const progress = { libraryItemId: 'history-1', currentTime: 300, duration: 300, progress: 1, isFinished: true, lastUpdate: 1 };
+    const abs = {
+      getHomeShelves: async () => ({ continueListening: [], recentlyAdded: [] }),
+      getMeProgress: async (token: string) => token === 'token-user-1' ? new Map([
+        ['recent-1', { ...progress, libraryItemId: 'recent-1', lastUpdate: 4 }],
+        ['recent-2', { ...progress, libraryItemId: 'recent-2', lastUpdate: 3 }],
+        ['recent-3', { ...progress, libraryItemId: 'recent-3', lastUpdate: 2 }],
+        ['history-1', progress],
+      ]) : new Map(),
+      getItem: async () => null,
+      getItems: async () => [
+        { id: 'history-1', media: { metadata: { series: [{ name: 'Listened Series', sequence: '1' }] } } },
+      ],
+      searchLibrary: async () => [],
+    } as unknown as AbsClient;
+    const release = (title: string, asin: string, seriesTitle: string, date?: string): SpokarrBook => ({
+      title, asin, release: date, authors: ['Author'], series: [{ title: seriesTitle, seq: '3' }],
+    });
+    const spokarr = {
+      discover: async () => [],
+      search: async (query: string) => ({
+        'Listened Series': [
+          release('Listened sequel', 'B00SER0001', 'Listened Series', '2026-10-01'),
+          release('Today', 'B00SER0002', 'Listened Series', '2026-07-10T21:00:00Z'),
+          release('Past', 'B00SER0003', 'Listened Series', '2026-06-03'),
+          release('Unknown', 'B00SER0004', 'Listened Series'),
+          release('Wrong series', 'B00SER0005', 'Unrelated Series', '2026-08-01'),
+          release('Classic (Dramatized Adaptation)', 'B00SER0006', 'Listened Series', '2026-08-21'),
+          release('Classic', 'B00SER0007', 'Listened Series', '2020-01-01'),
+          { ...release('Already owned', 'B00SER0008', 'Listened Series', '2026-09-01'),
+            status: { state: 'available', absId: 'owned' } },
+        ],
+        'Bookmarked Series': [release('Bookmarked sequel', 'B00SER0009', 'Bookmarked Series', '2026-08-01')],
+      }[query] ?? []),
+    } as unknown as SpokarrClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+
+    const headers = { cookie: authCookie(config) };
+    const savedBook: CatalogBook = {
+      id: 'author::saved', title: 'Saved', authors: ['Author'], subtitle: null,
+      series: [{ title: 'Bookmarked Series', seq: '1' }], summary: null, coverUrl: null,
+      inLibrary: false, libraryItemId: null, editions: [],
+      defaultEdition: {
+        primaryAsin: 'B00SER0010', asins: ['B00SER0010'], title: 'Saved', narrators: [],
+        isGraphicAudio: false, isUnabridged: true, isUsaRegion: true, releaseDate: null,
+        minutes: null, partCount: 1, coverUrl: null, libraryItemId: null,
+      },
+    };
+    const saved = await app.inject({ method: 'POST', url: '/api/saved', headers, payload: { book: savedBook } });
+    expect(saved.statusCode).toBe(200);
+
+    const home = await app.inject({ method: 'GET', url: '/api/home', headers });
+    const row = home.json<HomeFeed>().recommendationRows.find((entry) => entry.title === 'Upcoming in Your Series');
+    expect(row?.items.map((book) => book.title)).toEqual(['Bookmarked sequel', 'Listened sequel']);
+
+    const otherHome = await app.inject({ method: 'GET', url: '/api/home', headers: { cookie: authCookie(config, 'user-2') } });
+    expect(otherHome.json<HomeFeed>().recommendationRows).toEqual([]);
   });
 
   it('derives series, author, and similar-title recommendation rows from listening history and marks ABS items inLibrary', async () => {

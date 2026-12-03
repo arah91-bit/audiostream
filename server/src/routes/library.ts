@@ -12,6 +12,7 @@ import {
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
+import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import {
   paginateItems,
@@ -24,9 +25,8 @@ import {
   filterGenreCatalogInputs,
   filterNarratorCatalogInputs,
   filterPublisherCatalogInputs,
-  filterSeriesCatalogInputs,
+  loadSeriesCatalog,
   mergeAndAnnotateCatalog,
-  sortSeriesCatalogBooks,
 } from '../services/catalog.js';
 import { buildHomeFeed } from '../services/home-feed.js';
 
@@ -34,14 +34,15 @@ export function registerLibraryRoutes(
   app: FastifyInstance,
   abs: AbsClient,
   spokarr: SpokarrClient,
-  config: AppConfig
+  config: AppConfig,
+  savedStore: SavedStore
 ): void {
   const requireAuth = makeAuthGuard(config);
   const searchCache = new TtlCache<CatalogBook[]>();
 
   app.get('/api/home', { preHandler: requireAuth }, async (request) => {
-    const token = request.session!.absToken;
-    return buildHomeFeed(abs, spokarr, token);
+    const { absToken, user } = request.session!;
+    return buildHomeFeed(abs, spokarr, absToken, savedStore.list(user.id));
   });
 
   app.post('/api/debug/telemetry', async (request) => {
@@ -134,19 +135,9 @@ export function registerLibraryRoutes(
       }
 
       const token = request.session!.absToken;
-      const [absRaw, spokarrRaw, progressMap] = await Promise.all([
-        abs.searchLibrary(token, series).catch(() => []),
-        spokarr.search(series, 100).catch(() => []),
-        abs.getMeProgress(token).catch(() => new Map()),
-      ]);
-
-      const filtered = filterSeriesCatalogInputs(series, spokarrRaw, absRaw);
-      const merged = mergeAndAnnotateCatalog(
-        filtered.spokarr,
-        filtered.abs,
-        progressMap
+      const items = await loadSeriesCatalog(
+        abs, spokarr, token, series, abs.getMeProgress(token).catch(() => new Map())
       );
-      const items = sortSeriesCatalogBooks(merged, series);
       return { series, items };
     }
   );

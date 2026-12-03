@@ -7,6 +7,7 @@ import {
   PLAYER_TOOLBAR_ACTIONS,
   type AudioProcessingPreferences,
   type AudioProcessingSettings,
+  type AutoRewindPreferences,
   type BedtimeSchedule,
   type BookRating,
   type CatalogBook,
@@ -125,6 +126,23 @@ function validateToolbarActions(value: unknown): PlayerToolbarAction[] | undefin
   return result;
 }
 
+function validateAutoRewind(value: unknown): AutoRewindPreferences | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const { enabled, minRewindSeconds, maxRewindSeconds, activationDelaySeconds, chapterBarrier } = value;
+  const finiteBetween = (v: unknown, min: number, max: number): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+  if (
+    typeof enabled !== 'boolean' ||
+    typeof chapterBarrier !== 'boolean' ||
+    !finiteBetween(minRewindSeconds, 0, 300) ||
+    !finiteBetween(maxRewindSeconds, minRewindSeconds, 300) ||
+    !finiteBetween(activationDelaySeconds, 0, 300)
+  ) {
+    return undefined;
+  }
+  return { enabled, minRewindSeconds, maxRewindSeconds, activationDelaySeconds, chapterBarrier };
+}
+
 function validatePreferences(raw: unknown): { preferences?: UserPreferences; error?: string } {
   if (!isPlainObject(raw)) {
     return { error: 'preferences must be an object' };
@@ -183,6 +201,12 @@ function validatePreferences(raw: unknown): { preferences?: UserPreferences; err
     return { error: 'preferences.playerToolbarActions is invalid' };
   }
 
+  const autoRewind =
+    raw.autoRewind !== undefined ? validateAutoRewind(raw.autoRewind) : undefined;
+  if (raw.autoRewind !== undefined && !autoRewind) {
+    return { error: 'preferences.autoRewind is invalid' };
+  }
+
   return {
     preferences: {
       theme: raw.theme,
@@ -195,6 +219,7 @@ function validatePreferences(raw: unknown): { preferences?: UserPreferences; err
       ...(sleepTimer ? { sleepTimer } : {}),
       ...(audioProcessing ? { audioProcessing } : {}),
       ...(playerToolbarActions ? { playerToolbarActions } : {}),
+      ...(autoRewind ? { autoRewind } : {}),
       updatedAt: raw.updatedAt,
     },
   };

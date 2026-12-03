@@ -1,8 +1,11 @@
 import type { FastifyInstance } from 'fastify';
-import type { CatalogBook, Edition } from '@audiostream/shared';
+import { canGrabSeriesBook, type CatalogBook, type Edition, type GrabJob } from '@audiostream/shared';
+import type { AbsClient } from '../clients/abs.js';
+import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import { loadSeriesCatalog } from '../services/catalog.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 function fallbackCatalogBook(title: string, asins: string[]): CatalogBook {
@@ -35,38 +38,11 @@ function fallbackCatalogBook(title: string, asins: string[]): CatalogBook {
   };
 }
 
-function bindSavedGrabUpdates(
-  orchestrator: GrabOrchestrator,
-  savedStore: SavedStore,
-  userId: string,
-  targetBook: CatalogBook,
-  jobId: string
-): void {
-  let finished = false;
-  let unsubscribe: (() => void) | null = null;
-  unsubscribe = orchestrator.subscribe(userId, jobId, (updated) => {
-    try {
-      savedStore.upsertGrab(userId, targetBook, updated);
-    } catch {
-      finished = true;
-      unsubscribe?.();
-      return;
-    }
-    if (updated.status === 'ready' || updated.status === 'failed') {
-      finished = true;
-      unsubscribe?.();
-    }
-  });
-  if (finished) {
-    unsubscribe();
-  }
-}
-
 export function registerJobRoutes(
   app: FastifyInstance,
   orchestrator: GrabOrchestrator,
   config: AppConfig,
-  savedStore?: SavedStore
+  { savedStore, abs, spokarr }: { savedStore: SavedStore; abs: AbsClient; spokarr: SpokarrClient }
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -88,7 +64,7 @@ export function registerJobRoutes(
           : fallbackCatalogBook(title, asins);
 
       const userId = request.session!.user.id;
-      const job = await orchestrator.startGrab(
+      const job = orchestrator.startGrab(
         title,
         asins,
         request.session!.user.username,
@@ -99,18 +75,54 @@ export function registerJobRoutes(
         }
       );
 
-      if (savedStore) {
-        savedStore.upsertGrab(userId, targetBook, job);
-        bindSavedGrabUpdates(
-          orchestrator,
-          savedStore,
-          userId,
-          targetBook,
-          job.id
-        );
+      savedStore.upsertGrab(userId, targetBook, job);
+      if (job.seriesGrabOrder === undefined) {
+        orchestrator.trackSavedGrab(userId, job.id, (updated) => savedStore.upsertGrab(userId, targetBook, updated));
       }
 
       return { job };
+    }
+  );
+
+  app.post<{ Body: { series?: unknown; bookIds?: unknown } }>(
+    '/api/jobs/grab-series',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const { series, bookIds } = request.body ?? {};
+      if (typeof series !== 'string' || !series.trim()) {
+        return reply.code(400).send({ error: 'Series title is required' });
+      }
+      if (bookIds !== undefined && (!Array.isArray(bookIds) || bookIds.some((id) => typeof id !== 'string'))) {
+        return reply.code(400).send({ error: 'Book selections must be CatalogBook IDs' });
+      }
+
+      const { absToken, user } = request.session!;
+      const catalog = await loadSeriesCatalog(abs, spokarr, absToken, series.trim());
+      const saved = savedStore.list(user.id);
+      const storeUpdate = (book: CatalogBook, job: GrabJob) =>
+        savedStore.upsertGrab(user.id, book, job);
+      orchestrator.restoreSeriesGrabs(saved, storeUpdate, user.id, absToken, user.username);
+      const savedGrabs = new Map(saved.map((item) => [item.id, item.unstartedGrab]));
+      const selected = bookIds === undefined ? null : new Set(bookIds);
+      const today = new Date(Date.now()).toISOString().slice(0, 10);
+      let order = saved.reduce((max, item) => Math.max(max, item.unstartedGrab?.seriesGrabOrder ?? 0), 0);
+      const jobs = catalog.flatMap((book) => {
+        if ((selected && !selected.has(book.id)) || !canGrabSeriesBook(book, today)) return [];
+        const existing = savedGrabs.get(book.id);
+        if (existing?.status === 'ready') return [];
+        const job = orchestrator.startGrab(book.title, book.defaultEdition.asins, user.username, {
+          userId: user.id,
+          absToken,
+          authors: book.authors,
+          seriesGrabOrder: ++order,
+        });
+        if (!existing || existing.id !== job.id || existing.status === 'failed') {
+          storeUpdate(book, job);
+          orchestrator.trackSavedGrab(user.id, job.id, (updated) => storeUpdate(book, updated));
+        }
+        return [{ book, job }];
+      });
+      return { jobs };
     }
   );
 
@@ -119,7 +131,16 @@ export function registerJobRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       const userId = request.session!.user.id;
-      const savedEntry = savedStore?.getByJobId(userId, request.params.id);
+      const savedEntry = savedStore.getByJobId(userId, request.params.id);
+      if (savedEntry?.unstartedGrab?.seriesGrabOrder !== undefined) {
+        orchestrator.restoreSeriesGrabs(
+          savedStore.list(userId),
+          (book, job) => savedStore.upsertGrab(userId, book, job),
+          userId,
+          request.session!.absToken,
+          request.session!.user.username
+        );
+      }
       const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
         userId,
         absToken: request.session!.absToken,
@@ -130,14 +151,8 @@ export function registerJobRoutes(
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
       }
-      if (savedStore && savedEntry) {
-        bindSavedGrabUpdates(
-          orchestrator,
-          savedStore,
-          userId,
-          savedEntry.book,
-          job.id
-        );
+      if (savedEntry && job.seriesGrabOrder === undefined) {
+        orchestrator.trackSavedGrab(userId, job.id, (updated) => savedStore.upsertGrab(userId, savedEntry.book, updated));
       }
       return { job };
     }
@@ -148,7 +163,16 @@ export function registerJobRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       const userId = request.session!.user.id;
-      const savedEntry = savedStore?.getByJobId(userId, request.params.id);
+      const savedEntry = savedStore.getByJobId(userId, request.params.id);
+      if (savedEntry?.unstartedGrab?.seriesGrabOrder !== undefined) {
+        orchestrator.restoreSeriesGrabs(
+          savedStore.list(userId),
+          (book, job) => savedStore.upsertGrab(userId, book, job),
+          userId,
+          request.session!.absToken,
+          request.session!.user.username
+        );
+      }
       const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
         userId,
         absToken: request.session!.absToken,
@@ -159,14 +183,8 @@ export function registerJobRoutes(
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
       }
-      if (savedStore && savedEntry) {
-        bindSavedGrabUpdates(
-          orchestrator,
-          savedStore,
-          userId,
-          savedEntry.book,
-          job.id
-        );
+      if (savedEntry && job.seriesGrabOrder === undefined) {
+        orchestrator.trackSavedGrab(userId, job.id, (updated) => savedStore.upsertGrab(userId, savedEntry.book, updated));
       }
 
       reply.hijack();
@@ -210,8 +228,10 @@ export function registerJobRoutes(
       }
 
       heartbeat = setInterval(() => {
-        reply.raw.write(': keepalive\n\n');
-      }, 15000);
+        if (closed || reply.raw.destroyed) return;
+        reply.raw.write('event: heartbeat\ndata: {}\n\n');
+      }, 15_000);
+      heartbeat.unref?.();
 
       request.raw.on('close', cleanup);
     }

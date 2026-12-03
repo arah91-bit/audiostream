@@ -1,3 +1,5 @@
+export { catalogBookKey, normalizeKey, stripReleaseNoise } from './catalog-identity.js';
+
 export interface AuthSession {
   id: string;
   device: string;
@@ -56,6 +58,27 @@ export interface CatalogBook {
   editions: Edition[];
   /** Optional ABS user listening progress / completion state when inLibrary. */
   progress?: LibraryItem['progress'];
+}
+
+export function upcomingReleaseDate(book: CatalogBook, today: string): string | null {
+  const editions = book.editions.length ? book.editions : [book.defaultEdition];
+  let earliest: string | null = null;
+  for (const edition of editions) {
+    const release = edition.releaseDate;
+    if (!release || !/^\d{4}-\d{2}-\d{2}(?:$|T)/.test(release)) continue;
+    const date = release.slice(0, 10);
+    const parsed = Date.parse(date);
+    if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== date) continue;
+    if (earliest === null || date < earliest) earliest = date;
+  }
+  return earliest && earliest > today ? earliest : null;
+}
+
+export function canGrabSeriesBook(book: CatalogBook, today: string): boolean {
+  const asins = book.defaultEdition.asins;
+  return !book.inLibrary && !book.libraryItemId &&
+    asins.length > 0 && asins.every((asin) => /^[A-Z0-9]{10}$/i.test(asin)) &&
+    upcomingReleaseDate(book, today) === null;
 }
 
 export interface AuthorCatalogResponse {
@@ -293,6 +316,7 @@ export interface HomeFeed {
 }
 
 export type GrabJobStatus =
+  | 'queued'
   | 'searching'
   | 'downloading'
   | 'processing'
@@ -307,6 +331,7 @@ export interface GrabJob {
   progress: number;
   message: string | null;
   libraryItemId: string | null;
+  seriesGrabOrder?: number;
 }
 
 export interface Chapter {
@@ -428,6 +453,86 @@ export function isPlayerToolbarAction(value: unknown): value is PlayerToolbarAct
   return PLAYER_TOOLBAR_ACTIONS.some((action) => action === value);
 }
 
+export interface AutoRewindPreferences {
+  enabled: boolean;
+  minRewindSeconds: number;
+  maxRewindSeconds: number;
+  activationDelaySeconds: number;
+  chapterBarrier: boolean;
+}
+
+export const DEFAULT_AUTO_REWIND_PREFERENCES: AutoRewindPreferences = {
+  enabled: true,
+  minRewindSeconds: 2,
+  maxRewindSeconds: 30,
+  activationDelaySeconds: 5,
+  chapterBarrier: true,
+};
+
+const AUTO_REWIND_SATURATION_SECONDS = 1800;
+
+export interface AutoRewindInput {
+  currentTime: number;
+  pauseDurationMs: number;
+  preferences: AutoRewindPreferences;
+  chapterStart?: number | null;
+  manualSeekWhilePaused?: boolean;
+}
+
+export interface AutoRewindResult {
+  rewindSeconds: number;
+  targetTime: number;
+}
+
+/**
+ * Computes the smart auto-rewind interval and clamped target position when resuming playback.
+ */
+export function computeAutoRewind({
+  currentTime,
+  pauseDurationMs,
+  preferences,
+  chapterStart,
+  manualSeekWhilePaused = false,
+}: AutoRewindInput): AutoRewindResult {
+  const safeCurrent = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
+  if (
+    !preferences.enabled ||
+    manualSeekWhilePaused ||
+    !Number.isFinite(pauseDurationMs) ||
+    pauseDurationMs <= 0
+  ) {
+    return { rewindSeconds: 0, targetTime: safeCurrent };
+  }
+
+  const pauseSeconds = pauseDurationMs / 1000;
+  const delaySeconds = Math.max(0, preferences.activationDelaySeconds);
+  if (pauseSeconds < delaySeconds) {
+    return { rewindSeconds: 0, targetTime: safeCurrent };
+  }
+
+  const minRewind = Math.max(0, preferences.minRewindSeconds);
+  const maxRewind = Math.max(minRewind, preferences.maxRewindSeconds);
+  const elapsedPastDelay = Math.max(0, pauseSeconds - delaySeconds);
+  const factor = Math.min(
+    1,
+    Math.log1p(elapsedPastDelay) / Math.log1p(AUTO_REWIND_SATURATION_SECONDS)
+  );
+  const rawRewind = minRewind + (maxRewind - minRewind) * factor;
+  const floor =
+    preferences.chapterBarrier &&
+    chapterStart !== null &&
+    chapterStart !== undefined &&
+    Number.isFinite(chapterStart) &&
+    safeCurrent >= chapterStart
+      ? Math.max(0, chapterStart)
+      : 0;
+  const targetTime = Math.max(floor, safeCurrent - rawRewind);
+  return {
+    rewindSeconds: Math.max(0, safeCurrent - targetTime),
+    targetTime,
+  };
+}
+
 export interface UserPreferences {
   theme: ThemeMode;
   defaultSpeed: number;
@@ -437,6 +542,7 @@ export interface UserPreferences {
   sleepTimer?: SleepTimerPreferences;
   audioProcessing?: AudioProcessingPreferences;
   playerToolbarActions?: PlayerToolbarAction[];
+  autoRewind?: AutoRewindPreferences;
   updatedAt: number;
 }
 
@@ -451,6 +557,7 @@ export type UserPreferencesPatch = Partial<
     | 'sleepTimer'
     | 'audioProcessing'
     | 'playerToolbarActions'
+    | 'autoRewind'
   >
 >;
 
@@ -460,6 +567,12 @@ export interface SavedBook {
   isBookmarked: boolean;
   unstartedGrab: GrabJob | null;
   savedAt: number;
+  updatedAt: number;
+}
+
+export interface BookNote {
+  bookId: string;
+  text: string;
   updatedAt: number;
 }
 
@@ -474,6 +587,10 @@ export interface BrowseCategory {
   id: string;
   label: string;
   query: string;
+}
+
+export function genreBrowseCategory(genre: string): BrowseCategory {
+  return { id: `genre:${genre}`, label: genre, query: genre };
 }
 
 export interface BrowseSection {

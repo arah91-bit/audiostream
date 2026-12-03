@@ -8,6 +8,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { AbsClient } from './clients/abs.js';
 import { SpokarrClient } from './clients/spokarr.js';
 import { loadConfig, type AppConfig } from './config.js';
+import { NotesStore } from './db/notes-store.js';
 import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
 import { RatingsStore } from './db/ratings-store.js';
@@ -22,6 +23,7 @@ import { registerBrowseRoutes } from './routes/browse.js';
 import { registerEventRoutes } from './routes/events.js';
 import { registerJobRoutes } from './routes/jobs.js';
 import { registerLibraryRoutes } from './routes/library.js';
+import { registerNotesRoutes } from './routes/notes.js';
 import { registerPlayerRoutes } from './routes/player.js';
 import { registerPreferencesRoutes } from './routes/preferences.js';
 import { registerProgressRoutes } from './routes/progress.js';
@@ -76,6 +78,7 @@ export async function buildApp(
     options.grabPollIntervalMs,
     abs
   );
+  const notesStore = new NotesStore(db);
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
   const ratingsStore = new RatingsStore(db);
@@ -90,9 +93,9 @@ export async function buildApp(
   app.addHook('preClose', async () => orchestrator.close());
   registerAuthRoutes(app, abs, config, absEvents);
   registerEventRoutes(app, abs, config, absEvents);
-  registerLibraryRoutes(app, abs, spokarr, config);
+  registerLibraryRoutes(app, abs, spokarr, config, savedStore);
   registerBrowseRoutes(app, abs, spokarr, config);
-  registerJobRoutes(app, orchestrator, config, savedStore);
+  registerJobRoutes(app, orchestrator, config, { savedStore, abs, spokarr });
   registerPlayerRoutes(app, abs, config, savedStore);
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config);
@@ -113,6 +116,7 @@ export async function buildApp(
     orchestrator
   );
   registerBookmarkRoutes(app, abs, config);
+  registerNotesRoutes(app, notesStore, config);
   registerStatsRoutes(app, abs, config);
 
   const webDist = path.resolve(__dirname, '../../web/dist');

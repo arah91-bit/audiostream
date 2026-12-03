@@ -9,6 +9,7 @@ import type { QueueStore } from '../db/queue-store.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import { parseAudioProcessingPreferences } from '../lib/audio-processing-preferences.js';
+import { parseAutoRewindPreferences } from '../lib/auto-rewind-preferences.js';
 import { parsePlayerToolbarActions } from '../lib/player-toolbar-preferences.js';
 import { parseSleepTimerPreferences } from '../lib/sleep-timer-preferences.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
@@ -53,6 +54,7 @@ export function registerSyncRoutes(
             sleepTimer: parseSleepTimerPreferences(body.preferences.sleepTimer),
             audioProcessing: parseAudioProcessingPreferences(body.preferences.audioProcessing),
             playerToolbarActions: parsePlayerToolbarActions(body.preferences.playerToolbarActions),
+            autoRewind: parseAutoRewindPreferences(body.preferences.autoRewind),
             autoFinishNearEnd:
               typeof body.preferences.autoFinishNearEnd === 'boolean'
                 ? body.preferences.autoFinishNearEnd

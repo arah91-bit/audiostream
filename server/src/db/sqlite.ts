@@ -28,6 +28,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
       sleep_timer_json TEXT,
       audio_processing_json TEXT,
       player_toolbar_json TEXT,
+      auto_rewind_json TEXT,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
 
@@ -46,6 +47,14 @@ export function openDatabase(dbPath: string): DatabaseSync {
 
     CREATE INDEX IF NOT EXISTS idx_saved_books_user_grab_item
       ON saved_books (user_id, grab_library_item_id);
+
+    CREATE TABLE IF NOT EXISTS book_notes (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, book_id)
+    );
 
     CREATE TABLE IF NOT EXISTS play_queue (
       user_id TEXT NOT NULL,
@@ -107,6 +116,10 @@ export function openDatabase(dbPath: string): DatabaseSync {
 
   if (!preferenceColumns.some((column) => column.name === 'player_toolbar_json')) {
     db.exec('ALTER TABLE user_preferences ADD COLUMN player_toolbar_json TEXT');
+  }
+
+  if (!preferenceColumns.some((column) => column.name === 'auto_rewind_json')) {
+    db.exec('ALTER TABLE user_preferences ADD COLUMN auto_rewind_json TEXT');
   }
 
   return db;

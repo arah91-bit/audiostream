@@ -43,6 +43,7 @@ function makeHomeFeed(): HomeFeed {
           {
             id: 'brandon sanderson::the well of ascension',
             title: 'The Well of Ascension',
+            genres: ['Space Opera & Adventure'],
             subtitle: null,
             authors: ['Brandon Sanderson'],
             series: [{ title: 'Mistborn', seq: '2' }],
@@ -214,6 +215,13 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
       return new Response(JSON.stringify({ ok: true, item: null }), { status: 200 });
     }
 
+    if (url === '/api/browse/categories/genre%3ASpace%20Opera%20%26%20Adventure') {
+      return Response.json({
+        category: { id: 'genre:Space Opera & Adventure', label: 'Space Opera & Adventure', query: 'Space Opera & Adventure' },
+        items: [makeHomeFeed().discoverRows[0].items[0]],
+      });
+    }
+
     if (url === '/api/jobs/grab' && init?.method === 'POST') {
       const { title, asins, book } = JSON.parse(String(init.body ?? '{}')) as {
         title: string;
@@ -358,6 +366,19 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
   vi.stubGlobal('fetch', fetchMock);
   return { fetchMock, getPrefs: () => prefs };
 }
+
+it('opens Browse with an exact genre filter when a book genre is clicked', async () => {
+  const user = userEvent.setup();
+  stubApiFetch();
+  render(<App />);
+
+  await user.click(await screen.findByText('The Well of Ascension'));
+  await user.click(screen.getByRole('button', { name: 'Genre: Space Opera & Adventure' }));
+
+  expect(await screen.findByRole('heading', { name: 'Space Opera & Adventure (1)' })).toBeInTheDocument();
+  expect(screen.getByRole('searchbox')).toHaveValue('');
+  expect(screen.getByText('The Way of Kings')).toBeInTheDocument();
+});
 
 describe('Live Audiobookshelf updates', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -595,6 +616,53 @@ describe('App phone-first shell, navigation, and themes', () => {
           bedtime: { start: '22:00', end: '06:00', durationMinutes: 25 },
         } }),
       }));
+    });
+  });
+
+  it('configures and saves smart auto-rewind settings from Settings', async () => {
+    const { fetchMock, getPrefs } = stubApiFetch();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Continue Listening' });
+    await user.click(screen.getByRole('button', { name: /^settings$/i }));
+
+    const minInput = screen.getByLabelText('Minimum rewind (seconds)');
+    const maxInput = screen.getByLabelText('Maximum rewind (seconds)');
+    const delayInput = screen.getByLabelText('Activation delay (seconds)');
+    const barrierToggle = screen.getByRole('checkbox', { name: /stay within current chapter/i });
+
+    expect(screen.getByRole('checkbox', { name: /auto-rewind on resume/i })).toBeChecked();
+    expect(barrierToggle).toBeChecked();
+
+    fireEvent.change(minInput, { target: { value: '4' } });
+    fireEvent.change(maxInput, { target: { value: '45' } });
+    fireEvent.change(delayInput, { target: { value: '12' } });
+    await user.click(barrierToggle);
+    await user.click(screen.getByRole('button', { name: 'Save auto-rewind settings' }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/preferences',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({
+            autoRewind: {
+              enabled: true,
+              minRewindSeconds: 4,
+              maxRewindSeconds: 45,
+              activationDelaySeconds: 12,
+              chapterBarrier: false,
+            },
+          }),
+        })
+      );
+    });
+    expect(getPrefs().autoRewind).toEqual({
+      enabled: true,
+      minRewindSeconds: 4,
+      maxRewindSeconds: 45,
+      activationDelaySeconds: 12,
+      chapterBarrier: false,
     });
   });
 
@@ -964,17 +1032,14 @@ describe('App phone-first shell, navigation, and themes', () => {
     });
   });
 
-  it('recovers from an SSE disconnect during processing via GET /api/jobs/:id fallback instead of staying stuck on Importing', async () => {
-    const instances: Array<{
-      onmessage: ((ev: MessageEvent) => void) | null;
-      onerror: (() => void) | null;
-      close: () => void;
-    }> = [];
-    class MockEventSource {
+  it.each(['disconnect', 'silent stream'])('recovers from a GrabJob SSE %s during processing', async (failure) => {
+    const instances: MockEventSource[] = [];
+    class MockEventSource extends EventTarget {
       onmessage: ((ev: MessageEvent) => void) | null = null;
       onerror: (() => void) | null = null;
       close = vi.fn();
       constructor(url: string) {
+        super();
         if (url.startsWith('/api/jobs/')) instances.push(this);
       }
     }
@@ -1004,7 +1069,7 @@ describe('App phone-first shell, navigation, and themes', () => {
       if (url === '/api/home') {
         return new Response(JSON.stringify(unownedHome), { status: 200 });
       }
-      if (url === '/api/jobs/job-1') {
+      if (url === '/api/jobs/job-1' && failure === 'disconnect') {
         return new Response(
           JSON.stringify({
             job: {
@@ -1024,7 +1089,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     });
 
     const user = userEvent.setup();
-    render(<App />);
+    const app = render(<App />);
 
     await user.click(
       await screen.findByRole('button', { name: /The Way of Kings/i })
@@ -1036,43 +1101,53 @@ describe('App phone-first shell, navigation, and themes', () => {
       within(dialog).getByRole('button', { name: /Import & Play/i })
     );
 
-    // Job enters processing ("Importing into your library…"), then SSE errors/disconnects
-    act(() => {
-      instances[0]?.onmessage?.(
-        new MessageEvent('message', {
-          data: JSON.stringify({
-            id: 'job-1',
-            title: 'The Way of Kings',
-            asins: ['B003ZWFO7E'],
-            status: 'processing',
-            progress: 100,
-            message: 'Importing into your library…',
-            libraryItemId: null,
-          }),
-        })
-      );
-    });
-    expect(
-      await within(dialog).findByText(/Importing into your library/i)
-    ).toBeInTheDocument();
+    if (failure === 'silent stream') vi.useFakeTimers();
+    try {
+      const processing: GrabJob = {
+        id: 'job-1',
+        title: 'The Way of Kings',
+        asins: ['B003ZWFO7E'],
+        status: 'processing',
+        progress: 100,
+        message: 'Importing into your library…',
+        libraryItemId: null,
+      };
+      const publish = (stream: MockEventSource, job: GrabJob) => {
+        stream.onmessage?.(new MessageEvent('message', { data: JSON.stringify(job) }));
+      };
+      act(() => publish(instances[0], processing));
+      expect(within(dialog).getByText(/Importing into your library/i)).toBeInTheDocument();
 
-    act(() => {
-      instances[0]?.onerror?.();
-    });
+      if (failure === 'silent stream') {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20_000);
+          instances[0].dispatchEvent(new MessageEvent('heartbeat', { data: '{}' }));
+          await vi.advanceTimersByTimeAsync(41_000);
+        });
+        expect(instances[0].close).not.toHaveBeenCalled();
+        expect(instances).toHaveLength(1);
 
-    // Fallback GET /api/jobs/job-1 recovers 'ready' and launches playback automatically
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/jobs/job-1',
-        expect.anything()
-      );
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/player/abs-item-77/play',
-        expect.objectContaining({ method: 'POST' })
-      );
-    });
+        await act(async () => vi.advanceTimersByTimeAsync(21_000));
+        expect(instances[0].close).toHaveBeenCalled();
+        expect(instances).toHaveLength(2);
+        await act(async () => publish(instances[1], {
+          ...processing,
+          status: 'ready',
+          message: 'Ready to play!',
+          libraryItemId: 'abs-item-77',
+        }));
+        expect(instances[1].close).toHaveBeenCalled();
+      } else {
+        await act(async () => instances[0].onerror?.());
+      }
+
+      expect(fetchMock).toHaveBeenCalledWith('/api/jobs/job-1', expect.anything());
+      expect(fetchMock).toHaveBeenCalledWith('/api/player/abs-item-77/play', expect.objectContaining({ method: 'POST' }));
+    } finally {
+      app.unmount();
+      vi.useRealTimers();
+    }
   });
-
   it('renders Continue Listening at the top followed by personalized recommendation and discover shelves with green inLibrary checkmarks', async () => {
     stubApiFetch();
     const user = userEvent.setup();
@@ -2349,10 +2424,13 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
           )
         );
       }
-      if (url === '/api/genres/Epic') {
+      if (url === '/api/browse/categories/genre%3AEpic') {
         return Promise.resolve(
           new Response(
-            JSON.stringify({ genre: 'Epic', items: [richBook] }),
+            JSON.stringify({
+              category: { id: 'genre:Epic', label: 'Epic', query: 'Epic' },
+              items: [richBook],
+            }),
             { status: 200 }
           )
         );
@@ -2395,11 +2473,11 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       within(dialog2).getByRole('button', { name: 'Genre: Epic' })
     );
     expect(
-      await screen.findByRole('heading', { name: 'Epic' })
+      await screen.findByRole('heading', { name: 'Epic (1)' })
     ).toBeInTheDocument();
-    expect(screen.getByText('Genre Catalog')).toBeInTheDocument();
+    expect(screen.getByRole('searchbox')).toHaveValue('');
 
-    // Open book detail sheet from Genre view -> click Publisher
+    // Open book detail sheet from filtered Browse view -> click Publisher
     await user.click(screen.getByRole('button', { name: /The Way of Kings/i }));
     const dialog3 = await screen.findByRole('dialog', {
       name: /The Way of Kings/i,
@@ -2413,5 +2491,207 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       await screen.findByRole('heading', { name: 'Macmillan Audio' })
     ).toBeInTheDocument();
     expect(screen.getByText('Publisher Catalog')).toBeInTheDocument();
+  });
+
+  it('supports multi-selecting missing books and Grab All Missing with per-book progress in Series view', async () => {
+    const sourcesByUrl = new Map<
+      string,
+      {
+        onmessage: ((ev: MessageEvent) => void) | null;
+        onerror: (() => void) | null;
+        close: () => void;
+      }
+    >();
+    class MockEventSource {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      close = vi.fn();
+      constructor(url: string) {
+        if (url.startsWith('/api/jobs/')) {
+          sourcesByUrl.set(url, this);
+        }
+      }
+    }
+    vi.stubGlobal('EventSource', MockEventSource);
+
+    const ownedBook = makeSeriesBook('cat-1', 'The Way of Kings', '1', 'item-99');
+    const missingBase2 = makeSeriesBook('cat-2', 'Words of Radiance', '2', null);
+    const missingBook2: CatalogBook = {
+      ...missingBase2,
+      defaultEdition: {
+        ...missingBase2.defaultEdition,
+        asins: ['B00WOR0002'],
+        primaryAsin: 'B00WOR0002',
+      },
+    };
+    const missingBase3 = makeSeriesBook('cat-3', 'Oathbringer', '3', null);
+    const missingBook3: CatalogBook = {
+      ...missingBase3,
+      defaultEdition: {
+        ...missingBase3.defaultEdition,
+        asins: ['B00OATH003'],
+        primaryAsin: 'B00OATH003',
+      },
+    };
+    const upcomingBase = makeSeriesBook('cat-4', 'Stormlight Six', '6', null);
+    const upcomingEdition = {
+      ...upcomingBase.defaultEdition,
+      asins: ['B00FUTR006'],
+      primaryAsin: 'B00FUTR006',
+      releaseDate: '2099-05-01',
+    };
+    const upcomingBook: CatalogBook = {
+      ...upcomingBase,
+      defaultEdition: upcomingEdition,
+      editions: [upcomingEdition],
+    };
+    const grabSeriesCalls: Array<{ series: string; bookIds?: string[] }> = [];
+
+    const { fetchMock } = stubApiFetch();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/series/The%20Stormlight%20Archive') {
+        return Response.json({
+          series: 'The Stormlight Archive',
+          items: [ownedBook, missingBook2, missingBook3, upcomingBook],
+        });
+      }
+      if (url === '/api/jobs/grab-series' && init?.method === 'POST') {
+        const payload = JSON.parse(String(init.body ?? '{}')) as {
+          series: string;
+          bookIds?: string[];
+        };
+        grabSeriesCalls.push(payload);
+        const targets = payload.bookIds
+          ? [missingBook2, missingBook3].filter((b) =>
+              payload.bookIds!.includes(b.id)
+            )
+          : [missingBook2, missingBook3];
+        return Response.json({
+          jobs: targets.map((book, idx) => ({
+            book,
+            job: {
+              id: `grab-${book.defaultEdition.primaryAsin}`,
+              title: book.title,
+              asins: book.defaultEdition.asins,
+              status: 'queued',
+              progress: 0,
+              message: 'Queued',
+              libraryItemId: null,
+              seriesGrabOrder: idx + 1,
+            } satisfies GrabJob,
+          })),
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(
+      await screen.findByRole('button', { name: /The Stormlight Archive #1/i })
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'The Stormlight Archive' })
+    ).toBeInTheDocument();
+
+    // Only unowned released books get checkboxes (not owned or upcoming)
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Words of Radiance' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Oathbringer' })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('checkbox', { name: 'Select The Way of Kings' })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('checkbox', { name: 'Select Stormlight Six' })
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Upcoming · 2099-05-01/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Grab All Missing \(2\)/i })
+    ).toBeInTheDocument();
+
+    // Multi-select one book and trigger Grab Selected (1)
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Select Words of Radiance' })
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Grab Selected \(1\)/i })
+    );
+
+    await waitFor(() => {
+      expect(grabSeriesCalls).toEqual([
+        { series: 'The Stormlight Archive', bookIds: ['cat-2'] },
+      ]);
+    });
+    expect(await screen.findByText('Queued')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Grab All Missing \(1\)/i })
+    ).toBeInTheDocument();
+
+    // Live SSE progress for Words of Radiance
+    act(() => {
+      sourcesByUrl
+        .get('/api/jobs/grab-B00WOR0002/events')
+        ?.onmessage?.(
+          new MessageEvent('message', {
+            data: JSON.stringify({
+              id: 'grab-B00WOR0002',
+              title: 'Words of Radiance',
+              asins: ['B00WOR0002'],
+              status: 'downloading',
+              progress: 45,
+              message: 'Downloading (45%)…',
+              libraryItemId: null,
+              seriesGrabOrder: 1,
+            }),
+          })
+        );
+    });
+    expect(await screen.findByText('Downloading 45%')).toBeInTheDocument();
+
+    // Click Grab All Missing (1) for remaining missing book (Oathbringer)
+    await user.click(
+      screen.getByRole('button', { name: /Grab All Missing \(1\)/i })
+    );
+    await waitFor(() => {
+      expect(grabSeriesCalls).toHaveLength(2);
+    });
+    expect(grabSeriesCalls[1]).toEqual({ series: 'The Stormlight Archive' });
+
+    // Ready event flips Words of Radiance to Ready with Play button
+    act(() => {
+      sourcesByUrl
+        .get('/api/jobs/grab-B00WOR0002/events')
+        ?.onmessage?.(
+          new MessageEvent('message', {
+            data: JSON.stringify({
+              id: 'grab-B00WOR0002',
+              title: 'Words of Radiance',
+              asins: ['B00WOR0002'],
+              status: 'ready',
+              progress: 100,
+              message: 'Ready to play!',
+              libraryItemId: 'abs-item-77',
+              seriesGrabOrder: 1,
+            }),
+          })
+        );
+    });
+
+    expect(await screen.findByText('Ready')).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: 'Play Words of Radiance' })
+    );
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/player/abs-item-77/play',
+        expect.objectContaining({ method: 'POST' })
+      );
+    });
   });
 });

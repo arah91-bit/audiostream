@@ -475,12 +475,9 @@ export class AbsClient {
 
     const missingTitles = finishedBooks.filter((book) => !book.title);
     if (missingTitles.length > 0) {
-      const { libraryItems } = await this.fetchJson<{ libraryItems: AbsRawItem[] }>(
-        token, '/api/items/batch/get', {
-          method: 'POST',
-          body: JSON.stringify({ libraryItemIds: missingTitles.map((book) => book.libraryItemId) }),
-        }
-      ).catch(() => ({ libraryItems: [] }));
+      const libraryItems = await this.getItems(
+        token, missingTitles.map((book) => book.libraryItemId)
+      ).catch(() => []);
       const titles = new Map(libraryItems.map((item) => [item.id, item.media?.metadata?.title]));
       for (const book of missingTitles) {
         book.title = titles.get(book.libraryItemId) ?? null;
@@ -644,6 +641,16 @@ export class AbsClient {
       results?: AbsRawItem[];
     };
     return data.results ?? [];
+  }
+
+  async getItems(token: string, libraryItemIds: string[]): Promise<AbsRawItem[]> {
+    const { libraryItems } = await this.fetchJson<{ libraryItems: AbsRawItem[] }>(
+      token, '/api/items/batch/get', {
+        method: 'POST',
+        body: JSON.stringify({ libraryItemIds }),
+      }
+    );
+    return libraryItems;
   }
 
   async getItem(token: string, itemId: string): Promise<LibraryItem | null> {
@@ -937,6 +944,22 @@ export class AbsClient {
     );
     if (!res.ok) {
       throw new Error(`ABS create bookmark failed (${res.status})`);
+    }
+    return (await res.json()) as AudioBookmark;
+  }
+
+  async renameBookmark(token: string, itemId: string, time: number, title: string): Promise<AudioBookmark> {
+    const res = await this.authorizedFetch(
+      `${this.baseUrl}/api/me/item/${encodeURIComponent(itemId)}/bookmark`,
+      {
+        method: 'PATCH',
+        headers: this.headers(token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ time, title }),
+      }
+    );
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new AbsHttpError(res.status);
     }
     return (await res.json()) as AudioBookmark;
   }

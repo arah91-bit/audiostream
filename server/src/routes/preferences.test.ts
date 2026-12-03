@@ -344,6 +344,68 @@ describe('preferences routes (SQLite + app.inject)', () => {
     expect(synced.json().preferences.playerToolbarActions).toEqual(syncedToolbar);
   });
 
+  it('validates, persists, and syncs auto-rewind settings across devices', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:') });
+    apps.push(app);
+    const headers = { cookie: authCookie(config, 'user-1') };
+    const autoRewind = {
+      enabled: true,
+      minRewindSeconds: 3,
+      maxRewindSeconds: 45,
+      activationDelaySeconds: 10,
+      chapterBarrier: false,
+    };
+
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers,
+      payload: { autoRewind },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().preferences.autoRewind).toEqual(autoRewind);
+
+    const invalidBounds = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers,
+      payload: { autoRewind: { ...autoRewind, minRewindSeconds: 50, maxRewindSeconds: 30 } },
+    });
+    expect(invalidBounds.statusCode).toBe(400);
+
+    const updated = await app.inject({
+      method: 'PUT',
+      url: '/api/preferences',
+      headers,
+      payload: { defaultSpeed: 1.25 },
+    });
+    expect(updated.json().preferences.autoRewind).toEqual(autoRewind);
+
+    const syncedSettings = {
+      ...autoRewind,
+      enabled: false,
+      chapterBarrier: true,
+    };
+    const synced = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers,
+      payload: {
+        preferences: {
+          ...updated.json().preferences,
+          autoRewind: syncedSettings,
+          updatedAt: updated.json().preferences.updatedAt + 1,
+        },
+      },
+    });
+    expect(synced.statusCode).toBe(200);
+    expect(synced.json().preferences.autoRewind).toEqual(syncedSettings);
+
+    const retrieved = await app.inject({ method: 'GET', url: '/api/preferences', headers });
+    expect(retrieved.json().preferences.autoRewind).toEqual(syncedSettings);
+  });
+
   it('rejects invalid preference payloads with 400', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');

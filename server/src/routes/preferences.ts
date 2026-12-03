@@ -4,6 +4,7 @@ import type { AppConfig } from '../config.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import { parseAudioProcessingPreferences } from '../lib/audio-processing-preferences.js';
+import { parseAutoRewindPreferences } from '../lib/auto-rewind-preferences.js';
 import { parsePlayerToolbarActions } from '../lib/player-toolbar-preferences.js';
 import { parseSleepTimerPreferences } from '../lib/sleep-timer-preferences.js';
 
@@ -81,6 +82,12 @@ function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: stri
     const playerToolbarActions = parsePlayerToolbarActions(raw.playerToolbarActions);
     if (!playerToolbarActions) return { error: 'Invalid player toolbar shortcuts' };
     patch.playerToolbarActions = playerToolbarActions;
+  }
+
+  if (raw.autoRewind !== undefined) {
+    const autoRewind = parseAutoRewindPreferences(raw.autoRewind);
+    if (!autoRewind) return { error: 'Invalid auto-rewind settings' };
+    patch.autoRewind = autoRewind;
   }
 
   return { patch };
