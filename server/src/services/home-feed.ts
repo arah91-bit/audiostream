@@ -22,6 +22,7 @@ function toAbsCandidates(items: LibraryItem[]): AbsMatchCandidate[] {
   return items.map((item) => ({
     id: item.id,
     title: item.title,
+    asin: item.asin,
     authorName: item.authorName,
   }));
 }

@@ -113,6 +113,36 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
     );
   });
 
+  it.each([
+    { partOneId: null, action: 'Import & Play' },
+    { partOneId: 'abs-part-1', action: 'Play' },
+  ])('offers $action for a multipart GraphicAudio Edition based on Part 1', async ({ partOneId, action }) => {
+    const user = userEvent.setup();
+    const book = makeCatalogBook({ inLibrary: true, libraryItemId: 'abs-other-edition' });
+    const edition = { ...book.defaultEdition, libraryItemId: partOneId };
+    book.defaultEdition = edition;
+    book.editions[0] = edition;
+    const onPlayLibraryItem = vi.fn();
+    const onGrabEdition = vi.fn();
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={onPlayLibraryItem}
+        onGrabEdition={onGrabEdition}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: action }));
+    if (partOneId) {
+      expect(onPlayLibraryItem).toHaveBeenCalledWith(partOneId);
+    } else {
+      expect(onGrabEdition).toHaveBeenCalledWith(book.title, edition);
+    }
+  });
+
   it('renders Play, Download, Mark Finished, and Reset Progress for owned LibraryItem and calls BFF progress routes', async () => {
     const user = userEvent.setup();
     const ownedEdition = makeEdition({ libraryItemId: 'item-99' });

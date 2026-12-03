@@ -5,7 +5,7 @@ import {
   type LibraryItem,
   type PlaybackSession,
 } from '@audiostream/shared';
-import { normalizeKey, stripReleaseNoise } from '../services/grouping.js';
+import { extractPartInfo, normalizeKey, stripReleaseNoise } from '../services/grouping.js';
 
 export interface AbsUserProgress {
   libraryItemId: string;
@@ -304,13 +304,14 @@ export class AbsClient {
 
   /**
    * Looks up a newly imported library item by exact ASIN first, falling back
-   * to normalized `(primaryAuthor, baseTitle)` when an author is known.
+   * to normalized author and title while preserving any required part identity.
    */
   async findItemByAsinOrTitle(
     token: string,
     asin: string,
     title: string,
-    authors: string[] = []
+    authors: string[] = [],
+    requirePartOne = false
   ): Promise<string | null> {
     const query = stripReleaseNoise(title) || title;
     const candidates = await this.searchLibrary(token, query).catch(() => []);
@@ -332,8 +333,14 @@ export class AbsClient {
       return null;
     }
 
+    const targetPart = extractPartInfo(title);
+    const targetPartNumber = requirePartOne ? 1 : targetPart?.partNumber;
+
     for (const item of candidates) {
       const norm = normalizeAbsMetadata(item.media?.metadata);
+      const itemPart = extractPartInfo(norm.title);
+      if (itemPart?.partNumber !== targetPartNumber) continue;
+      if (targetPart && itemPart?.totalParts !== targetPart.totalParts) continue;
       const itemTitleKey = normalizeKey(stripReleaseNoise(norm.title));
       if (itemTitleKey !== targetTitleKey) continue;
       if (norm.authors.some((a) => targetAuthorKeys.has(normalizeKey(a)))) {

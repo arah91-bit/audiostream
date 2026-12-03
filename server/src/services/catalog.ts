@@ -36,6 +36,7 @@ export function toAbsMatchCandidates(items: AbsRawItem[]): AbsMatchCandidate[] {
     candidates.push({
       id: item.id,
       title: item.media?.metadata?.title ?? '',
+      asin: norm.asin,
       authorName: norm.authors[0] ?? (norm.authorName !== 'Unknown Author' ? norm.authorName : ''),
     });
   }

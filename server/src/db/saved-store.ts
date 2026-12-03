@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CatalogBook, GrabJob, SavedBook } from '@audiostream/shared';
+import { applyReadyGrabToBook, type CatalogBook, type GrabJob, type SavedBook } from '@audiostream/shared';
 
 interface SavedBookRow {
   user_id: string;
@@ -21,7 +21,7 @@ function rowToSavedBook(row: SavedBookRow): SavedBook {
     : null;
   return {
     id: row.book_id,
-    book,
+    book: applyReadyGrabToBook(book, unstartedGrab),
     isBookmarked: row.is_bookmarked === 1,
     unstartedGrab,
     savedAt: row.saved_at,
@@ -130,14 +130,7 @@ export class SavedStore {
       : (incomingGrab ?? existingGrab);
     if (!isBookmarked && !effectiveGrab) return;
     const book = acceptsSnapshot || !existing ? item.book : existing.book;
-    const effectiveBook: CatalogBook =
-      effectiveGrab?.libraryItemId && !book.libraryItemId
-        ? {
-            ...book,
-            inLibrary: true,
-            libraryItemId: effectiveGrab.libraryItemId,
-          }
-        : book;
+    const effectiveBook = applyReadyGrabToBook(book, effectiveGrab);
 
     this.db
       .prepare(
@@ -220,10 +213,7 @@ export class SavedStore {
 
   upsertGrab(userId: string, book: CatalogBook, job: GrabJob): SavedBook {
     const now = Date.now();
-    const nextBook: CatalogBook =
-      job.libraryItemId && !book.libraryItemId
-        ? { ...book, inLibrary: true, libraryItemId: job.libraryItemId }
-        : book;
+    const nextBook = applyReadyGrabToBook(book, job);
 
     this.db
       .prepare(

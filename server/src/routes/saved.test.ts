@@ -450,6 +450,13 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
           primaryAsin: 'B003C26RG4',
           title: "Sheepfarmer's Daughter",
         },
+        {
+          ...makeBook().defaultEdition,
+          asins: ['B00GA00001', 'B00GA00002'],
+          primaryAsin: 'B00GA00001',
+          isGraphicAudio: true,
+          partCount: 2,
+        },
       ],
     });
 
@@ -514,6 +521,11 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       book: {
         inLibrary: true,
         libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+        defaultEdition: { libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c' },
+        editions: [
+          { primaryAsin: 'B003C26RG4', libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c' },
+          { primaryAsin: 'B00GA00001', libraryItemId: null },
+        ],
       },
       unstartedGrab: {
         status: 'ready',
@@ -550,9 +562,17 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       },
     });
     expect(syncRes.statusCode).toBe(200);
-    expect(syncRes.json().saved[0]?.unstartedGrab).toMatchObject({
-      status: 'ready',
-      libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+    expect(syncRes.json().saved[0]).toMatchObject({
+      book: {
+        editions: [
+          { primaryAsin: 'B003C26RG4', libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c' },
+          { primaryAsin: 'B00GA00001', libraryItemId: null },
+        ],
+      },
+      unstartedGrab: {
+        status: 'ready',
+        libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+      },
     });
   });
 });
