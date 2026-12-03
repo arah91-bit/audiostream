@@ -5,12 +5,25 @@ import type {
 } from '@audiostream/shared';
 import { api } from '../api';
 import {
+  getLastKnownUser,
   readOfflineMutations,
   readOfflineSnapshot,
   writeOfflineSnapshot,
+  type StoredDownload,
 } from './offlineStore';
 
-export const AUDIO_CACHE_NAME = 'audiostream-audio-v1';
+// Keep this prefix in sync with the service worker.
+const AUDIO_CACHE_PREFIX = 'audiostream-audio-v2:';
+
+function audioCacheName(userId: string): string {
+  return `${AUDIO_CACHE_PREFIX}${userId}`;
+}
+
+function requireActiveListener(userId: string): void {
+  if (getLastKnownUser()?.id !== userId) {
+    throw new Error('The active listener changed during the download');
+  }
+}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -34,18 +47,24 @@ export async function downloadLibraryItem(
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
     void navigator.storage.persist().catch(() => {});
   }
+  requireActiveListener(userId);
   const { session } = await api.getDownloadSession(libraryItemId);
   const tracks = session.tracks ?? [];
   const trackUrls: string[] = [];
   let totalBytes = 0;
 
   const cache =
-    typeof caches !== 'undefined' ? await caches.open(AUDIO_CACHE_NAME) : null;
+    typeof caches !== 'undefined' ? await caches.open(audioCacheName(userId)) : null;
 
   for (let i = 0; i < tracks.length; i += 1) {
     const track = tracks[i];
     const downloadUrl = `/api/player/download/${encodeURIComponent(libraryItemId)}/${encodeURIComponent(track.ino)}`;
-    const res = await fetch(downloadUrl, { credentials: 'include' });
+    requireActiveListener(userId);
+    const res = await fetch(downloadUrl, {
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    requireActiveListener(userId);
     if (!res.ok) {
       throw new Error(`Download failed (${res.status})`);
     }
@@ -74,11 +93,14 @@ export async function downloadLibraryItem(
   }
 
   // Best-effort cover caching
+  requireActiveListener(userId);
   if (cache && session.coverUrl) {
     try {
       const coverRes = await fetch(session.coverUrl, {
         credentials: 'include',
+        cache: 'no-store',
       });
+      requireActiveListener(userId);
       if (coverRes.ok) {
         await cache.put(session.coverUrl, coverRes);
       }
@@ -87,7 +109,9 @@ export async function downloadLibraryItem(
     }
   }
 
-  const record: OfflineDownloadRecord = {
+  requireActiveListener(userId);
+  const record: StoredDownload = {
+    mediaCacheVersion: 2,
     libraryItemId,
     book: { ...book, inLibrary: true, libraryItemId },
     session,
@@ -101,7 +125,7 @@ export async function downloadLibraryItem(
     record,
     ...snap.downloads.filter((d) => d.libraryItemId !== libraryItemId),
   ];
-  writeOfflineSnapshot(userId, { downloads: nextDownloads });
+  await writeOfflineSnapshot(userId, { downloads: nextDownloads });
   onProgress?.(100);
   return record;
 }
@@ -115,7 +139,7 @@ export async function removeDownloadedItem(
 
   if (typeof caches !== 'undefined') {
     try {
-      const cache = await caches.open(AUDIO_CACHE_NAME);
+      const cache = await caches.open(audioCacheName(userId));
       if (target) {
         await Promise.all(target.trackUrls.map((url) => cache.delete(url)));
         if (target.session.coverUrl) {
@@ -127,10 +151,10 @@ export async function removeDownloadedItem(
     }
   }
 
-  const nextDownloads = snap.downloads.filter(
+  const nextDownloads = readOfflineSnapshot(userId).downloads.filter(
     (d) => d.libraryItemId !== libraryItemId
   );
-  writeOfflineSnapshot(userId, { downloads: nextDownloads });
+  await writeOfflineSnapshot(userId, { downloads: nextDownloads });
   return nextDownloads;
 }
 
