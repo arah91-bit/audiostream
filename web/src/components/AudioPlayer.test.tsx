@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   CatalogBook,
   PlaybackSession,
@@ -838,6 +838,68 @@ describe('AudioPlayer Now Playing sheet', () => {
     expect(audio.currentTime).toBe(1328);
   });
 
+  it('registers MediaSession seekto handler to scrub playback position, update position state, and sync progress', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const handlers = new Map<string, ((details?: { seekTime?: number; seekOffset?: number }) => void) | null>();
+    const setPositionState = vi.fn();
+    Object.defineProperty(navigator, 'mediaSession', {
+      configurable: true,
+      value: {
+        metadata: null,
+        playbackState: 'none',
+        setActionHandler: vi.fn((action: string, handler: ((details?: { seekTime?: number; seekOffset?: number }) => void) | null) => {
+          handlers.set(action, handler);
+        }),
+        setPositionState,
+      },
+    });
+    vi.stubGlobal('MediaMetadata', vi.fn((init: MediaMetadataInit) => init));
+
+    const { container, unmount } = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1300 })}
+        preferences={makePreferences()}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    fireEvent.loadedMetadata(audio);
+    setPositionState.mockClear();
+    fetchMock.mockClear();
+
+    // Invalid seekTime is ignored
+    act(() => {
+      handlers.get('seekto')?.({ seekTime: Number.NaN });
+    });
+    expect(audio.currentTime).toBe(1300);
+
+    // Valid seekTime updates playback position, slider, position state, and syncs progress
+    act(() => {
+      handlers.get('seekto')?.({ seekTime: 1850 });
+    });
+    expect(audio.currentTime).toBe(1850);
+    expect(screen.getByRole('slider', { name: 'Book progress' })).toHaveValue('1850');
+    expect(setPositionState).toHaveBeenCalledWith(
+      expect.objectContaining({ duration: 3600, position: 1850 })
+    );
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/player/session/sess-1/sync',
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.stringContaining('"currentTime":1850'),
+        })
+      );
+    });
+
+    unmount();
+    expect(handlers.get('seekto')).toBeNull();
+  });
+
   it('opens Bookmarks drawer, creates at current timestamp, taps to seek, and deletes bookmarks', async () => {
     const initialBookmarks = [
       {
@@ -1212,5 +1274,407 @@ describe('AudioPlayer Now Playing sheet', () => {
     expect(
       screen.getByRole('button', { name: 'Play' })
     ).toBeInTheDocument();
+  });
+});
+
+describe('AudioPlayer keyboard shortcuts', () => {
+  it('controls play/pause, skip back/forward, and chapter navigation from keyboard shortcuts', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    );
+
+    const { container } = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1300 })}
+        preferences={makePreferences({ skipBackSeconds: 12, skipForwardSeconds: 40 })}
+        expanded
+        autoPlay={false}
+        onClose={vi.fn()}
+      />
+    );
+
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    const playSpy = vi.spyOn(audio, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(audio, 'pause');
+
+    // Space starts playback when paused
+    await act(async () => {
+      fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    });
+    expect(playSpy).toHaveBeenCalledTimes(1);
+
+    // Space pauses when playing
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false });
+    fireEvent.play(audio);
+    act(() => {
+      fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    });
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+
+    // ArrowLeft skips back by skipBackSeconds (12s)
+    act(() => {
+      fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    });
+    expect(audio.currentTime).toBe(1288);
+
+    // ArrowRight skips forward by skipForwardSeconds (40s)
+    act(() => {
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+    });
+    expect(audio.currentTime).toBe(1328);
+
+    // Shift+ArrowRight jumps to next chapter (Chapter 2: Mist at 2400)
+    act(() => {
+      fireEvent.keyDown(window, { key: 'ArrowRight', shiftKey: true });
+    });
+    expect(audio.currentTime).toBe(2400);
+
+    // Shift+ArrowLeft within 3s of chapter start jumps to previous chapter (Chapter 1 at 1200)
+    act(() => {
+      fireEvent.keyDown(window, { key: 'ArrowLeft', shiftKey: true });
+    });
+    expect(audio.currentTime).toBe(1200);
+  });
+
+  it('adjusts speed with [ and ], creates a bookmark with B, and toggles mute with M', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/items/item-1/bookmarks' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { title: string; time: number };
+        return Response.json(
+          {
+            bookmark: {
+              libraryItemId: 'item-1',
+              title: body.title,
+              time: body.time,
+              createdAt: 1700000000000,
+            },
+          },
+          { status: 201 }
+        );
+      }
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { container } = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1300 })}
+        preferences={makePreferences({ defaultSpeed: 1 })}
+        expanded
+        autoPlay={false}
+        onClose={vi.fn()}
+      />
+    );
+
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    expect(audio.playbackRate).toBe(1);
+    expect(audio.muted).toBe(false);
+
+    // ] increases speed, [ decreases speed, clamped to [0.5, 3]
+    act(() => {
+      fireEvent.keyDown(window, { key: ']' });
+    });
+    expect(audio.playbackRate).toBe(1.25);
+    expect(screen.getByRole('button', { name: /1\.25x speed/i })).toBeInTheDocument();
+
+    act(() => {
+      fireEvent.keyDown(window, { key: '[' });
+      fireEvent.keyDown(window, { key: '[' });
+    });
+    expect(audio.playbackRate).toBe(0.75);
+
+    act(() => {
+      fireEvent.keyDown(window, { key: '[' });
+      fireEvent.keyDown(window, { key: '[' });
+    });
+    expect(audio.playbackRate).toBe(0.5);
+
+    // M toggles mute on audio element and button state
+    expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
+    act(() => {
+      fireEvent.keyDown(window, { key: 'm' });
+    });
+    expect(audio.muted).toBe(true);
+    expect(screen.getByRole('button', { name: 'Unmute' })).toBeInTheDocument();
+
+    act(() => {
+      fireEvent.keyDown(window, { key: 'M' });
+    });
+    expect(audio.muted).toBe(false);
+    expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument();
+
+    // B creates a bookmark at the current timestamp (1300 -> 21:40)
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'b' });
+    });
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/items/item-1/bookmarks',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ title: 'Bookmark at 21:40', time: 1300 }),
+        })
+      );
+    });
+    expect(screen.getByRole('status')).toHaveTextContent(/bookmark saved/i);
+  });
+
+  it('suppresses keyboard shortcuts when focus is inside inputs, textareas, selects, contentEditable, or dialogs', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+
+    const { container } = render(
+      <div>
+        <input type="text" aria-label="Search input" />
+        <textarea aria-label="Notes textarea" />
+        <select aria-label="Filter select">
+          <option value="a">A</option>
+          <option value="b">B</option>
+        </select>
+        <div role="textbox" aria-label="Rich editor" contentEditable="true" tabIndex={0} />
+        <div role="dialog" aria-label="External modal">
+          <button type="button">Modal Action</button>
+        </div>
+        <AudioPlayer
+          session={makeSession({ currentTime: 1300 })}
+          preferences={makePreferences({ defaultSpeed: 1 })}
+          expanded={false}
+          autoPlay={false}
+          onClose={vi.fn()}
+        />
+      </div>
+    );
+
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    fireEvent.loadedMetadata(audio);
+    const playSpy = vi.spyOn(audio, 'play').mockResolvedValue(undefined);
+    fetchMock.mockClear();
+
+    const targets: HTMLElement[] = [
+      screen.getByLabelText('Search input'),
+      screen.getByLabelText('Notes textarea'),
+      screen.getByLabelText('Filter select'),
+      screen.getByLabelText('Rich editor'),
+      screen.getByRole('button', { name: 'Modal Action' }),
+    ];
+
+    for (const el of targets) {
+      el.focus();
+      fireEvent.keyDown(el, { key: ' ', code: 'Space' });
+      fireEvent.keyDown(el, { key: 'ArrowLeft' });
+      fireEvent.keyDown(el, { key: 'ArrowRight' });
+      fireEvent.keyDown(el, { key: 'ArrowLeft', shiftKey: true });
+      fireEvent.keyDown(el, { key: ']' });
+      fireEvent.keyDown(el, { key: '[' });
+      fireEvent.keyDown(el, { key: 'b' });
+      fireEvent.keyDown(el, { key: 'm' });
+    }
+
+    expect(playSpy).not.toHaveBeenCalled();
+    expect(audio.currentTime).toBe(1300);
+    expect(audio.playbackRate).toBe(1);
+    expect(audio.muted).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/items/item-1/bookmarks', expect.anything());
+
+    // Also verify <dialog open> blocks shortcuts even if focus is on document.body
+    const nativeDialog = document.createElement('dialog');
+    nativeDialog.setAttribute('open', '');
+    document.body.appendChild(nativeDialog);
+    try {
+      fireEvent.keyDown(window, { key: 'm' });
+      fireEvent.keyDown(window, { key: ']' });
+      expect(audio.muted).toBe(false);
+      expect(audio.playbackRate).toBe(1);
+    } finally {
+      nativeDialog.remove();
+    }
+
+    // Typing with userEvent into an input never triggers shortcuts
+    await user.click(screen.getByLabelText('Search input'));
+    await user.type(screen.getByLabelText('Search input'), 'mb test');
+    expect(audio.muted).toBe(false);
+    expect(audio.playbackRate).toBe(1);
+    expect(playSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not hijack Space when focus is on a button inside Now Playing, while other shortcuts still work', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true })));
+    const user = userEvent.setup();
+    const onExpandedChange = vi.fn();
+
+    const { container } = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1300 })}
+        preferences={makePreferences({ defaultSpeed: 1 })}
+        expanded
+        autoPlay={false}
+        onExpandedChange={onExpandedChange}
+        onClose={vi.fn()}
+      />
+    );
+
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    fireEvent.loadedMetadata(audio);
+    const playSpy = vi.spyOn(audio, 'play').mockResolvedValue(undefined);
+
+    // Focus the Minimize button and press Space -> activates Minimize, does NOT toggle playback
+    const minimizeBtn = screen.getByRole('button', { name: 'Minimize' });
+    minimizeBtn.focus();
+    await user.keyboard(' ');
+    expect(onExpandedChange).toHaveBeenCalledWith(false);
+    expect(playSpy).not.toHaveBeenCalled();
+
+    // Pressing M while a non-input control inside Now Playing has focus still mutes
+    act(() => {
+      fireEvent.keyDown(minimizeBtn, { key: 'm' });
+    });
+    expect(audio.muted).toBe(true);
+  });
+});
+
+describe('AudioPlayer responsive wide-screen layout', () => {
+  function mockMatchMedia(initialMatches: boolean) {
+    let matches = initialMatches;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    const mql = {
+      get matches() {
+        return matches;
+      },
+      media: '(min-width: 768px)',
+      onchange: null,
+      addEventListener: vi.fn((_type: string, cb: (event: MediaQueryListEvent) => void) => {
+        listeners.add(cb);
+      }),
+      removeEventListener: vi.fn((_type: string, cb: (event: MediaQueryListEvent) => void) => {
+        listeners.delete(cb);
+      }),
+      dispatchChange(next: boolean) {
+        matches = next;
+        const event = { matches: next, media: '(min-width: 768px)' } as MediaQueryListEvent;
+        for (const cb of listeners) cb(event);
+      },
+    };
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => mql),
+    });
+    return mql;
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'matchMedia');
+  });
+
+  it('renders a two-column split on tablet/desktop viewports and auto-centers the active chapter', async () => {
+    mockMatchMedia(true);
+    const scrollIntoViewSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === '/api/items/item-1/bookmarks') {
+        return Response.json({
+          bookmarks: [
+            {
+              libraryItemId: 'item-1',
+              title: 'Saved Cliffhanger',
+              time: 500,
+              createdAt: 1700000000000,
+            },
+          ],
+        });
+      }
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    const { container, unmount } = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1300 })}
+        preferences={makePreferences()}
+        expanded
+        autoPlay={false}
+        onClose={vi.fn()}
+      />
+    );
+
+    try {
+      const audio = container.querySelector('audio') as HTMLAudioElement;
+      fireEvent.loadedMetadata(audio);
+
+      // Two-column split container renders controls and live side panel simultaneously
+      const split = screen.getByTestId('now-playing-split');
+      expect(split.className).toMatch(/grid-cols-1/);
+      expect(split.className).toMatch(/md:grid-cols-2/);
+      expect(screen.getByRole('slider', { name: 'Book progress' })).toBeInTheDocument();
+
+      // Side panel defaults to Chapters with active chapter marked and auto-centered
+      const chaptersTab = screen.getByRole('tab', { name: /chapters/i });
+      expect(chaptersTab).toHaveAttribute('aria-selected', 'true');
+
+      const activeChapterBtn = screen.getByRole('button', { name: /Chapter 1: Ash/i });
+      expect(activeChapterBtn).toHaveAttribute('aria-current', 'true');
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
+      expect(scrollIntoViewSpy.mock.instances[0]).toBe(activeChapterBtn);
+      expect(scrollIntoViewSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ block: 'center' })
+      );
+
+      // Advancing to next chapter re-centers on the new active chapter
+      scrollIntoViewSpy.mockClear();
+      await user.click(screen.getByRole('button', { name: 'Next chapter' }));
+      const nextChapterBtn = screen.getByRole('button', { name: /Chapter 2: Mist/i });
+      expect(nextChapterBtn).toHaveAttribute('aria-current', 'true');
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
+      expect(scrollIntoViewSpy.mock.instances[0]).toBe(nextChapterBtn);
+      expect(scrollIntoViewSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ block: 'center' })
+      );
+
+      // Switching side panel tabs keeps playback controls visible alongside Queue and Bookmarks
+      await user.click(screen.getByRole('tab', { name: /queue/i }));
+      expect(screen.getByRole('slider', { name: 'Book progress' })).toBeInTheDocument();
+      expect(screen.getByText(/play queue is empty/i)).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: /bookmarks/i }));
+      expect(await screen.findByText('Saved Cliffhanger')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: /^saved cliffhanger/i }));
+      expect(audio.currentTime).toBe(500);
+      // Side panel remains open on wide viewports after seeking to a bookmark
+      expect(screen.getByRole('tab', { name: /bookmarks/i })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByRole('slider', { name: 'Book progress' })).toBeInTheDocument();
+    } finally {
+      unmount();
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it('switches between single-column mobile mode and wide split mode when viewport changes', () => {
+    const mql = mockMatchMedia(false);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true })));
+
+    render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1300 })}
+        preferences={makePreferences()}
+        expanded
+        autoPlay={false}
+        onClose={vi.fn()}
+      />
+    );
+
+    // Narrow viewport: side panel tabs are not shown until drawer is opened
+    expect(screen.queryByTestId('now-playing-split')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /chapters/i })).not.toBeInTheDocument();
+
+    // Resizing to tablet/desktop switches into two-column split layout
+    act(() => {
+      mql.dispatchChange(true);
+    });
+    expect(screen.getByTestId('now-playing-split')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /chapters/i })).toHaveAttribute('aria-selected', 'true');
   });
 });

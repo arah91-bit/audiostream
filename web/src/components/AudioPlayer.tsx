@@ -17,6 +17,8 @@ import {
   SkipForward,
   SlidersHorizontal,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -90,6 +92,58 @@ interface Props {
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const CLOSING_CHAPTER = /^(?:chapter \d+\s*[:.-]\s*)?(?:(?:closing|end(?:ing)?|final)\s+)?(?:credits?|outro)\b/i;
+const DIALOG_SELECTOR = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+const INTERACTIVE_SPACE_SELECTOR =
+  'button, a[href], summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="radio"], [role="slider"]';
+
+function isEditableElement(el: Element | null): boolean {
+  if (!el) return false;
+  if (el.closest('input, textarea, select')) return true;
+  if (el instanceof HTMLElement && el.isContentEditable) return true;
+  const editable = el.closest('[contenteditable]');
+  if (editable) {
+    const val = editable.getAttribute('contenteditable');
+    if (val === '' || val === 'true' || val === 'plaintext-only') return true;
+  }
+  return false;
+}
+
+function isBlockedByDialog(el: Element | null, nowPlayingDialog: HTMLElement | null): boolean {
+  const closestDialog = el?.closest('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]') ?? null;
+  if (closestDialog && closestDialog !== nowPlayingDialog) return true;
+  for (const dialog of document.querySelectorAll(DIALOG_SELECTOR)) {
+    if (dialog !== nowPlayingDialog) return true;
+  }
+  return false;
+}
+
+function isInteractiveSpaceTarget(el: Element | null): boolean {
+  return Boolean(el?.closest(INTERACTIVE_SPACE_SELECTOR));
+}
+
+type PlayerPanel = 'chapters' | 'bookmarks' | 'queue';
+const WIDE_VIEWPORT_QUERY = '(min-width: 768px)';
+
+function useWideViewport(): boolean {
+  const [isWide, setIsWide] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(WIDE_VIEWPORT_QUERY).matches
+      : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mql = window.matchMedia(WIDE_VIEWPORT_QUERY);
+    setIsWide(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => setIsWide(event.matches);
+    mql.addEventListener?.('change', onChange);
+    return () => mql.removeEventListener?.('change', onChange);
+  }, []);
+
+  return isWide;
+}
 
 function shouldAutoFinish(session: PlaybackSession, time: number) {
   const lastChapter = session.chapters.at(-1);
@@ -140,6 +194,7 @@ export function AudioPlayer({
   const [replacement, setReplacement] = useState<{ originalId: string; session: PlaybackSession }>();
   const session = replacement?.originalId === requestedSession.sessionId ? replacement.session : requestedSession;
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const nowPlayingDialogRef = useRef<HTMLDivElement | null>(null);
   const fallbackRequestRef = useRef<symbol | null>(null);
   const [playbackError, setPlaybackError] = useState(false);
   const [internalExpanded, setInternalExpanded] = useState(false);
@@ -166,9 +221,14 @@ export function AudioPlayer({
     setShowAudioSettings(false);
   }
 
-  const [showChapters, setShowChapters] = useState(false);
-  const [showBookmarks, setShowBookmarks] = useState(false);
-  const [showQueue, setShowQueue] = useState(false);
+  const isWide = useWideViewport();
+  const [activePanel, setActivePanel] = useState<PlayerPanel | null>(null);
+  const showChapters = activePanel === 'chapters';
+  const showBookmarks = activePanel === 'bookmarks';
+  const showQueue = activePanel === 'queue';
+  const sideTab: PlayerPanel = activePanel ?? 'chapters';
+  const activeChapterRef = useRef<HTMLButtonElement | null>(null);
+  const hasCenteredChapterRef = useRef(false);
   const [queueSearchQuery, setQueueSearchQuery] = useState('');
   const [queueSearchResults, setQueueSearchResults] = useState<CatalogBook[] | null>(null);
   const [queueSearching, setQueueSearching] = useState(false);
@@ -180,6 +240,9 @@ export function AudioPlayer({
   const [showSpeedPicker, setShowSpeedPicker] = useState(false);
   const [showSleepPicker, setShowSleepPicker] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [shortcutStatus, setShortcutStatus] = useState<string | null>(null);
+  const shortcutStatusTimerRef = useRef<number | null>(null);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [globalTime, setGlobalTime] = useState(session.currentTime);
   const [speed, setSpeed] = useState(preferences?.defaultSpeed ?? 1);
@@ -220,14 +283,15 @@ export function AudioPlayer({
   }, [session.coverUrl, theme]);
 
   useEffect(() => {
-    setShowBookmarks(false);
+    setActivePanel(null);
     setBookmarks([]);
     setBookmarkTitle('');
     setBookmarkError(null);
   }, [session.libraryItemId]);
 
+  const bookmarksVisible = isWide ? (expanded && sideTab === 'bookmarks') : showBookmarks;
   useEffect(() => {
-    if (!showBookmarks) return;
+    if (!bookmarksVisible) return;
     let cancelled = false;
     setBookmarksLoading(true);
     setBookmarkError(null);
@@ -253,14 +317,31 @@ export function AudioPlayer({
     return () => {
       cancelled = true;
     };
-  }, [showBookmarks, session.libraryItemId]);
+  }, [bookmarksVisible, session.libraryItemId]);
 
-  const handleCreateBookmark = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const showShortcutNotice = (message: string) => {
+    setShortcutStatus(message);
+    if (shortcutStatusTimerRef.current !== null) {
+      window.clearTimeout(shortcutStatusTimerRef.current);
+    }
+    shortcutStatusTimerRef.current = window.setTimeout(() => {
+      setShortcutStatus(null);
+      shortcutStatusTimerRef.current = null;
+    }, 2500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (shortcutStatusTimerRef.current !== null) {
+        window.clearTimeout(shortcutStatusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const createBookmarkAtCurrentTime = async (customTitle?: string) => {
     if (bookmarkSaving) return;
     const time = Math.max(0, globalTime);
-    const title =
-      bookmarkTitle.trim() || `Bookmark at ${formatTimestamp(time)}`;
+    const title = customTitle?.trim() || `Bookmark at ${formatTimestamp(time)}`;
     setBookmarkSaving(true);
     setBookmarkError(null);
     try {
@@ -274,14 +355,25 @@ export function AudioPlayer({
           (a, b) => a.time - b.time
         )
       );
-      setBookmarkTitle('');
+      if (customTitle !== undefined) {
+        setBookmarkTitle('');
+      } else {
+        showShortcutNotice(`Bookmark saved at ${formatTimestamp(time)}`);
+      }
     } catch (err) {
-      setBookmarkError(
-        err instanceof Error ? err.message : 'Failed to create bookmark'
-      );
+      const msg = err instanceof Error ? err.message : 'Failed to create bookmark';
+      setBookmarkError(msg);
+      if (customTitle === undefined) {
+        showShortcutNotice(msg);
+      }
     } finally {
       setBookmarkSaving(false);
     }
+  };
+
+  const handleCreateBookmark = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await createBookmarkAtCurrentTime(bookmarkTitle);
   };
 
   const handleDeleteBookmark = async (time: number) => {
@@ -341,6 +433,21 @@ export function AudioPlayer({
 
   const activeChapter =
     activeChapterIndex >= 0 ? session.chapters[activeChapterIndex] : null;
+
+  const chaptersPanelVisible = expanded && (isWide ? sideTab === 'chapters' : showChapters);
+  useEffect(() => {
+    if (!chaptersPanelVisible) {
+      hasCenteredChapterRef.current = false;
+      return;
+    }
+    const activeEl = activeChapterRef.current;
+    if (!activeEl) return;
+    activeEl.scrollIntoView?.({
+      block: 'center',
+      behavior: hasCenteredChapterRef.current ? 'smooth' : 'auto',
+    });
+    hasCenteredChapterRef.current = true;
+  }, [chaptersPanelVisible, activeChapterIndex, session.libraryItemId]);
 
   const sessionAuthors = useMemo(() => {
     if (session.authors && session.authors.length > 0) {
@@ -702,12 +809,18 @@ export function AudioPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveUpdate, progress, session.libraryItemId]);
 
-  // Apply playback speed
+  // Apply playback speed & mute state
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.playbackRate = speed;
     }
   }, [speed]);
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.muted = muted;
+    }
+  }, [muted]);
 
   useEffect(() => {
     onPlaybackStateChange?.({
@@ -776,6 +889,11 @@ export function AudioPlayer({
     safeSetHandler('seekforward', (details) => {
       seekToGlobal(globalTime + (details?.seekOffset ?? skipForwardSeconds));
     });
+    safeSetHandler('seekto', (details) => {
+      if (typeof details?.seekTime === 'number' && Number.isFinite(details.seekTime)) {
+        seekToGlobal(details.seekTime);
+      }
+    });
     safeSetHandler('previoustrack', handlePreviousChapter);
     safeSetHandler('nexttrack', handleNextChapter);
 
@@ -784,6 +902,7 @@ export function AudioPlayer({
       safeSetHandler('pause', null);
       safeSetHandler('seekbackward', null);
       safeSetHandler('seekforward', null);
+      safeSetHandler('seekto', null);
       safeSetHandler('previoustrack', null);
       safeSetHandler('nexttrack', null);
     };
@@ -810,6 +929,74 @@ export function AudioPlayer({
     }
   }
 
+  const handleShortcutKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    const targetEl = event.target instanceof Element ? event.target : null;
+    const activeEl = document.activeElement;
+    if (
+      isEditableElement(targetEl) ||
+      isEditableElement(activeEl) ||
+      isBlockedByDialog(targetEl, nowPlayingDialogRef.current) ||
+      isBlockedByDialog(activeEl, nowPlayingDialogRef.current)
+    ) {
+      return;
+    }
+    if (event.code === 'Space' || event.key === ' ') {
+      if (event.shiftKey || event.repeat) return;
+      if (isInteractiveSpaceTarget(targetEl) || isInteractiveSpaceTarget(activeEl)) return;
+      event.preventDefault();
+      togglePlay();
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      if (event.shiftKey) {
+        if (!event.repeat) handlePreviousChapter();
+      } else {
+        seekToGlobal(globalTime - skipBackSeconds);
+      }
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      if (event.shiftKey) {
+        if (!event.repeat) handleNextChapter();
+      } else {
+        seekToGlobal(globalTime + skipForwardSeconds);
+      }
+      return;
+    }
+    if (event.key === '[') {
+      event.preventDefault();
+      setSpeed((prev) => Math.max(0.5, Math.min(3, Math.round((prev - 0.25) * 100) / 100)));
+      return;
+    }
+    if (event.key === ']') {
+      event.preventDefault();
+      setSpeed((prev) => Math.max(0.5, Math.min(3, Math.round((prev + 0.25) * 100) / 100)));
+      return;
+    }
+    if (event.key.toLowerCase() === 'b') {
+      if (event.repeat) return;
+      event.preventDefault();
+      void createBookmarkAtCurrentTime();
+      return;
+    }
+    if (event.key.toLowerCase() === 'm') {
+      if (event.repeat) return;
+      event.preventDefault();
+      setMuted((prev) => !prev);
+    }
+  });
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => handleShortcutKeyDown(event);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const chapterDuration = activeChapter ? Math.max(0, activeChapter.end - activeChapter.start) : 0;
   const chapterElapsed = activeChapter
     ? Math.max(0, Math.min(chapterDuration, globalTime - activeChapter.start))
@@ -833,12 +1020,278 @@ export function AudioPlayer({
       ? Math.min(100, (globalTime / session.duration) * 100)
       : 0;
 
+  const toggleMobilePanel = (panel: PlayerPanel) => {
+    setActivePanel((current) => (current === panel ? null : panel));
+  };
+
+  const renderPanelContent = (panel: PlayerPanel) => {
+    if (panel === 'queue') {
+      return (
+        <>
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
+              Up Next ({queue.length})
+            </h3>
+            {queue.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onClearQueue?.()}
+                aria-label="Clear queue"
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-red-400 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          {onAddToQueue && (
+            <div className="space-y-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const trimmed = queueSearchQuery.trim();
+                  if (!trimmed) {
+                    setQueueSearchResults(null);
+                    return;
+                  }
+                  setQueueSearching(true);
+                  void api
+                    .search(trimmed)
+                    .then((res) => setQueueSearchResults(res.items))
+                    .catch(() => setQueueSearchResults([]))
+                    .finally(() => setQueueSearching(false));
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="search"
+                  value={queueSearchQuery}
+                  onChange={(e) => {
+                    setQueueSearchQuery(e.target.value);
+                    if (!e.target.value.trim()) {
+                      setQueueSearchResults(null);
+                    }
+                  }}
+                  placeholder="Search catalog to add..."
+                  aria-label="Search catalog to add to queue"
+                  className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={queueSearching}
+                  style={{
+                    backgroundColor: ambient.primary,
+                    color: 'var(--accent-contrast)',
+                  }}
+                  className="rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
+                >
+                  {queueSearching ? 'Searching...' : 'Search'}
+                </button>
+              </form>
+
+              {queueSearchResults && (
+                <div className="space-y-1.5 rounded-xl bg-[var(--bg-surface)]/50 border border-[var(--border-subtle)] p-2">
+                  {queueSearchResults.length === 0 ? (
+                    <p className="text-xs text-[var(--text-secondary)] py-2 text-center">
+                      No matching books found.
+                    </p>
+                  ) : (
+                    queueSearchResults.slice(0, 6).map((book) => {
+                      const alreadyQueued = queue.some(
+                        (q) => q.book.id === book.id
+                      );
+                      return (
+                        <div
+                          key={book.id}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                              {book.title}
+                            </p>
+                            <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                              {book.authors[0] ?? 'Unknown Author'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={alreadyQueued}
+                            onClick={() => {
+                              onAddToQueue(book, book.defaultEdition);
+                              setQueueSearchResults(null);
+                              setQueueSearchQuery('');
+                            }}
+                            aria-label={`Add ${book.title} to queue`}
+                            className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40 cursor-pointer shrink-0"
+                          >
+                            {alreadyQueued ? 'In Queue' : '+ Queue'}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {queue.length === 0 ? (
+            <p className="text-xs text-[var(--text-secondary)] py-8 text-center">
+              Play queue is empty. Add books with + Queue or start a series.
+            </p>
+          ) : (
+            <PlayQueueList
+              queue={queue}
+              onPlayQueueItem={(item) => {
+                onPlayQueueItem?.(item);
+                if (!isWide) setActivePanel(null);
+              }}
+              onReorderQueue={onReorderQueue}
+              onRemoveFromQueue={onRemoveFromQueue}
+            />
+          )}
+        </>
+      );
+    }
+
+    if (panel === 'bookmarks') {
+      return (
+        <>
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
+              Bookmarks ({bookmarks.length})
+            </h3>
+            <span className="text-xs text-[var(--text-secondary)]">
+              Now at {formatTimestamp(globalTime)}
+            </span>
+          </div>
+
+          <form onSubmit={handleCreateBookmark} className="flex gap-2">
+            <input
+              type="text"
+              value={bookmarkTitle}
+              onChange={(e) => setBookmarkTitle(e.target.value)}
+              placeholder={`Note at ${formatTimestamp(globalTime)}`}
+              aria-label="Bookmark title"
+              className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={bookmarkSaving}
+              aria-label="Add bookmark"
+              style={{
+                backgroundColor: ambient.primary,
+                color: 'var(--accent-contrast)',
+              }}
+              className="rounded-xl px-4 py-2.5 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
+            >
+              {bookmarkSaving ? 'Saving...' : 'Save'}
+            </button>
+          </form>
+
+          {bookmarkError && (
+            <p className="text-xs text-red-400">{bookmarkError}</p>
+          )}
+
+          {bookmarksLoading ? (
+            <p className="text-xs text-[var(--text-secondary)] py-4 text-center">
+              Loading bookmarks...
+            </p>
+          ) : bookmarks.length === 0 ? (
+            <p className="text-xs text-[var(--text-secondary)] py-4 text-center">
+              No bookmarks yet
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {bookmarks.map((bm) => (
+                <div
+                  key={`${bm.libraryItemId}-${bm.time}`}
+                  className="rounded-xl bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] flex items-center gap-2 pr-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      seekToGlobal(bm.time);
+                      if (!isWide) setActivePanel(null);
+                    }}
+                    className="flex-1 text-left px-4 py-3 flex items-center justify-between gap-3 cursor-pointer min-w-0"
+                  >
+                    <span className="text-sm font-medium truncate text-[var(--text-primary)]">
+                      {bm.title}
+                    </span>
+                    <span
+                      className="text-xs font-medium shrink-0"
+                      style={{ color: ambient.primary }}
+                    >
+                      {formatTimestamp(bm.time)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteBookmark(bm.time)}
+                    aria-label={`Delete bookmark ${bm.title}`}
+                    className="p-2 text-[var(--text-secondary)] hover:text-red-400 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      );
+    }
+
+    return (
+      <div className="space-y-1.5">
+        <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
+          Chapters ({session.chapters.length})
+        </h3>
+        {session.chapters.map((ch) => {
+          const isCurrent = activeChapter?.id === ch.id;
+          return (
+            <button
+              key={ch.id}
+              ref={isCurrent ? activeChapterRef : undefined}
+              aria-current={isCurrent ? 'true' : undefined}
+              onClick={() => {
+                seekToGlobal(ch.start);
+                if (!isWide) setActivePanel(null);
+              }}
+              className={`w-full text-left rounded-xl px-4 py-3 flex items-center justify-between gap-3 cursor-pointer border ${
+                isCurrent
+                  ? 'text-[var(--text-primary)]'
+                  : 'bg-[var(--bg-surface)]/80 border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-elevated)]'
+              }`}
+              style={
+                isCurrent
+                  ? {
+                      backgroundColor: ambient.soft,
+                      borderColor: ambient.primary,
+                    }
+                  : undefined
+              }
+            >
+              <span className="text-sm font-medium truncate">
+                {ch.title}
+              </span>
+              <span className="text-xs text-[var(--text-secondary)] shrink-0">
+                {formatTimestamp(ch.start)}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <>
       <audio
         key={nativeWebKitHls ? 'native-hls' : 'audio'}
         ref={audioRef}
         src={useHlsJs ? undefined : activeTrack?.streamUrl}
+        muted={muted}
         preload="metadata"
         onError={({ currentTarget: audio }) => {
           if (audio.error) void handleMediaError(audio.error.code);
@@ -948,6 +1401,7 @@ export function AudioPlayer({
       {/* Full Screen Player */}
       {expanded && (
         <div
+          ref={nowPlayingDialogRef}
           role="dialog"
           aria-label="Now Playing"
           className="fixed inset-0 z-50 bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden"
@@ -1012,60 +1466,52 @@ export function AudioPlayer({
                   )}
                 </button>
               )}
-              <button
-                onClick={() => {
-                  setShowChapters(false);
-                  setShowBookmarks(false);
-                  setShowQueue((s) => !s);
-                }}
-                className="relative p-2 cursor-pointer"
-                style={{
-                  color: showQueue ? ambient.primary : 'var(--text-secondary)',
-                }}
-                aria-label={queue.length > 0 ? `Queue (${queue.length})` : 'Queue'}
-              >
-                <ListOrdered className="w-5 h-5" />
-                {queue.length > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center"
+              {!isWide && (
+                <>
+                  <button
+                    onClick={() => toggleMobilePanel('queue')}
+                    className="relative p-2 cursor-pointer"
                     style={{
-                      backgroundColor: ambient.primary,
-                      color: 'var(--accent-contrast)',
+                      color: showQueue ? ambient.primary : 'var(--text-secondary)',
                     }}
+                    aria-label={queue.length > 0 ? `Queue (${queue.length})` : 'Queue'}
                   >
-                    {queue.length}
-                  </span>
-                )}
-              </button>
-              <button
-                onClick={() => {
-                  setShowChapters(false);
-                  setShowQueue(false);
-                  setShowBookmarks((s) => !s);
-                }}
-                className="p-2 cursor-pointer"
-                style={{
-                  color: showBookmarks ? ambient.primary : 'var(--text-secondary)',
-                }}
-                aria-label="Bookmarks"
-              >
-                <Bookmark className="w-5 h-5" />
-              </button>
-              <button
-                onClick={() => {
-                  setShowBookmarks(false);
-                  setShowQueue(false);
-                  setShowChapters((s) => !s);
-                }}
-                className="p-2 cursor-pointer"
-                style={{
-                  color: showChapters ? ambient.primary : 'var(--text-secondary)',
-                }}
-                aria-label="Chapters"
-              >
-                <ListMusic className="w-5 h-5" />
-              </button>
+                    <ListOrdered className="w-5 h-5" />
+                    {queue.length > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center"
+                        style={{
+                          backgroundColor: ambient.primary,
+                          color: 'var(--accent-contrast)',
+                        }}
+                      >
+                        {queue.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    onClick={() => toggleMobilePanel('bookmarks')}
+                    className="p-2 cursor-pointer"
+                    style={{
+                      color: showBookmarks ? ambient.primary : 'var(--text-secondary)',
+                    }}
+                    aria-label="Bookmarks"
+                  >
+                    <Bookmark className="w-5 h-5" />
+                  </button>
+                  <button
+                    onClick={() => toggleMobilePanel('chapters')}
+                    className="p-2 cursor-pointer"
+                    style={{
+                      color: showChapters ? ambient.primary : 'var(--text-secondary)',
+                    }}
+                    aria-label="Chapters"
+                  >
+                    <ListMusic className="w-5 h-5" />
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1081,265 +1527,19 @@ export function AudioPlayer({
             </div>
           </div>
 
-          {showQueue ? (
-            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
-                  Up Next ({queue.length})
-                </h3>
-                {queue.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onClearQueue?.()}
-                    aria-label="Clear queue"
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-red-400 cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-
-              {onAddToQueue && (
-                <div className="space-y-2">
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const trimmed = queueSearchQuery.trim();
-                      if (!trimmed) {
-                        setQueueSearchResults(null);
-                        return;
-                      }
-                      setQueueSearching(true);
-                      void api
-                        .search(trimmed)
-                        .then((res) => setQueueSearchResults(res.items))
-                        .catch(() => setQueueSearchResults([]))
-                        .finally(() => setQueueSearching(false));
+          {(() => {
+            const playerColumn = (
+              <>
+                <div className="flex-1 flex items-center justify-center py-3">
+                  <img
+                    src={session.coverUrl}
+                    alt={session.title}
+                    className="w-60 h-60 sm:w-72 sm:h-72 rounded-3xl object-cover border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                    style={{
+                      boxShadow: `0 24px 60px -12px ${ambient.glow}`,
                     }}
-                    className="flex gap-2"
-                  >
-                    <input
-                      type="search"
-                      value={queueSearchQuery}
-                      onChange={(e) => {
-                        setQueueSearchQuery(e.target.value);
-                        if (!e.target.value.trim()) {
-                          setQueueSearchResults(null);
-                        }
-                      }}
-                      placeholder="Search catalog to add..."
-                      aria-label="Search catalog to add to queue"
-                      className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={queueSearching}
-                      style={{
-                        backgroundColor: ambient.primary,
-                        color: 'var(--accent-contrast)',
-                      }}
-                      className="rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
-                    >
-                      {queueSearching ? 'Searching...' : 'Search'}
-                    </button>
-                  </form>
-
-                  {queueSearchResults && (
-                    <div className="space-y-1.5 rounded-xl bg-[var(--bg-surface)]/50 border border-[var(--border-subtle)] p-2">
-                      {queueSearchResults.length === 0 ? (
-                        <p className="text-xs text-[var(--text-secondary)] py-2 text-center">
-                          No matching books found.
-                        </p>
-                      ) : (
-                        queueSearchResults.slice(0, 6).map((book) => {
-                          const alreadyQueued = queue.some(
-                            (q) => q.book.id === book.id
-                          );
-                          return (
-                            <div
-                              key={book.id}
-                              className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-2"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                                  {book.title}
-                                </p>
-                                <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                                  {book.authors[0] ?? 'Unknown Author'}
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                disabled={alreadyQueued}
-                                onClick={() => {
-                                  onAddToQueue(book, book.defaultEdition);
-                                  setQueueSearchResults(null);
-                                  setQueueSearchQuery('');
-                                }}
-                                aria-label={`Add ${book.title} to queue`}
-                                className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40 cursor-pointer shrink-0"
-                              >
-                                {alreadyQueued ? 'In Queue' : '+ Queue'}
-                              </button>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  )}
+                  />
                 </div>
-              )}
-
-              {queue.length === 0 ? (
-                <p className="text-xs text-[var(--text-secondary)] py-8 text-center">
-                  Play queue is empty. Add books with + Queue or start a series.
-                </p>
-              ) : (
-                <PlayQueueList
-                  queue={queue}
-                  onPlayQueueItem={(item) => {
-                    onPlayQueueItem?.(item);
-                    setShowQueue(false);
-                  }}
-                  onReorderQueue={onReorderQueue}
-                  onRemoveFromQueue={onRemoveFromQueue}
-                />
-              )}
-            </div>
-          ) : showBookmarks ? (
-            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
-                  Bookmarks ({bookmarks.length})
-                </h3>
-                <span className="text-xs text-[var(--text-secondary)]">
-                  Now at {formatTimestamp(globalTime)}
-                </span>
-              </div>
-
-              <form onSubmit={handleCreateBookmark} className="flex gap-2">
-                <input
-                  type="text"
-                  value={bookmarkTitle}
-                  onChange={(e) => setBookmarkTitle(e.target.value)}
-                  placeholder={`Note at ${formatTimestamp(globalTime)}`}
-                  aria-label="Bookmark title"
-                  className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={bookmarkSaving}
-                  aria-label="Add bookmark"
-                  style={{
-                    backgroundColor: ambient.primary,
-                    color: 'var(--accent-contrast)',
-                  }}
-                  className="rounded-xl px-4 py-2.5 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
-                >
-                  {bookmarkSaving ? 'Saving...' : 'Save'}
-                </button>
-              </form>
-
-              {bookmarkError && (
-                <p className="text-xs text-red-400">{bookmarkError}</p>
-              )}
-
-              {bookmarksLoading ? (
-                <p className="text-xs text-[var(--text-secondary)] py-4 text-center">
-                  Loading bookmarks...
-                </p>
-              ) : bookmarks.length === 0 ? (
-                <p className="text-xs text-[var(--text-secondary)] py-4 text-center">
-                  No bookmarks yet
-                </p>
-              ) : (
-                <div className="space-y-1.5">
-                  {bookmarks.map((bm) => (
-                    <div
-                      key={`${bm.libraryItemId}-${bm.time}`}
-                      className="rounded-xl bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] flex items-center gap-2 pr-2"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          seekToGlobal(bm.time);
-                          setShowBookmarks(false);
-                        }}
-                        className="flex-1 text-left px-4 py-3 flex items-center justify-between gap-3 cursor-pointer min-w-0"
-                      >
-                        <span className="text-sm font-medium truncate text-[var(--text-primary)]">
-                          {bm.title}
-                        </span>
-                        <span
-                          className="text-xs font-medium shrink-0"
-                          style={{ color: ambient.primary }}
-                        >
-                          {formatTimestamp(bm.time)}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteBookmark(bm.time)}
-                        aria-label={`Delete bookmark ${bm.title}`}
-                        className="p-2 text-[var(--text-secondary)] hover:text-red-400 cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : showChapters ? (
-            <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-1.5">
-              <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
-                Chapters ({session.chapters.length})
-              </h3>
-              {session.chapters.map((ch) => {
-                const isCurrent = activeChapter?.id === ch.id;
-                return (
-                  <button
-                    key={ch.id}
-                    onClick={() => {
-                      seekToGlobal(ch.start);
-                      setShowChapters(false);
-                    }}
-                    className={`w-full text-left rounded-xl px-4 py-3 flex items-center justify-between gap-3 cursor-pointer border ${
-                      isCurrent
-                        ? 'text-[var(--text-primary)]'
-                        : 'bg-[var(--bg-surface)]/80 border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-elevated)]'
-                    }`}
-                    style={
-                      isCurrent
-                        ? {
-                            backgroundColor: ambient.soft,
-                            borderColor: ambient.primary,
-                          }
-                        : undefined
-                    }
-                  >
-                    <span className="text-sm font-medium truncate">
-                      {ch.title}
-                    </span>
-                    <span className="text-xs text-[var(--text-secondary)] shrink-0">
-                      {formatTimestamp(ch.start)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="relative z-10 flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-6 pb-8 max-w-md w-full mx-auto">
-              <div className="flex-1 flex items-center justify-center py-3">
-                <img
-                  src={session.coverUrl}
-                  alt={session.title}
-                  className="w-60 h-60 sm:w-72 sm:h-72 rounded-3xl object-cover border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-                  style={{
-                    boxShadow: `0 24px 60px -12px ${ambient.glow}`,
-                  }}
-                />
-              </div>
 
               <div>
                 <div className="text-center mb-5">
@@ -1670,6 +1870,12 @@ export function AudioPlayer({
                   />
                 ))}
 
+                {shortcutStatus && (
+                  <p role="status" className="px-4 pb-2 text-center text-xs text-[var(--text-secondary)]">
+                    {shortcutStatus}
+                  </p>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4">
                   <button
                     type="button"
@@ -1681,6 +1887,34 @@ export function AudioPlayer({
                     className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
                   >
                     {speed}x Speed
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={muted ? 'Unmute' : 'Mute'}
+                    aria-pressed={muted}
+                    title={muted ? 'Unmute (M)' : 'Mute (M)'}
+                    onClick={() => setMuted((prev) => !prev)}
+                    style={
+                      muted
+                        ? {
+                            backgroundColor: ambient.soft,
+                            borderColor: ambient.primary,
+                            color: ambient.primary,
+                          }
+                        : undefined
+                    }
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                      muted
+                        ? ''
+                        : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {muted ? (
+                      <VolumeX aria-hidden="true" className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 aria-hidden="true" className="w-3.5 h-3.5" />
+                    )}
                   </button>
 
                   {onUpdatePreferences && (
@@ -1727,8 +1961,84 @@ export function AudioPlayer({
                   </button>
                 </div>
               </div>
-            </div>
-          )}
+              </>
+            );
+
+            if (isWide) {
+              return (
+                <div
+                  data-testid="now-playing-split"
+                  className="relative z-10 flex-1 min-h-0 w-full max-w-5xl mx-auto px-6 pb-6 grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-10 items-stretch"
+                >
+                  <div className="flex min-h-0 flex-col justify-between overflow-y-auto max-w-md w-full mx-auto">
+                    {playerColumn}
+                  </div>
+                  <aside
+                    aria-label="Playback panels"
+                    className="flex flex-col min-h-0 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 backdrop-blur-sm p-4"
+                  >
+                    <div
+                      role="tablist"
+                      aria-label="Now Playing sections"
+                      className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] pb-3 shrink-0"
+                    >
+                      {(
+                        [
+                          { id: 'chapters', label: `Chapters (${session.chapters.length})` },
+                          { id: 'queue', label: queue.length > 0 ? `Queue (${queue.length})` : 'Queue' },
+                          { id: 'bookmarks', label: 'Bookmarks' },
+                        ] as const
+                      ).map((tab) => {
+                        const selected = sideTab === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={selected}
+                            onClick={() => setActivePanel(tab.id)}
+                            style={
+                              selected
+                                ? {
+                                    backgroundColor: ambient.soft,
+                                    borderColor: ambient.primary,
+                                    color: ambient.primary,
+                                  }
+                                : undefined
+                            }
+                            className={`rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                              selected
+                                ? ''
+                                : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div role="tabpanel" className="flex-1 min-h-0 overflow-y-auto pt-3 space-y-2">
+                      {renderPanelContent(sideTab)}
+                    </div>
+                  </aside>
+                </div>
+              );
+            }
+
+            if (activePanel) {
+              return (
+                <div className="relative z-10 flex-1 overflow-y-auto px-5 pb-6 space-y-3">
+                  {renderPanelContent(activePanel)}
+                </div>
+              );
+            }
+
+            return (
+              <div className="relative z-10 flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-6 pb-8 max-w-md w-full mx-auto">
+                {playerColumn}
+              </div>
+            );
+          })()}
         </div>
       )}
     </>
