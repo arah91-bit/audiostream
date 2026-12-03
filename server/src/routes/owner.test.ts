@@ -397,6 +397,19 @@ it('keeps migrated listener cookies bound to the imported Audiobookshelf server 
     throw new Error('Unexpected upstream request');
   });
   const url = '/api/owner/configuration';
+  const patch = (payload: Record<string, string>) => app.inject({ method: 'PATCH', url, headers: owner, payload });
+  expect((await patch({ absUrl: replacementUrl })).json()).toMatchObject({ diagnostic: { setting: 'absApiKey' } });
+  expect((await patch({ absLibraryId: 'library-two' })).statusCode).toBe(400);
+  expect((await patch({ listenerUrl: 'http://listeners.test' })).statusCode).toBe(200);
+  expect((await app.inject({ url, headers: owner })).json().settings).toMatchObject({
+    absUrl: firstUrl, absLibraryId: 'library-one',
+  });
+  const configPath = join(directory, 'legacy', 'config.json');
+  const acceptedConfig = JSON.parse(readFileSync(configPath, 'utf8'));
+  writeFileSync(configPath, JSON.stringify({ ...acceptedConfig, absLibraryId: 'library-two' }));
+  await expect.poll(async () => (await app.inject({ url, headers: owner })).json().diagnostic, { timeout: 3000 })
+    .toMatchObject({ setting: 'absApiKey' });
+  expect((await app.inject({ url, headers: owner })).json().settings.absLibraryId).toBe('library-one');
   const changed = await app.inject({
     method: 'PATCH', url, headers: owner,
     payload: { absUrl: replacementUrl, absLibraryId: 'library-two', absApiKey: 'replacement-key' },

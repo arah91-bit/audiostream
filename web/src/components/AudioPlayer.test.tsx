@@ -50,6 +50,39 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
 }
 
 describe('AudioPlayer Now Playing sheet', () => {
+  it.each(['pause', 'pagehide', 'close'] as const)(
+    'checkpoints early listening on %s without stamping an idle position',
+    async (event) => {
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+      vi.stubGlobal('fetch', fetchMock);
+      const onOfflineProgress = vi.fn();
+      const { container, unmount } = render(
+        <AudioPlayer session={makeSession()} autoPlay={false} onClose={vi.fn()} onOfflineProgress={onOfflineProgress} />
+      );
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      fireEvent(window, new Event('pagehide'));
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      fireEvent.play(audio);
+      audio.currentTime = 1303;
+      if (event === 'pause') fireEvent.pause(audio);
+      else if (event === 'pagehide') fireEvent(window, new Event('pagehide'));
+      else unmount();
+
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('/api/player/session/sess-1/sync');
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        libraryItemId: 'item-1', currentTime: 1303, changedAt: expect.any(Number),
+      });
+      if (event !== 'pause') {
+        expect(init?.keepalive).toBe(true);
+        expect(onOfflineProgress).toHaveBeenCalledWith(expect.objectContaining({ currentTime: 1303 }));
+      }
+    }
+  );
+
   it('applies cover-art ambient accents and supports chapter + book scrubbing, configured skips, and chapter stepping', async () => {
     vi.stubGlobal(
       'fetch',

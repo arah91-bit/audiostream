@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
@@ -51,7 +54,7 @@ describe('progress proxy routes (app.inject + stubbed AbsClient)', () => {
       const abs = {
         getItemProgress: async () => remote,
         updateProgress: async (_token: string, _itemId: string, update: { currentTime: number }) => {
-          remote = { ...remote, currentTime: update.currentTime, lastUpdate: 500 };
+          remote = { ...remote, currentTime: update.currentTime, lastUpdate: Date.now() };
         },
       } as unknown as AbsClient;
       const app = await buildApp({ config, db: openDatabase(':memory:'), abs });
@@ -70,6 +73,57 @@ describe('progress proxy routes (app.inject + stubbed AbsClient)', () => {
       expect(remote.currentTime).toBe(winningPosition);
     }
   );
+
+  it.each([false, true])('reconciles an interrupted write after restart (subsequent upstream edit: %s)', async (laterUpstreamEdit) => {
+    const config = makeTestConfig();
+    const directory = mkdtempSync(join(tmpdir(), 'audiostream-progress-'));
+    const dbPath = join(directory, 'progress.db');
+    let remote = { libraryItemId: 'item-1', currentTime: 70, duration: 100,
+      progress: 0.7, isFinished: false, lastUpdate: 50 };
+    let failRead = false;
+    const abs = {
+      getItemProgress: async () => {
+        if (failRead) {
+          failRead = false;
+          throw new Error('Audiobookshelf temporarily unavailable');
+        }
+        return remote;
+      },
+      updateProgress: async (_token: string, _libraryItemId: string, update: { currentTime: number }) => {
+        remote = { ...remote, currentTime: update.currentTime, lastUpdate: Date.now() };
+        failRead = update.currentTime === 60;
+      },
+    } as unknown as AbsClient;
+    let app = await buildApp({ config, db: openDatabase(dbPath), abs });
+    apps.push(app);
+    const save = (currentTime: number, changedAt: number) => app.inject({
+      method: 'POST',
+      url: '/api/items/item-1/progress',
+      headers: { cookie: authCookie(config) },
+      payload: { currentTime, duration: 100, changedAt },
+    });
+
+    try {
+      expect((await save(60, 100)).statusCode).toBe(502);
+      await app.close();
+      if (laterUpstreamEdit) remote = { ...remote, lastUpdate: Date.now() + 1000 };
+      app = await buildApp({ config, db: openDatabase(dbPath), abs });
+      apps.push(app);
+
+      const result = await save(80, 200);
+      expect(result.statusCode).toBe(200);
+      if (laterUpstreamEdit) {
+        expect(result.json()).toMatchObject({
+          applied: false, changedAt: remote.lastUpdate, position: { currentTime: 60 },
+        });
+      } else {
+        expect(result.json()).toMatchObject({ applied: true, changedAt: 200, position: { currentTime: 80 } });
+      }
+    } finally {
+      await app.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   it('requires authentication for progress endpoints', async () => {
     const config = makeTestConfig();

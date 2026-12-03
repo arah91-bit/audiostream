@@ -167,25 +167,29 @@ export const api = {
     currentTime: number,
     timeListened: number,
     duration: number,
-    playback: { itemId: string; changedAt: number; listenerId?: string }
+    playback: { libraryItemId: string; changedAt: number; listenerId?: string; keepalive?: boolean }
   ) =>
     jsonFetch<PlaybackProgressResponse>(
       `/api/player/session/${encodeURIComponent(sessionId)}/sync`,
-      playbackRequest({
-        currentTime, timeListened, duration,
-        itemId: playback.itemId, changedAt: playback.changedAt,
-      }, playback.listenerId)
+      {
+        ...playbackRequest({
+          currentTime, timeListened, duration,
+          libraryItemId: playback.libraryItemId, changedAt: playback.changedAt,
+        }, playback.listenerId),
+        keepalive: playback.keepalive,
+      }
     ),
   syncItemProgress: (
     itemId: string,
     currentTime: number,
     duration: number,
     changedAt: number,
-    listenerId?: string
+    listenerId?: string,
+    keepalive?: boolean,
   ) =>
     jsonFetch<PlaybackProgressResponse>(
       `/api/items/${encodeURIComponent(itemId)}/progress`,
-      playbackRequest({ currentTime, duration, changedAt }, listenerId)
+      { ...playbackRequest({ currentTime, duration, changedAt }, listenerId), keepalive }
     ),
   sync: (payload: SyncReconcileRequest, listenerId?: string) =>
     jsonFetch<SyncReconcileResponse>('/api/sync', playbackRequest(payload, listenerId)),

@@ -26,6 +26,13 @@ export function openDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY (user_id, item_id)
     );
 
+    CREATE TABLE IF NOT EXISTS pending_playback_changes (
+      user_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      intent TEXT NOT NULL,
+      PRIMARY KEY (user_id, item_id)
+    );
+
     CREATE TABLE IF NOT EXISTS user_preferences (
       user_id TEXT PRIMARY KEY,
       theme TEXT NOT NULL DEFAULT 'dark',

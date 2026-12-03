@@ -81,13 +81,6 @@ async function storeLibraryItem(
     void navigator.storage.persist().catch(() => {});
   }
   requireActiveListener(userId);
-  const { session } = await api.getDownloadSession(libraryItemId);
-  const tracks = session.tracks ?? [];
-  if (tracks.length === 0) throw new Error('No audio tracks to download');
-  if (!Array.isArray(session.chapters)) throw new Error('Chapter information is unavailable');
-  if (typeof caches === 'undefined') throw new Error('Cache Storage is unavailable');
-
-  const cache = await caches.open(audioCacheName(userId));
   const priorDownload = readOfflineSnapshot(userId).downloads.find(
     (record) => record.libraryItemId === libraryItemId
   );
@@ -95,6 +88,14 @@ async function storeLibraryItem(
     reportProgress(100);
     return priorDownload;
   }
+
+  const { session } = await api.getDownloadSession(libraryItemId);
+  const tracks = session.tracks ?? [];
+  if (tracks.length === 0) throw new Error('No audio tracks to download');
+  if (!Array.isArray(session.chapters)) throw new Error('Chapter information is unavailable');
+  if (typeof caches === 'undefined') throw new Error('Cache Storage is unavailable');
+
+  const cache = await caches.open(audioCacheName(userId));
 
   const trackUrls: string[] = [];
   let totalBytes = 0;

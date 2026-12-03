@@ -124,7 +124,7 @@ Before upgrading, [back up the data mount](#back-up-and-restore). Keep the same 
 
 AudioStream imports `ABS_URL`, `ABS_LIBRARY_ID`, and `SPOKARR_URL` into `config.json`. It imports `SPOKARR_ADMIN_USER`, `SPOKARR_ADMIN_PASS`, `PUSHBULLET_API_KEY`, and `SESSION_SECRET` into `secrets.json`. The import runs only when there are no saved installation files or checkpoints. An existing listener database from an environment-configured release also keeps the former default library and backend addresses if their variables were unset. A fresh installation starts with blank backend settings and generates its session secret.
 
-Open `/setup` after the upgrade. Add an Audiobookshelf API key to verify the imported library. Listeners can keep using the library while it awaits verification. An existing listener cookie can continue on the imported Audiobookshelf server if the installation had a persistent `SESSION_SECRET`. Listeners sign in again if the previous process generated its own secret. Once the settings are saved, dashboard and file edits take precedence at restart. Remove the migrated backend variables from the Compose service when convenient.
+Open `/setup` after the upgrade. Add an Audiobookshelf API key to verify the imported library. Listeners can keep using the library while it awaits verification. A replacement Audiobookshelf URL or library ID requires an API key that can verify the candidate library. An existing listener cookie can continue on the imported Audiobookshelf server if the installation had a persistent `SESSION_SECRET`. Listeners sign in again if the previous process generated its own secret. Once the settings are saved, dashboard and file edits take precedence at restart. Remove the migrated backend variables from the Compose service when convenient.
 
 ### Back up and restore
 
@@ -147,6 +147,10 @@ docker compose up -d
 ```
 
 For a bind mount, copy or extract the whole directory on the host, including dotfiles, and preserve ownership and permissions so the container can read it. Audiobookshelf retains books and listening progress, and Spokarr retains acquisition data. Connect the restored installation to those servers and verify both connection checks and listener resume. A browser needs a new owner code or listener sign-in if its cookies don't apply to the destination address.
+
+## Offline downloads
+
+Offline downloads save audio in bounded chunks. When the server supports byte ranges and supplies a strong ETag, a retry can start at the next missing chunk. If the server ignores ranges or supplies no strong ETag, retries read from byte zero and compare the incoming bytes with saved chunks before reusing them. The browser can reuse matching stored chunks, and the server has to retransmit those bytes for verification.
 
 ## Publish a release
 

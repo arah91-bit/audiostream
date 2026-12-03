@@ -415,7 +415,8 @@ export class AbsClient {
 
   async startPlayback(
     token: string,
-    itemId: string
+    itemId: string,
+    { requireChapters = false } = {},
   ): Promise<PlaybackSession> {
     const res = await fetch(`${this.baseUrl}/api/items/${itemId}/play`, {
       method: 'POST',
@@ -457,6 +458,8 @@ export class AbsClient {
       }[];
     };
 
+    const hasChapters = Array.isArray(data.chapters);
+    if (requireChapters && !hasChapters) throw new Error('Audiobookshelf did not provide chapter information');
     const norm = normalizeAbsMetadata(data.mediaMetadata, data.displayAuthor);
 
     return {
@@ -471,7 +474,7 @@ export class AbsClient {
       coverUrl: `/api/covers/${data.libraryItemId}`,
       duration: data.duration ?? 0,
       currentTime: data.currentTime ?? 0,
-      chapters: data.chapters ?? [],
+      chapters: hasChapters ? data.chapters! : [],
       tracks: (data.audioTracks ?? []).map((t) => ({
         index: t.index,
         ino: t.ino,

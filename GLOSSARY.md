@@ -5,7 +5,7 @@ Single-context domain vocabulary for `/srv/docker/audiostream`. Use these exact 
 ## Core Entities
 
 ### `LibraryItem`
-An audiobook already present in the Audiobookshelf `AudioBooks` library (`e5f1c743-dd7e-4ac9-878e-0f7438c7ca2b`), identified by `libraryItemId` (`absId`). Playable immediately with full chapter metadata and per-user progress sync.
+An audiobook already present in the installation’s selected Audiobookshelf library, identified by `libraryItemId`. A listener can play it immediately and keep their own listening position.
 
 ### `CatalogBook`
 A book presented in search or discovery, grouping one or more **Editions** of the same work. It can be available as a **LibraryItem** or acquirable on demand.

@@ -96,7 +96,8 @@ export function registerPlayerRoutes(
       try {
         const session = await abs.startPlayback(
           request.session!.absToken,
-          request.params.itemId
+          request.params.itemId,
+          { requireChapters: true },
         );
         return { session };
       } catch (err) {
@@ -110,12 +111,12 @@ export function registerPlayerRoutes(
 
   app.post<{
     Params: { sessionId: string };
-    Body: { currentTime?: number; timeListened?: number; duration?: number; itemId?: string; changedAt?: number };
+    Body: { currentTime?: number; timeListened?: number; duration?: number; libraryItemId?: string; itemId?: string; changedAt?: number };
   }>(
     '/api/player/session/:sessionId/sync',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const { currentTime = 0, timeListened = 0, duration = 0, itemId, changedAt } =
+      const { currentTime = 0, timeListened = 0, duration = 0, itemId, libraryItemId = itemId, changedAt } =
         request.body ?? {};
       const session = request.session!;
       const write = () => abs.syncSession(
@@ -123,10 +124,10 @@ export function registerPlayerRoutes(
       );
       try {
         if (changedAt !== undefined) {
-          if (!itemId || !Number.isSafeInteger(changedAt) || changedAt <= 0) {
+          if (!libraryItemId || !Number.isSafeInteger(changedAt) || changedAt <= 0) {
             return reply.code(400).send({ error: 'Invalid playback change' });
           }
-          return { ok: true, ...await reconcile(session, itemId, changedAt, write) };
+          return { ok: true, ...await reconcile(session, libraryItemId, changedAt, { currentTime }, write) };
         }
         await write();
         return { ok: true };

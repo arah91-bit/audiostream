@@ -2,6 +2,16 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AbsClient, AbsUserProgress } from '../clients/abs.js';
 import type { SessionPayload } from '../lib/cookie.js';
 
+type PositionChange = Partial<Pick<AbsUserProgress, 'currentTime' | 'isFinished'>>;
+
+interface PlaybackIntent {
+  changedAt: number;
+  before: string | null;
+  expected: PositionChange;
+  sentAt: number;
+  completedAt?: number;
+}
+
 export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync) {
   const read = db.prepare(
     'SELECT changed_at, upstream_version FROM playback_changes WHERE user_id = ? AND item_id = ?'
@@ -12,32 +22,64 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
     ON CONFLICT (user_id, item_id) DO UPDATE SET
       changed_at = excluded.changed_at, upstream_version = excluded.upstream_version
   `);
+  const readIntent = db.prepare(
+    'SELECT intent FROM pending_playback_changes WHERE user_id = ? AND item_id = ?'
+  );
+  const saveIntent = db.prepare(`
+    INSERT INTO pending_playback_changes (user_id, item_id, intent)
+    VALUES (?, ?, ?)
+    ON CONFLICT (user_id, item_id) DO UPDATE SET intent = excluded.intent
+  `);
+  const removeIntent = db.prepare('DELETE FROM pending_playback_changes WHERE user_id = ? AND item_id = ?');
   const pending = new Map<string, Promise<unknown>>();
 
   return async function reconcile(
     session: SessionPayload,
-    itemId: string,
+    libraryItemId: string,
     changedAt: number,
+    expected: PositionChange,
     write: () => Promise<void>
   ) {
     const { absToken, user } = session;
-    const key = JSON.stringify([user.id, itemId]);
+    const key = JSON.stringify([user.id, libraryItemId]);
     const change = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
-      const position = await abs.getItemProgress(absToken, itemId);
-      const previous = read.get(user.id, itemId);
-      // ABS timestamps writes on receipt. Use the original timestamp while
-      // the stored position still matches AudioStream's last accepted write.
+      const position = await abs.getItemProgress(absToken, libraryItemId);
+      const unfinished = readIntent.get(user.id, libraryItemId);
+      if (typeof unfinished?.intent === 'string') {
+        const intent: PlaybackIntent = JSON.parse(unfinished.intent);
+        if (position && matchesChange(position, intent) && matchesReceipt(position, intent)) {
+          save.run(user.id, libraryItemId, intent.changedAt, version(position));
+        }
+        removeIntent.run(user.id, libraryItemId);
+      }
+      const previous = read.get(user.id, libraryItemId);
+      // ABS can timestamp writes on receipt. Use the listening timestamp while
+      // the upstream version still matches our accepted change.
       const previousAt = position && previous?.upstream_version === version(position)
         ? Number(previous.changed_at)
         : position?.lastUpdate ?? 0;
       if (position && changedAt <= previousAt) {
         return { applied: false, position, changedAt: previousAt };
       }
-      await write();
-      const updated = await abs.getItemProgress(absToken, itemId);
+      const intent: PlaybackIntent = {
+        changedAt,
+        before: position ? version(position) : null,
+        expected: { currentTime: expected.currentTime, isFinished: expected.isFinished },
+        sentAt: Date.now(),
+      };
+      saveIntent.run(user.id, libraryItemId, JSON.stringify(intent));
+      try {
+        await write();
+      } finally {
+        intent.completedAt = Date.now();
+        saveIntent.run(user.id, libraryItemId, JSON.stringify(intent));
+      }
+      const updated = await abs.getItemProgress(absToken, libraryItemId);
       if (!updated) throw new Error('Audiobookshelf did not return the updated position');
-      save.run(user.id, itemId, changedAt, version(updated));
-      return { applied: true, position: updated, changedAt };
+      const accepted = matchesChange(updated, intent) && matchesReceipt(updated, intent);
+      if (accepted) save.run(user.id, libraryItemId, changedAt, version(updated));
+      removeIntent.run(user.id, libraryItemId);
+      return { applied: accepted, position: updated, changedAt: accepted ? changedAt : updated.lastUpdate };
     });
     pending.set(key, change);
     try {
@@ -50,6 +92,19 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
 
 function version(position: AbsUserProgress) {
   return JSON.stringify([position.lastUpdate, position.currentTime, position.isFinished]);
+}
+
+function matchesChange(position: AbsUserProgress, intent: PlaybackIntent): boolean {
+  return version(position) !== intent.before &&
+    (intent.expected.currentTime === undefined || position.currentTime === intent.expected.currentTime) &&
+    (intent.expected.isFinished === undefined || position.isFinished === intent.expected.isFinished);
+}
+
+function matchesReceipt(position: AbsUserProgress, intent: PlaybackIntent): boolean {
+  // ABS can also preserve the supplied timestamp. With an unacknowledged
+  // transport, the upstream timestamp after the baseline is our only receipt.
+  return position.lastUpdate === intent.changedAt ||
+    (position.lastUpdate >= intent.sentAt && position.lastUpdate <= (intent.completedAt ?? Date.now()));
 }
 
 export type ReconcilePlaybackProgress = ReturnType<typeof makePlaybackProgressReconciler>;

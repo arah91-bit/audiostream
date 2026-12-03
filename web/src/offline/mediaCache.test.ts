@@ -456,6 +456,57 @@ it('resumes an interrupted single-track book from the saved byte range', async (
   expect(getOfflinePlaybackSession(alice.id, 'item-1')?.chapters).toEqual(session.chapters);
 });
 
+it.each([false, true])('checkpoints an interrupted download with no strong validator (ranges: %s)', async (supportsRange) => {
+  vi.stubGlobal('Blob', Blob);
+  vi.stubGlobal('caches', createCacheStorage());
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  const size = 4 * 1024 * 1024;
+  const progress: number[] = [];
+  let interrupted = true;
+  const session = { ...legacyDownload.session, chapters: [] };
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/download-session')) return Response.json({ session });
+    if (url === coverUrl) return new Response(null, { status: 404 });
+    const prefix = new Uint8Array(size).fill(interrupted ? 7 : 6);
+    const range = (init?.headers as Record<string, string> | undefined)?.Range;
+    if (supportsRange && range === 'bytes=0-4194303') {
+      return new Response(prefix, { status: 206, headers: { 'Content-Range': `bytes 0-${size - 1}/${size + 2}` } });
+    }
+    let sentPrefix = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!sentPrefix) {
+          controller.enqueue(prefix);
+          sentPrefix = true;
+        } else if (interrupted) {
+          controller.error(new Error('Network disconnected'));
+        } else {
+          controller.enqueue(Uint8Array.of(8, 9));
+          controller.close();
+        }
+      },
+    });
+    return new Response(body, supportsRange
+      ? { status: 206, headers: { 'Content-Range': `bytes 0-${size + 1}/${size + 2}` } }
+      : { headers: { 'Content-Length': String(size + 2) } });
+  });
+
+  await setLastKnownUser(alice);
+  await writeOfflineSnapshot(alice.id, { downloads: [] });
+  await expect(downloadLibraryItem(alice.id, book, 'item-1', (percent) => progress.push(percent)))
+    .rejects.toThrow('Network disconnected');
+  expect(progress.at(-1)).toBeGreaterThan(0);
+  expect(progress).not.toContain(100);
+  expect(getOfflinePlaybackSession(alice.id, 'item-1')).toBeNull();
+
+  interrupted = false;
+  await downloadLibraryItem(alice.id, book, 'item-1');
+  const worker = startWorker(async () => new Response(null, { status: 503 }));
+  await worker.ready();
+  const response = await worker.fetch(trackUrl, { Range: `bytes=${size - 1}-${size + 1}` });
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(Uint8Array.of(6, 8, 9));
+});
+
 it('publishes completion only after the offline worker can read the chapter and audio manifest', async () => {
   vi.stubGlobal('Blob', Blob);
   vi.stubGlobal('caches', createCacheStorage());
