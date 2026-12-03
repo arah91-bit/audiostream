@@ -8,11 +8,9 @@ import type {
 } from '@audiostream/shared';
 import { api } from '../api';
 import {
-  clearOfflineMutations,
   readOfflineMutations,
   writeOfflineMutations,
   writeOfflineSnapshot,
-  type OfflineMutation,
 } from './offlineStore';
 
 export interface FlushSyncParams {
@@ -22,18 +20,30 @@ export interface FlushSyncParams {
   saved: SavedBook[];
 }
 
-export async function flushOfflineSync({
+const flushes = new Map<string, Promise<SyncReconcileResponse>>();
+
+export function flushOfflineSync(params: FlushSyncParams): Promise<SyncReconcileResponse> {
+  const active = flushes.get(params.userId);
+  if (active) return active;
+
+  const pending = reconcileOfflineSync(params).finally(() => flushes.delete(params.userId));
+  flushes.set(params.userId, pending);
+  return pending;
+}
+
+async function reconcileOfflineSync({
   userId,
   preferences,
   queue,
   saved,
 }: FlushSyncParams): Promise<SyncReconcileResponse> {
   const mutations = readOfflineMutations(userId);
-  const remaining: OfflineMutation[] = [];
+  const acknowledged = new Set<string>();
   const deleted: SavedSyncDeletion[] = [];
   const dismissedGrabs: SavedGrabDismissal[] = [];
 
   for (const mutation of mutations) {
+    const version = JSON.stringify(mutation);
     if (mutation.type === 'playback_progress') {
       try {
         if (mutation.sessionId && !mutation.sessionId.startsWith('offline-')) {
@@ -50,6 +60,7 @@ export async function flushOfflineSync({
             mutation.duration
           );
         }
+        acknowledged.add(version);
       } catch {
         // Fallback to direct item progress sync if session expired
         try {
@@ -58,21 +69,24 @@ export async function flushOfflineSync({
             mutation.currentTime,
             mutation.duration
           );
+          acknowledged.add(version);
         } catch {
-          remaining.push(mutation);
+          // Retry on the next flush.
         }
       }
     } else if (mutation.type === 'mark_finished') {
       try {
         await api.markFinished(mutation.libraryItemId);
+        acknowledged.add(version);
       } catch {
-        remaining.push(mutation);
+        // Retry on the next flush.
       }
     } else if (mutation.type === 'reset_progress') {
       try {
         await api.resetProgress(mutation.libraryItemId);
+        acknowledged.add(version);
       } catch {
-        remaining.push(mutation);
+        // Retry on the next flush.
       }
     } else if (mutation.type === 'unsave_book') {
       deleted.push({
@@ -84,6 +98,18 @@ export async function flushOfflineSync({
     }
   }
 
+  function removeAcknowledged() {
+    if (acknowledged.size === 0) return;
+
+    // A newer queued position can reuse the same mutation ID.
+    const remaining = readOfflineMutations(userId).filter(
+      (mutation) => !acknowledged.has(JSON.stringify(mutation))
+    );
+    writeOfflineMutations(userId, remaining);
+    acknowledged.clear();
+  }
+
+  removeAcknowledged();
   const reconciled = await api.sync({
     preferences,
     queue,
@@ -94,11 +120,10 @@ export async function flushOfflineSync({
     },
   });
 
-  if (remaining.length === 0) {
-    clearOfflineMutations(userId);
-  } else {
-    writeOfflineMutations(userId, remaining);
+  for (const mutation of mutations) {
+    if (!('libraryItemId' in mutation)) acknowledged.add(JSON.stringify(mutation));
   }
+  removeAcknowledged();
 
   writeOfflineSnapshot(userId, {
     preferences: reconciled.preferences,
