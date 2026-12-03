@@ -118,6 +118,36 @@ docker compose pull
 docker compose up -d
 ```
 
+### Migrate an environment-configured installation
+
+Before upgrading, [back up the data mount](#back-up-and-restore). Keep the same mount and database path. Make sure your Compose service still passes any legacy backend variables into the container for its first start on the new version.
+
+AudioStream imports `ABS_URL`, `ABS_LIBRARY_ID`, and `SPOKARR_URL` into `config.json`. It imports `SPOKARR_ADMIN_USER`, `SPOKARR_ADMIN_PASS`, `PUSHBULLET_API_KEY`, and `SESSION_SECRET` into `secrets.json`. The import runs only when there are no saved installation files or checkpoints. An existing listener database from an environment-configured release also keeps the former default library and backend addresses if their variables were unset. A fresh installation starts with blank backend settings and generates its session secret.
+
+Open `/setup` after the upgrade. Add an Audiobookshelf API key to verify the imported library. Listeners can keep using the library while it awaits verification. An existing listener cookie can continue on the imported Audiobookshelf server if the installation had a persistent `SESSION_SECRET`. Listeners sign in again if the previous process generated its own secret. Once the settings are saved, dashboard and file edits take precedence at restart. Remove the migrated backend variables from the Compose service when convenient.
+
+### Back up and restore
+
+Back up the entire mount at `/app/data`. It contains the listener database, owner access, configuration, secrets, and hidden checkpoints. Stop AudioStream before copying it and protect the backup as you would `secrets.json`.
+
+```sh
+docker compose stop audiostream
+(umask 077 && docker compose run --rm --no-deps -T --entrypoint tar audiostream \
+  -czf - -C /app/data . > audiostream-data.tar.gz)
+docker compose start audiostream
+```
+
+On the destination host, use the matching image version and Compose settings, including any custom database path and networking needed to reach your backends. Copy the archive there and extract it into a new, empty mount before starting AudioStream. For a named volume, run the following from the destination Compose project.
+
+```sh
+docker compose pull
+docker compose run --rm --no-deps -T --entrypoint tar audiostream \
+  -xzpf - -C /app/data < audiostream-data.tar.gz
+docker compose up -d
+```
+
+For a bind mount, copy or extract the whole directory on the host, including dotfiles, and preserve ownership and permissions so the container can read it. Audiobookshelf retains books and listening progress, and Spokarr retains acquisition data. Connect the restored installation to those servers and verify both connection checks and listener resume. A browser needs a new owner code or listener sign-in if its cookies don't apply to the destination address.
+
 ## Publish a release
 
 Update the root package version, its lockfile entry, and the image tag in `compose.yaml` together. Pushing the matching `v<version>` tag builds the image, verifies it with a fresh Compose volume, and publishes it to GitHub Container Registry. Set the GHCR package visibility to public before sharing the first release so owners can pull the image without a GitHub account.
