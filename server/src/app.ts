@@ -12,6 +12,8 @@ import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
 import { openDatabase } from './db/sqlite.js';
+import { OwnerAccess } from './lib/owner-access.js';
+import { registerOwnerRoutes } from './routes/owner.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBookmarkRoutes } from './routes/bookmarks.js';
 import { registerBrowseRoutes } from './routes/browse.js';
@@ -45,6 +47,7 @@ export async function buildApp(
 ): Promise<FastifyInstance> {
   const config = options.config ?? loadConfig();
   const db = options.db ?? openDatabase(config.dbPath);
+  const ownerAccess = new OwnerAccess(config.dbPath);
   const app = Fastify({ logger: options.logger ?? false });
 
   await app.register(cookie);
@@ -68,6 +71,7 @@ export async function buildApp(
     orchestrator.close();
     await alerts.drain();
     db.close();
+    ownerAccess.close();
   });
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
@@ -75,6 +79,7 @@ export async function buildApp(
 
   app.get('/api/health', async () => ({ ok: true }));
 
+  registerOwnerRoutes(app, ownerAccess);
   registerAuthRoutes(app, abs, config);
   registerLibraryRoutes(app, abs, spokarr, config);
   registerBrowseRoutes(app, abs, spokarr, config);
