@@ -1,9 +1,14 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type {
   CatalogBook,
+  GrabJob,
   PlayQueueItem,
   SavedBook,
+  SyncReconcileRequest,
   UserPreferences,
 } from '@audiostream/shared';
 import { buildApp } from '../app.js';
@@ -215,6 +220,92 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
     const body = res.json();
     const ids = (body.saved as SavedBook[]).map((s) => s.id).sort();
     expect(ids).toEqual(['a', 'c']);
+  });
+
+  it('keeps a removed bookmark out of Saved when a stale snapshot arrives after restart', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'audiostream-sync-'));
+    const config = { ...makeTestConfig(), dbPath: join(dir, 'sync.db') };
+    const cookie = authCookie(config);
+    const book = makeBook('removed', 'Removed Book');
+    const snapshot: SavedBook = {
+      id: book.id,
+      book,
+      isBookmarked: true,
+      unstartedGrab: null,
+      savedAt: 100,
+      updatedAt: 100,
+    };
+    const sync = (app: FastifyInstance, saved: SyncReconcileRequest['saved']) =>
+      app.inject({ method: 'POST', url: '/api/sync', headers: { cookie }, payload: { saved } });
+
+    let app = await buildApp({ config });
+    try {
+      const saved = await sync(app, { items: [snapshot] });
+      expect(saved.json().saved).toEqual([expect.objectContaining({ id: book.id })]);
+
+      const removed = await sync(app, { items: [], deleted: [{ bookId: book.id, deletedAt: 200 }] });
+      expect(removed.json().saved).toEqual([]);
+
+      const stale = await sync(app, { items: [snapshot] });
+      expect(stale.json().saved).toEqual([]);
+
+      await app.close();
+      app = await buildApp({ config });
+      const afterRestart = await sync(app, { items: [snapshot] });
+      expect(afterRestart.json().saved).toEqual([]);
+    } finally {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reconciles explicit bookmark actions independently of newer GrabJob updates', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config });
+    apps.push(app);
+    const book = makeBook('grab', 'Grab Book');
+    const bookmark: SavedBook = {
+      id: book.id,
+      book,
+      isBookmarked: true,
+      unstartedGrab: null,
+      savedAt: 100,
+      updatedAt: 100,
+    };
+    const job: GrabJob = {
+      id: 'grab-job',
+      title: book.title,
+      asins: book.defaultEdition.asins,
+      status: 'downloading',
+      progress: 20,
+      message: null,
+      libraryItemId: null,
+    };
+    const sync = async (saved: SyncReconcileRequest['saved']) => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/sync',
+        headers: { cookie: authCookie(config) },
+        payload: { saved },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json().saved;
+    };
+
+    await sync({ items: [bookmark] });
+    expect(await sync({
+      items: [{ ...bookmark, isBookmarked: false, unstartedGrab: job, updatedAt: 400 }],
+    })).toEqual([expect.objectContaining({ isBookmarked: true, unstartedGrab: job })]);
+
+    expect(await sync({ items: [], deleted: [{ bookId: book.id, deletedAt: 200 }] }))
+      .toEqual([expect.objectContaining({ isBookmarked: false, unstartedGrab: job })]);
+
+    expect(await sync({
+      items: [{ ...bookmark, unstartedGrab: job, bookmarkUpdatedAt: 100, updatedAt: 500 }],
+    })).toEqual([expect.objectContaining({ isBookmarked: false, unstartedGrab: job })]);
+
+    expect(await sync({ items: [{ ...bookmark, updatedAt: 300 }] }))
+      .toEqual([expect.objectContaining({ isBookmarked: true, unstartedGrab: job })]);
   });
 
   it('supports direct progress sync via POST /api/items/:itemId/progress for offline-started playback', async () => {

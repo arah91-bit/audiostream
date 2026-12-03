@@ -49,6 +49,7 @@ import {
   enqueueOfflineMutation,
   getLastKnownUser,
   isOfflineOrNetworkError,
+  LAST_USER_KEY,
   readOfflineMutations,
   readOfflineSnapshot,
   setLastKnownUser,
@@ -138,7 +139,66 @@ function libraryItemToCatalogBook(item: LibraryItem): CatalogBook {
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
+  async function activateListener(listener: AuthUser | null) {
+    await setLastKnownUser(listener);
+    setUser(listener);
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    async function checkIdentity() {
+      let listener: AuthUser | null;
+      try {
+        listener = (await api.me()).user;
+      } catch (err) {
+        listener = isOfflineOrNetworkError(err) ? getLastKnownUser() : null;
+      }
+      if (cancelled) return;
+      await setLastKnownUser(listener);
+      if (cancelled) return;
+      setUser(listener);
+      setAuthChecked(true);
+    }
+    function syncIdentity(event: StorageEvent) {
+      if (event.key !== LAST_USER_KEY) return;
+      cancelled = true;
+      setUser(getLastKnownUser());
+      setAuthChecked(true);
+    }
+    window.addEventListener('storage', syncIdentity);
+    void checkIdentity();
+    return () => {
+      cancelled = true;
+      window.removeEventListener('storage', syncIdentity);
+    };
+  }, []);
+
+  async function handleLogout() {
+    setSigningOut(true);
+    const clearIdentity = setLastKnownUser(null);
+    setUser(null);
+    await Promise.all([clearIdentity, api.logout().catch(() => {})]);
+    setSigningOut(false);
+  }
+
+  if (!authChecked || signingOut) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[var(--bg-app)]">
+        <Loader2 className="w-7 h-7 animate-spin text-[var(--accent)]" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginView onSuccess={(listener) => void activateListener(listener)} />;
+  }
+
+  return <ListenerApp key={user.id} user={user} onLogout={() => void handleLogout()} />;
+}
+
+function ListenerApp({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [preferences, setPreferences] = useState<UserPreferences>(
     makeDefaultPreferences
@@ -336,26 +396,6 @@ export function App() {
   }, [performReconnectSync]);
 
   useEffect(() => {
-    api
-      .me()
-      .then((res) => {
-        setUser(res.user);
-        setLastKnownUser(res.user);
-      })
-      .catch((err) => {
-        if (isOfflineOrNetworkError(err)) {
-          const cachedUser = getLastKnownUser();
-          if (cachedUser) {
-            setUser(cachedUser);
-            return;
-          }
-        }
-        setUser(null);
-      })
-      .finally(() => setAuthChecked(true));
-  }, []);
-
-  useEffect(() => {
     if (!user) return;
     const snap = readOfflineSnapshot(user.id);
     const pending = readOfflineMutations(user.id);
@@ -430,7 +470,7 @@ export function App() {
       .home()
       .then((feed) => {
         setHome(feed);
-        writeOfflineSnapshot(user.id, { home: feed });
+        void writeOfflineSnapshot(user.id, { home: feed });
       })
       .catch(() => {})
       .finally(() => setLoadingHome(false));
@@ -439,7 +479,7 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
-    writeOfflineSnapshot(user.id, {
+    void writeOfflineSnapshot(user.id, {
       user,
       preferences,
       saved: savedItems,
@@ -1087,7 +1127,12 @@ export function App() {
         prev.flatMap((item) => {
           if (item.id !== book.id) return [item];
           if (item.unstartedGrab) {
-            return [{ ...item, isBookmarked: false, updatedAt: now }];
+            return [{
+              ...item,
+              isBookmarked: false,
+              bookmarkUpdatedAt: now,
+              updatedAt: now,
+            }];
           }
           return [];
         })
@@ -1130,7 +1175,13 @@ export function App() {
       if (existing) {
         return prev.map((item) =>
           item.id === book.id
-            ? { ...item, book, isBookmarked: true, updatedAt: now }
+            ? {
+                ...item,
+                book,
+                isBookmarked: true,
+                bookmarkUpdatedAt: now,
+                updatedAt: now,
+              }
             : item
         );
       }
@@ -1139,6 +1190,7 @@ export function App() {
           id: book.id,
           book,
           isBookmarked: true,
+          bookmarkUpdatedAt: now,
           unstartedGrab: null,
           savedAt: now,
           updatedAt: now,
@@ -1348,6 +1400,8 @@ export function App() {
                 ...item,
                 book: applyReadyGrabToBook(item.book, job),
                 unstartedGrab: job,
+                bookmarkUpdatedAt:
+                  item.bookmarkUpdatedAt ?? (item.isBookmarked ? item.updatedAt : undefined),
                 updatedAt: now,
               }
             : item
@@ -1594,28 +1648,6 @@ export function App() {
     }
   }
 
-  async function handleLogout() {
-    grabCleanupRef.current?.();
-    for (const cleanup of preGrabCleanupsRef.current.values()) {
-      cleanup();
-    }
-    preGrabCleanupsRef.current.clear();
-    dismissedGrabsRef.current.clear();
-    await api.logout().catch(() => {});
-    setUser(null);
-    setHome(null);
-    setSavedItems([]);
-    setQueue([]);
-    setQueueOverridden(false);
-    preGrabbedBookIdsRef.current.clear();
-    setActiveGrab(null);
-    setSession(null);
-    setSessionAutoPlay(true);
-    setLastPlayedItemId(null);
-    setPlayerExpanded(false);
-    setActiveTab('home');
-  }
-
   async function handleOpenNowPlaying() {
     if (session) {
       setPlayerExpanded(true);
@@ -1747,18 +1779,6 @@ export function App() {
   function handleSelectTab(tab: NavTab) {
     setCatalogView(null);
     setActiveTab(tab);
-  }
-
-  if (!authChecked) {
-    return (
-      <div className="min-h-dvh flex items-center justify-center bg-[var(--bg-app)]">
-        <Loader2 className="w-7 h-7 animate-spin text-[var(--accent)]" />
-      </div>
-    );
-  }
-
-  if (!user) {
-    return <LoginView onSuccess={setUser} />;
   }
 
   const [resumeItem, ...otherListening] = [...(home?.continueListening ?? [])]
@@ -1937,7 +1957,7 @@ export function App() {
             onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
             onSyncNow={() => void performReconnectSync()}
             onRemoveDownload={(id) => void handleRemoveDownload(id)}
-            onLogout={() => void handleLogout()}
+            onLogout={onLogout}
           />
         )}
           </>

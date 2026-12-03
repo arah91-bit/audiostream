@@ -24,6 +24,7 @@ async function proxyAudioStream(
   }
 
   reply.code(upstream.status);
+  reply.header('Cache-Control', 'private, no-store');
   const passthroughHeaders = [
     'content-type',
     'content-length',
@@ -47,7 +48,6 @@ async function proxyAudioStream(
       'Content-Disposition',
       `attachment; filename="${safeItem}-${safeIno}"`
     );
-    reply.header('Cache-Control', 'private, max-age=86400');
   }
 
   if (!upstream.body) {
