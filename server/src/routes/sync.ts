@@ -72,18 +72,12 @@ export function registerSyncRoutes(
       if (body.saved) {
         for (const incoming of body.saved.items ?? []) {
           if (!incoming?.id || !incoming.book) continue;
-          const existing = stores.savedStore.get(userId, incoming.id);
-          if (!existing || incoming.updatedAt > existing.updatedAt) {
-            stores.savedStore.reconcileUpsert(userId, incoming);
-          }
+          stores.savedStore.reconcileUpsert(userId, incoming);
         }
 
         for (const del of body.saved.deleted ?? []) {
           if (!del?.bookId || typeof del.deletedAt !== 'number') continue;
-          const existing = stores.savedStore.get(userId, del.bookId);
-          if (existing && del.deletedAt > existing.updatedAt) {
-            stores.savedStore.unbookmark(userId, del.bookId, del.deletedAt);
-          }
+          stores.savedStore.unbookmark(userId, del.bookId, del.deletedAt);
         }
 
         for (const dismissal of body.saved.dismissedGrabs ?? []) {

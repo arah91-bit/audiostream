@@ -320,6 +320,7 @@ export interface SavedBook {
   book: CatalogBook;
   isBookmarked: boolean;
   unstartedGrab: GrabJob | null;
+  bookmarkUpdatedAt?: number;
   savedAt: number;
   updatedAt: number;
 }

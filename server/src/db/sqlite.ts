@@ -43,6 +43,16 @@ export function openDatabase(dbPath: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_saved_books_user_grab_item
       ON saved_books (user_id, grab_library_item_id);
 
+    CREATE TABLE IF NOT EXISTS saved_bookmark_actions (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      bookmark_updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, book_id)
+    );
+
+    INSERT OR IGNORE INTO saved_bookmark_actions (user_id, book_id, bookmark_updated_at)
+      SELECT user_id, book_id, updated_at FROM saved_books WHERE is_bookmarked = 1;
+
     CREATE TABLE IF NOT EXISTS dismissed_grabs (
       user_id TEXT NOT NULL,
       book_id TEXT NOT NULL,
