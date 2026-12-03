@@ -12,6 +12,7 @@ import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
 import { openDatabase } from './db/sqlite.js';
+import { makePlaybackProgressReconciler } from './services/playback-progress.js';
 import { OwnerAccess } from './lib/owner-access.js';
 import { registerOwnerRoutes } from './routes/owner.js';
 import { registerAuthRoutes } from './routes/auth.js';
@@ -90,9 +91,10 @@ export async function buildApp(
   registerLibraryRoutes(app, abs, spokarr, config);
   registerBrowseRoutes(app, abs, spokarr, config);
   registerJobRoutes(app, orchestrator, config, savedStore);
-  registerPlayerRoutes(app, abs, config, savedStore);
+  const reconcileProgress = makePlaybackProgressReconciler(abs, db);
+  registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress);
   registerPreferencesRoutes(app, preferencesStore, config);
-  registerProgressRoutes(app, abs, config);
+  registerProgressRoutes(app, abs, config, reconcileProgress);
   registerQueueRoutes(app, queueStore, config);
   registerSavedRoutes(app, savedStore, config, orchestrator);
   registerSyncRoutes(

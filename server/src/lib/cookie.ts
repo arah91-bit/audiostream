@@ -7,6 +7,7 @@ export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 400;
 
 export interface SessionPayload {
   absToken: string;
+  refreshToken?: string;
   user: AuthUser;
 }
 

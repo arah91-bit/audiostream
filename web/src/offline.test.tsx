@@ -104,7 +104,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     setNavigatorOnline(true);
   });
 
-  it('stays signed out on a cold offline relaunch after signing out', async () => {
+  it('stays signed out after a disconnected sign-out and cold relaunch', async () => {
     const user = userEvent.setup();
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
       if (url === '/api/auth/me') {
@@ -128,16 +128,19 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     const { unmount } = render(<App />);
     expect(await screen.findByText('Mistborn: The Final Empire')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Settings' }));
+    fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError('Failed to fetch');
+    });
     await user.click(screen.getByRole('button', { name: /Sign out/i }));
     expect(await screen.findByRole('button', { name: 'Sign In' })).toBeInTheDocument();
 
     unmount();
-    setNavigatorOnline(false);
-    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    // The server is reachable again and still carries the old cookie.
     render(<App />);
 
     expect(await screen.findByRole('button', { name: 'Sign In' })).toBeInTheDocument();
     expect(screen.queryByText('Mistborn: The Final Empire')).toBeNull();
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/auth/me')).toHaveLength(1);
   });
 
   it('restores only the newly signed-in listener and their history offline', async () => {
@@ -401,7 +404,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
         if (url.startsWith('/api/series/')) {
           return Response.json({ series: 'Mistborn', items: [] });
         }
-        if (url === '/api/player/session/sess-live-1/sync') {
+        if (url === '/api/items/item-1/progress') {
           progressSynced = true;
           return Response.json({ ok: true });
         }
@@ -486,7 +489,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     // Reconnect: restore fetch and fire 'online' event
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/player/session/sess-live-1/sync') {
+      if (url === '/api/items/item-1/progress') {
         progressSynced = true;
         return Response.json({ ok: true });
       }

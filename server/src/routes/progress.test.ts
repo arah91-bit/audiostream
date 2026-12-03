@@ -42,6 +42,35 @@ describe('progress proxy routes (app.inject + stubbed AbsClient)', () => {
     }
   });
 
+  it.each([[100, 200, 60], [200, 100, 80]])(
+    'reconciles delayed chapter 8 (%s) against chapter 6 (%s) by change time',
+    async (offlineAt, rewindAt, winningPosition) => {
+      const config = makeTestConfig();
+      let remote = { libraryItemId: 'item-1', currentTime: 70, duration: 100,
+        progress: 0.7, isFinished: false, lastUpdate: 50 };
+      const abs = {
+        getItemProgress: async () => remote,
+        updateProgress: async (_token: string, _itemId: string, update: { currentTime: number }) => {
+          remote = { ...remote, currentTime: update.currentTime, lastUpdate: 500 };
+        },
+      } as unknown as AbsClient;
+      const app = await buildApp({ config, db: openDatabase(':memory:'), abs });
+      apps.push(app);
+
+      const save = (currentTime: number, changedAt: number) => app.inject({
+        method: 'POST',
+        url: '/api/items/item-1/progress',
+        headers: { cookie: authCookie(config) },
+        payload: { currentTime, duration: 100, changedAt },
+      });
+      expect((await save(60, rewindAt)).statusCode).toBe(200);
+      const result = await save(80, offlineAt);
+      expect(result.statusCode).toBe(200);
+      expect(result.json().position.currentTime).toBe(winningPosition);
+      expect(remote.currentTime).toBe(winningPosition);
+    }
+  );
+
   it('requires authentication for progress endpoints', async () => {
     const config = makeTestConfig();
     const absStub = {
