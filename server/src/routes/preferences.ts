@@ -71,6 +71,13 @@ function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: stri
     }
   }
 
+  if (raw.adjustRemainingTimeForSpeed !== undefined) {
+    if (typeof raw.adjustRemainingTimeForSpeed !== 'boolean') {
+      return { error: 'adjustRemainingTimeForSpeed must be a boolean' };
+    }
+    patch.adjustRemainingTimeForSpeed = raw.adjustRemainingTimeForSpeed;
+  }
+
   if (raw.sleepTimer !== undefined) {
     const sleepTimer = parseSleepTimerPreferences(raw.sleepTimer);
     if (!sleepTimer) return { error: 'Invalid sleep timer settings' };

@@ -1,5 +1,6 @@
 import {
   shouldPullServer,
+  type BookSpeedSyncEntry,
   type ItemProgressUpdate,
   type PlayQueueState,
   type SavedBook,
@@ -25,7 +26,11 @@ export interface FlushSyncParams {
 }
 
 type PlaybackMutation = Extract<OfflineMutation, { type: 'playback_progress' }>;
-type ItemMutation = Extract<OfflineMutation, { libraryItemId: string }>;
+type ItemMutation = Extract<
+  OfflineMutation,
+  { type: 'playback_progress' | 'mark_finished' | 'reset_progress' }
+>;
+type BookSpeedMutation = Extract<OfflineMutation, { type: 'book_speed' }>;
 
 const flushes = new Map<string, Promise<SyncReconcileResponse>>();
 
@@ -49,9 +54,17 @@ function sameMutation(left: OfflineMutation, right: OfflineMutation): boolean {
   return left.id === right.id && JSON.stringify(left) === JSON.stringify(right);
 }
 
+function isItemMutation(mutation: OfflineMutation): mutation is ItemMutation {
+  return (
+    mutation.type === 'playback_progress' ||
+    mutation.type === 'mark_finished' ||
+    mutation.type === 'reset_progress'
+  );
+}
+
 function latestItemMutation(mutations: OfflineMutation[], itemId: string): ItemMutation | undefined {
   return mutations.reduce<ItemMutation | undefined>((latest, mutation) =>
-    'libraryItemId' in mutation && mutation.libraryItemId === itemId &&
+    isItemMutation(mutation) && mutation.libraryItemId === itemId &&
       (!latest || mutation.timestamp >= latest.timestamp) ? mutation : latest, undefined);
 }
 
@@ -60,9 +73,12 @@ async function reconcileOfflineSync({
 }: FlushSyncParams): Promise<SyncReconcileResponse> {
   const mutations = readOfflineMutations(userId);
   const deleted: SavedSyncDeletion[] = [];
+  const bookSpeedMutations: BookSpeedMutation[] = [];
   const byItem = new Map<string, ItemMutation[]>();
   for (const mutation of mutations) {
-    if ('libraryItemId' in mutation) {
+    if (mutation.type === 'book_speed') {
+      bookSpeedMutations.push(mutation);
+    } else if (isItemMutation(mutation)) {
       const itemMutations = byItem.get(mutation.libraryItemId) ?? [];
       itemMutations.push(mutation);
       byItem.set(mutation.libraryItemId, itemMutations);
@@ -242,21 +258,30 @@ async function reconcileOfflineSync({
 
   removeAcknowledged();
   signal?.throwIfAborted();
+  const bookSpeedEntries: BookSpeedSyncEntry[] = bookSpeedMutations.map((entry) => ({
+    libraryItemId: entry.libraryItemId,
+    speed: entry.speed,
+    updatedAt: entry.timestamp,
+  }));
   const reconciled = await api.sync({
     preferences,
     queue,
     saved: { items: saved, ...(deleted.length > 0 ? { deleted } : {}) },
+    ...(bookSpeedEntries.length > 0 ? { bookSpeeds: bookSpeedEntries } : {}),
   });
   signal?.throwIfAborted();
 
   for (const mutation of mutations) {
-    if (!('libraryItemId' in mutation)) acknowledged.add(mutation);
+    if (!('libraryItemId' in mutation) || mutation.type === 'book_speed') {
+      acknowledged.add(mutation);
+    }
   }
   removeAcknowledged();
   writeOfflineSnapshot(userId, {
     preferences: reconciled.preferences,
     queue: reconciled.queue,
     saved: reconciled.saved,
+    ...(reconciled.bookSpeeds ? { bookSpeeds: reconciled.bookSpeeds } : {}),
   });
   return reconciled;
 }

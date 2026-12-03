@@ -168,6 +168,11 @@ export const api = {
     jsonFetch<GenreCatalogResponse>(
       `/api/genres/${encodeURIComponent(name)}`
     ),
+  getItem: (itemId: string, signal?: AbortSignal) =>
+    jsonFetch<{ item: LibraryItem }>(
+      `/api/items/${encodeURIComponent(itemId)}`,
+      { signal }
+    ),
   startGrab: (title: string, asins: string[], book?: CatalogBook) =>
     jsonFetch<{ job: GrabJob }>('/api/jobs/grab', {
       method: 'POST',
@@ -269,6 +274,16 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
+  getBookSettings: () =>
+    jsonFetch<{ bookSpeeds?: Record<string, number> }>('/api/book-settings'),
+  setBookSpeed: (itemId: string, speed: number | null) =>
+    jsonFetch<{ libraryItemId: string; speed: number | null; updatedAt: number; bookSpeeds?: Record<string, number> }>(
+      `/api/book-settings/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ speed }),
+      }
+    ),
   markFinished: (itemId: string) =>
     jsonFetch<{ ok: boolean; isFinished: boolean }>(
       `/api/items/${encodeURIComponent(itemId)}/progress/finish`,

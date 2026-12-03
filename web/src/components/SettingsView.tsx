@@ -272,6 +272,26 @@ export function SettingsView({
             className="size-5 shrink-0 accent-[var(--accent)]"
           />
         </label>
+        <label className="flex items-center justify-between gap-3 cursor-pointer">
+          <span>
+            <span className="block text-sm font-medium text-[var(--text-primary)]">
+              Adjust remaining time for playback speed
+            </span>
+            <span className="block text-xs text-[var(--text-secondary)]">
+              Show real wall-clock remaining book and chapter times at the active playback speed.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={preferences.adjustRemainingTimeForSpeed !== false}
+            onChange={(event) =>
+              onUpdatePreferences({
+                adjustRemainingTimeForSpeed: event.currentTarget.checked,
+              })
+            }
+            className="size-5 shrink-0 accent-[var(--accent)]"
+          />
+        </label>
       </section>
 
       <AutoRewindSettings

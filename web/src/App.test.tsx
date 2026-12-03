@@ -761,6 +761,9 @@ describe('App phone-first shell, navigation, and themes', () => {
     await user.click(within(skipBackGroup).getByRole('button', { name: '10s' }));
     const skipFwdGroup = screen.getByRole('group', { name: /skip forward interval/i });
     await user.click(within(skipFwdGroup).getByRole('button', { name: '45s' }));
+    await user.click(
+      screen.getByRole('checkbox', { name: /adjust remaining time for playback speed/i })
+    );
 
     await waitFor(() => {
       expect(getPrefs()).toMatchObject({
@@ -768,6 +771,7 @@ describe('App phone-first shell, navigation, and themes', () => {
         defaultSpeed: 1.5,
         skipBackSeconds: 10,
         skipForwardSeconds: 45,
+        adjustRemainingTimeForSpeed: false,
       });
     });
     expect(fetchMock).toHaveBeenCalledWith(
@@ -2693,5 +2697,71 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
         expect.objectContaining({ method: 'POST' })
       );
     });
+  });
+
+  it('persists per-LibraryItem speed memory to /api/book-settings and offline snapshot across playback sessions', async () => {
+    const { fetchMock } = stubApiFetch({ defaultSpeed: 1 });
+    let serverBookSpeeds: Record<string, number> = {};
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/book-settings' && (!init?.method || init.method === 'GET')) {
+        return Response.json({ bookSpeeds: serverBookSpeeds });
+      }
+      if (url.startsWith('/api/book-settings/') && init?.method === 'PUT') {
+        const itemId = decodeURIComponent(url.slice('/api/book-settings/'.length));
+        const { speed } = JSON.parse(String(init.body ?? '{}')) as { speed: number | null };
+        if (speed === null) {
+          delete serverBookSpeeds[itemId];
+        } else {
+          serverBookSpeeds = { ...serverBookSpeeds, [itemId]: speed };
+        }
+        return Response.json({
+          libraryItemId: itemId,
+          speed,
+          updatedAt: Date.now(),
+          bookSpeeds: serverBookSpeeds,
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+
+    await user.click(await screen.findByText('Mistborn: The Final Empire'));
+    const detail = await screen.findByRole('dialog', {
+      name: 'Mistborn: The Final Empire',
+    });
+    await user.click(within(detail).getByRole('button', { name: /^Play$/i }));
+
+    await screen.findByRole('dialog', { name: /now playing/i });
+    await user.click(screen.getByRole('button', { name: /1x speed/i }));
+    await user.click(screen.getByRole('button', { name: /\+0\.05x/i }));
+    await user.click(screen.getByRole('button', { name: /\+0\.05x/i }));
+    await user.click(
+      screen.getByRole('checkbox', { name: /remember speed for this book/i })
+    );
+
+    await waitFor(() => {
+      expect(serverBookSpeeds['item-1']).toBe(1.1);
+    });
+    expect(
+      JSON.parse(localStorage.getItem('audiostream:offline:snapshot:u1') ?? '{}').bookSpeeds
+    ).toEqual({ 'item-1': 1.1 });
+
+    // Re-mount App (new session/device) and open item-1 -> restores 1.1x speed
+    unmount();
+    render(<App />);
+
+    await user.click(await screen.findByText('Mistborn: The Final Empire'));
+    const detail2 = await screen.findByRole('dialog', {
+      name: 'Mistborn: The Final Empire',
+    });
+    await user.click(within(detail2).getByRole('button', { name: /^Play$/i }));
+
+    expect(
+      await screen.findByRole('button', { name: /1\.1x speed/i })
+    ).toBeInTheDocument();
   });
 });

@@ -15,11 +15,14 @@ import {
 } from 'lucide-react';
 import {
   splitGenreSegments,
+  type AudioTrack,
   type CatalogBook,
+  type Chapter,
   type Edition,
   type GrabJob,
 } from '@audiostream/shared';
 import { api, formatDuration } from '../api';
+import { BookChapterList } from './BookChapterList';
 import { BookSynopsis } from './BookSynopsis';
 import { BookNotes, bookNoteId } from './BookNotes';
 import { ListeningSessionHistory } from './ListeningSessionHistory';
@@ -60,6 +63,8 @@ interface Props {
   isOnline?: boolean;
   downloading?: boolean;
   downloadProgress?: number;
+  offlineChapters?: Chapter[];
+  offlineTracks?: AudioTrack[];
   onProgressUpdated?: (
     itemId: string,
     update: { isFinished: boolean }
@@ -89,6 +94,8 @@ export function BookDetailModal({
   isOnline = true,
   downloading = false,
   downloadProgress = 0,
+  offlineChapters,
+  offlineTracks,
   onProgressUpdated,
 }: Props) {
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -420,7 +427,21 @@ export function BookDetailModal({
             )}
 
             {resolvedItemId && (
-              <ListeningSessionHistory key={resolvedItemId} itemId={resolvedItemId} isOnline={isOnline} />
+              <>
+                <BookChapterList
+                  key={`chapters-${resolvedItemId}`}
+                  itemId={resolvedItemId}
+                  partCount={selected.partCount}
+                  isOnline={isOnline}
+                  initialChapters={offlineChapters}
+                  initialTracks={offlineTracks}
+                />
+                <ListeningSessionHistory
+                  key={resolvedItemId}
+                  itemId={resolvedItemId}
+                  isOnline={isOnline}
+                />
+              </>
             )}
 
             {progressNotice && (

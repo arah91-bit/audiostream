@@ -51,6 +51,14 @@ import {
   type AmbientAccent,
 } from '../ambientColor';
 import { api, formatTimestamp, PLAYBACK_UNAVAILABLE } from '../api';
+import {
+  formatRemainingTimestamp,
+  MAX_PLAYBACK_SPEED,
+  MIN_PLAYBACK_SPEED,
+  normalizePlaybackSpeed,
+  SPEED_STEP,
+  stepPlaybackSpeed,
+} from '../playbackTime';
 import { bookAudioOverride, DEFAULT_AUDIO_PROCESSING_PREFERENCES } from '../audioProcessing';
 import { getPlaybackAudioGraph } from '../playbackAudioGraph';
 import type { ResolvedTheme } from '../theme';
@@ -59,6 +67,7 @@ import { AudioBookmarkRow } from './AudioBookmarkRow';
 import { BookNotes, bookNoteId } from './BookNotes';
 import type { ActivePlaybackState } from './BottomNav';
 import { CarModeView } from './CarModeView';
+import { ChapterList } from './ChapterList';
 import { PlayQueueList } from './PlayQueueList';
 import { useBookmarkPreview } from './useBookmarkPreview';
 import { useSleepTimer } from './useSleepTimer';
@@ -75,6 +84,8 @@ interface Props {
   autoPlay?: boolean;
   preferences?: UserPreferences;
   onUpdatePreferences?: (patch: UserPreferencesPatch) => void;
+  bookSpeed?: number | null;
+  onUpdateBookSpeed?: (libraryItemId: string, speed: number | null) => void;
   theme?: ResolvedTheme;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
@@ -194,6 +205,8 @@ export function AudioPlayer({
   autoPlay = true,
   preferences,
   onUpdatePreferences,
+  bookSpeed,
+  onUpdateBookSpeed,
   theme = 'dark',
   expanded: controlledExpanded,
   onExpandedChange,
@@ -249,6 +262,7 @@ export function AudioPlayer({
   const sleepPreferences = preferences?.sleepTimer ?? DEFAULT_SLEEP_TIMER_PREFERENCES;
   const autoRewindPreferences = preferences?.autoRewind ?? DEFAULT_AUTO_REWIND_PREFERENCES;
   const skipForwardSeconds = preferences?.skipForwardSeconds ?? 30;
+  const adjustRemainingForSpeed = preferences?.adjustRemainingTimeForSpeed !== false;
   const audioPreferences = preferences?.audioProcessing ?? DEFAULT_AUDIO_PROCESSING_PREFERENCES;
   const audioSettings = bookAudioOverride(audioPreferences, session.libraryItemId) ?? audioPreferences.defaults;
   const [showAudioSettings, setShowAudioSettings] = useState(false);
@@ -292,12 +306,38 @@ export function AudioPlayer({
   const [muted, setMuted] = useState(false);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [globalTime, setGlobalTime] = useState(session.currentTime);
-  const [speed, setSpeed] = useState(preferences?.defaultSpeed ?? 1);
+  const [speed, setSpeed] = useState(() =>
+    normalizePlaybackSpeed(bookSpeed ?? preferences?.defaultSpeed ?? 1)
+  );
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
+  const [rememberBookSpeed, setRememberBookSpeed] = useState(
+    () => bookSpeed != null
+  );
   useEffect(() => {
-    if (preferences?.defaultSpeed !== undefined) {
-      setSpeed(preferences.defaultSpeed);
+    if (bookSpeed != null) {
+      const next = normalizePlaybackSpeed(bookSpeed);
+      speedRef.current = next;
+      setSpeed(next);
+      setRememberBookSpeed(true);
+    } else {
+      const next = normalizePlaybackSpeed(preferences?.defaultSpeed ?? 1);
+      speedRef.current = next;
+      setRememberBookSpeed(false);
+      setSpeed(next);
     }
-  }, [preferences?.defaultSpeed]);
+  }, [session.libraryItemId, bookSpeed, preferences?.defaultSpeed]);
+
+  function applySpeed(next: number | ((prev: number) => number)) {
+    const normalized = normalizePlaybackSpeed(
+      typeof next === 'function' ? next(speedRef.current) : next
+    );
+    speedRef.current = normalized;
+    setSpeed(normalized);
+    if (rememberBookSpeed) {
+      onUpdateBookSpeed?.(session.libraryItemId, normalized);
+    }
+  }
   const [ambient, setAmbient] = useState<AmbientAccent>(() =>
     getFallbackAmbientAccent(session.coverUrl, theme)
   );
@@ -1127,7 +1167,7 @@ export function AudioPlayer({
 
   function cycleCarModeSpeed() {
     const idx = CAR_MODE_SPEEDS.findIndex((s) => Math.abs(speed - s) < 0.01);
-    setSpeed(CAR_MODE_SPEEDS[(idx + 1) % CAR_MODE_SPEEDS.length]);
+    applySpeed(CAR_MODE_SPEEDS[(idx + 1) % CAR_MODE_SPEEDS.length]);
   }
 
   const handleShortcutKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -1171,12 +1211,12 @@ export function AudioPlayer({
     }
     if (event.key === '[') {
       event.preventDefault();
-      setSpeed((prev) => Math.max(0.5, Math.min(3, Math.round((prev - 0.25) * 100) / 100)));
+      applySpeed((prev) => prev - 0.25);
       return;
     }
     if (event.key === ']') {
       event.preventDefault();
-      setSpeed((prev) => Math.max(0.5, Math.min(3, Math.round((prev + 0.25) * 100) / 100)));
+      applySpeed((prev) => prev + 0.25);
       return;
     }
     if (event.key.toLowerCase() === 'b') {
@@ -1458,40 +1498,21 @@ export function AudioPlayer({
         <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
           Chapters ({session.chapters.length})
         </h3>
-        {session.chapters.map((ch) => {
-          const isCurrent = activeChapter?.id === ch.id;
-          return (
-            <button
-              key={ch.id}
-              ref={isCurrent ? activeChapterRef : undefined}
-              aria-current={isCurrent ? 'true' : undefined}
-              onClick={() => {
-                seekToGlobal(ch.start);
-                if (!isWide) setActivePanel(null);
-              }}
-              className={`w-full text-left rounded-xl px-4 py-3 flex items-center justify-between gap-3 cursor-pointer border ${
-                isCurrent
-                  ? 'text-[var(--text-primary)]'
-                  : 'bg-[var(--bg-surface)]/80 border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-elevated)]'
-              }`}
-              style={
-                isCurrent
-                  ? {
-                      backgroundColor: ambient.soft,
-                      borderColor: ambient.primary,
-                    }
-                  : undefined
-              }
-            >
-              <span className="text-sm font-medium truncate">
-                {ch.title}
-              </span>
-              <span className="text-xs text-[var(--text-secondary)] shrink-0">
-                {formatTimestamp(ch.start)}
-              </span>
-            </button>
-          );
-        })}
+        <ChapterList
+          chapters={session.chapters}
+          tracks={session.tracks}
+          partCount={session.partCount}
+          activeChapterId={activeChapter?.id ?? null}
+          activeChapterRef={activeChapterRef}
+          activeStyle={{
+            backgroundColor: ambient.soft,
+            borderColor: ambient.primary,
+          }}
+          onSelectChapter={(ch) => {
+            seekToGlobal(ch.start);
+            if (!isWide) setActivePanel(null);
+          }}
+        />
       </div>
     );
   };
@@ -1891,9 +1912,11 @@ export function AudioPlayer({
                       <div className="flex justify-between text-[11px] text-[var(--text-secondary)] mb-1">
                         <span className="truncate pr-2">Chapter</span>
                         <span className="font-mono shrink-0">
-                          {formatTimestamp(chapterElapsed)} / -
-                          {formatTimestamp(
-                            Math.max(0, chapterDuration - chapterElapsed)
+                          {formatTimestamp(chapterElapsed)} /{' '}
+                          {formatRemainingTimestamp(
+                            chapterDuration - chapterElapsed,
+                            speed,
+                            adjustRemainingForSpeed
                           )}
                         </span>
                       </div>
@@ -1930,7 +1953,11 @@ export function AudioPlayer({
                     <div className="flex justify-between text-xs text-[var(--text-secondary)] mt-1 font-mono">
                       <span>{formatTimestamp(globalTime)}</span>
                       <span>
-                        -{formatTimestamp(Math.max(0, session.duration - globalTime))}
+                        {formatRemainingTimestamp(
+                          session.duration - globalTime,
+                          speed,
+                          adjustRemainingForSpeed
+                        )}
                       </span>
                     </div>
                   </div>
@@ -2018,7 +2045,7 @@ export function AudioPlayer({
                             key={s}
                             type="button"
                             onClick={() => {
-                              setSpeed(s);
+                              applySpeed(s);
                               setShowSpeedPicker(false);
                             }}
                             style={
@@ -2041,17 +2068,59 @@ export function AudioPlayer({
                         );
                       })}
                     </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        disabled={speed <= MIN_PLAYBACK_SPEED}
+                        onClick={() => applySpeed(stepPlaybackSpeed(speed, -SPEED_STEP))}
+                        className="rounded-lg px-3 py-1.5 text-xs font-semibold border bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+                      >
+                        -0.05x
+                      </button>
+                      <span className="text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                        {speed}x
+                      </span>
+                      <button
+                        type="button"
+                        disabled={speed >= MAX_PLAYBACK_SPEED}
+                        onClick={() => applySpeed(stepPlaybackSpeed(speed, SPEED_STEP))}
+                        className="rounded-lg px-3 py-1.5 text-xs font-semibold border bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+                      >
+                        +0.05x
+                      </button>
+                    </div>
                     <input
                       type="range"
                       aria-label="Fine playback speed"
-                      min={0.5}
-                      max={3}
-                      step={0.05}
+                      min={MIN_PLAYBACK_SPEED}
+                      max={MAX_PLAYBACK_SPEED}
+                      step={SPEED_STEP}
                       value={speed}
-                      onChange={(e) => setSpeed(Number(e.target.value))}
+                      onChange={(e) => applySpeed(Number(e.target.value))}
                       style={{ accentColor: ambient.primary }}
                       className="w-full cursor-pointer"
                     />
+                    <label className="flex items-center justify-between gap-2 pt-1 text-xs text-[var(--text-secondary)] cursor-pointer">
+                      <span>Remember speed for this book</span>
+                      <input
+                        type="checkbox"
+                        checked={rememberBookSpeed}
+                        onChange={(e) => {
+                          const checked = e.currentTarget.checked;
+                          setRememberBookSpeed(checked);
+                          if (checked) {
+                            onUpdateBookSpeed?.(session.libraryItemId, speed);
+                          } else {
+                            const fallback = normalizePlaybackSpeed(
+                              preferences?.defaultSpeed ?? 1
+                            );
+                            setSpeed(fallback);
+                            onUpdateBookSpeed?.(session.libraryItemId, null);
+                          }
+                        }}
+                        className="size-4 accent-[var(--accent)]"
+                      />
+                    </label>
                   </div>
                 )}
 

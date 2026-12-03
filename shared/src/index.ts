@@ -294,6 +294,8 @@ export interface LibraryItem {
   releaseDate?: string | null;
   asin?: string | null;
   description?: string | null;
+  chapters?: Chapter[];
+  tracks?: AudioTrack[];
   progress: {
     currentTime: number;
     duration: number;
@@ -366,6 +368,7 @@ export interface PlaybackSession {
   duration: number;
   currentTime: number;
   positionUpdatedAt?: number;
+  partCount?: number;
   chapters: Chapter[];
   tracks: AudioTrack[];
 }
@@ -513,6 +516,7 @@ export interface UserPreferences {
   autoFinishNearEnd?: boolean;
   autoDownloadNextOnWifi?: boolean;
   autoRemoveFinishedDownload?: boolean;
+  adjustRemainingTimeForSpeed?: boolean;
   sleepTimer?: SleepTimerPreferences;
   audioProcessing?: AudioProcessingPreferences;
   autoRewind?: AutoRewindPreferences;
@@ -529,6 +533,7 @@ export type UserPreferencesPatch = Partial<
     | 'autoFinishNearEnd'
     | 'autoDownloadNextOnWifi'
     | 'autoRemoveFinishedDownload'
+    | 'adjustRemainingTimeForSpeed'
     | 'sleepTimer'
     | 'audioProcessing'
     | 'autoRewind'
@@ -613,6 +618,12 @@ export interface SavedSyncDeletion {
   deletedAt: number;
 }
 
+export interface BookSpeedSyncEntry {
+  libraryItemId: string;
+  speed: number | null;
+  updatedAt: number;
+}
+
 export interface SyncReconcileRequest {
   preferences?: UserPreferences;
   queue?: PlayQueueState;
@@ -620,12 +631,14 @@ export interface SyncReconcileRequest {
     items: SavedBook[];
     deleted?: SavedSyncDeletion[];
   };
+  bookSpeeds?: BookSpeedSyncEntry[];
 }
 
 export interface SyncReconcileResponse {
   preferences: UserPreferences;
   queue: PlayQueueState;
   saved: SavedBook[];
+  bookSpeeds?: Record<string, number>;
   syncedAt: number;
 }
 

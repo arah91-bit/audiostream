@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { enqueueOfflineMutation, readOfflineMutations } from './offlineStore';
+import {
+  enqueueOfflineMutation,
+  readOfflineMutations,
+  readOfflineSnapshot,
+} from './offlineStore';
 import { flushOfflineSync, offlineSyncRetryDelay } from './syncManager';
 
 const userId = 'progress-test';
@@ -140,6 +144,49 @@ describe('offline playback progress sync', () => {
     await flushOfflineSync(params);
     await flushOfflineSync(params);
     expect(remote).toMatchObject({ currentTime: 175 });
+    expect(readOfflineMutations(userId)).toEqual([]);
+  });
+
+  it('reconciles queued per-book speed overrides during offline sync and saves snapshot', async () => {
+    enqueueOfflineMutation(userId, {
+      id: 'spd-1',
+      type: 'book_speed',
+      libraryItemId: 'item-1',
+      speed: 1.2,
+      timestamp: 100,
+    });
+    enqueueOfflineMutation(userId, {
+      id: 'spd-2',
+      type: 'book_speed',
+      libraryItemId: 'item-1',
+      speed: 1.35,
+      timestamp: 200,
+    });
+
+    let capturedBody: unknown = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/sync') {
+        capturedBody = JSON.parse(String(init?.body ?? '{}'));
+        return Response.json({
+          preferences,
+          queue,
+          saved: [],
+          bookSpeeds: { 'item-1': 1.35, 'item-9': 1.6 },
+          syncedAt: 300,
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    const reconciled = await flushOfflineSync({ userId, preferences, queue, saved: [] });
+    expect(capturedBody).toMatchObject({
+      bookSpeeds: [{ libraryItemId: 'item-1', speed: 1.35, updatedAt: 200 }],
+    });
+    expect(reconciled.bookSpeeds).toEqual({ 'item-1': 1.35, 'item-9': 1.6 });
+    expect(readOfflineSnapshot(userId).bookSpeeds).toEqual({
+      'item-1': 1.35,
+      'item-9': 1.6,
+    });
     expect(readOfflineMutations(userId)).toEqual([]);
   });
 });

@@ -27,6 +27,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
       auto_finish_near_end INTEGER NOT NULL DEFAULT 1,
       auto_download_next_on_wifi INTEGER NOT NULL DEFAULT 0,
       auto_remove_finished_download INTEGER NOT NULL DEFAULT 0,
+      adjust_remaining_time_for_speed INTEGER NOT NULL DEFAULT 1,
       sleep_timer_json TEXT,
       audio_processing_json TEXT,
       auto_rewind_json TEXT,
@@ -76,6 +77,14 @@ export function openDatabase(dbPath: string): DatabaseSync {
       overridden INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
+
+    CREATE TABLE IF NOT EXISTS user_book_settings (
+      user_id TEXT NOT NULL,
+      library_item_id TEXT NOT NULL,
+      playback_speed REAL,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, library_item_id)
+    );
   `);
 
   const preferenceColumns = db.prepare('PRAGMA table_info(user_preferences)').all();
@@ -89,6 +98,10 @@ export function openDatabase(dbPath: string): DatabaseSync {
 
   if (!preferenceColumns.some((column) => column.name === 'auto_remove_finished_download')) {
     db.exec('ALTER TABLE user_preferences ADD COLUMN auto_remove_finished_download INTEGER NOT NULL DEFAULT 0');
+  }
+
+  if (!preferenceColumns.some((column) => column.name === 'adjust_remaining_time_for_speed')) {
+    db.exec('ALTER TABLE user_preferences ADD COLUMN adjust_remaining_time_for_speed INTEGER NOT NULL DEFAULT 1');
   }
 
   if (!preferenceColumns.some((column) => column.name === 'sleep_timer_json')) {

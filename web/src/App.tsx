@@ -87,6 +87,7 @@ function makeDefaultPreferences(): UserPreferences {
     autoFinishNearEnd: true,
     autoDownloadNextOnWifi: false,
     autoRemoveFinishedDownload: false,
+    adjustRemainingTimeForSpeed: true,
     updatedAt: 0,
   };
 }
@@ -170,6 +171,7 @@ export function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(
     makeDefaultPreferences
   );
+  const [bookSpeeds, setBookSpeeds] = useState<Record<string, number>>({});
   const resolvedTheme = useTheme(preferences.theme);
   const [syncingPrefs, setSyncingPrefs] = useState(false);
 
@@ -366,6 +368,7 @@ export function App() {
       });
       if (signal?.aborted) return;
       setPreferences(reconciled.preferences);
+      if (reconciled.bookSpeeds) setBookSpeeds(reconciled.bookSpeeds);
       setQueue(reconciled.queue.items);
       setQueueOverridden(reconciled.queue.overridden);
       setQueueUpdatedAt(reconciled.queue.updatedAt);
@@ -494,6 +497,9 @@ export function App() {
     if (snap.preferences) {
       setPreferences(snap.preferences);
     }
+    if (snap.bookSpeeds) {
+      setBookSpeeds(snap.bookSpeeds);
+    }
     if (snap.home) setHome(snap.home);
     if (snap.saved.length > 0) setSavedItems(snap.saved);
     if (snap.queue.items.length > 0 || snap.queue.updatedAt > 0) {
@@ -525,6 +531,7 @@ export function App() {
         .then((reconciled) => {
           if (signal?.aborted) return;
           setPreferences(reconciled.preferences);
+          if (reconciled.bookSpeeds) setBookSpeeds(reconciled.bookSpeeds);
           setQueue(reconciled.queue.items);
           setQueueOverridden(reconciled.queue.overridden);
           setQueueUpdatedAt(reconciled.queue.updatedAt);
@@ -535,6 +542,12 @@ export function App() {
         .catch(() => {});
     } else {
       void loadPreferencesFromServer();
+      api
+        .getBookSettings()
+        .then((res) => {
+          if (res.bookSpeeds) setBookSpeeds(res.bookSpeeds);
+        })
+        .catch(() => {});
       api
         .getSaved()
         .then((res) => {
@@ -561,6 +574,7 @@ export function App() {
     writeOfflineSnapshot(user.id, {
       user,
       preferences,
+      bookSpeeds,
       saved: savedItems,
       queue: {
         items: queue,
@@ -572,6 +586,7 @@ export function App() {
   }, [
     user,
     preferences,
+    bookSpeeds,
     savedItems,
     queue,
     queueOverridden,
@@ -881,6 +896,51 @@ export function App() {
     }
   }
 
+  async function handleUpdateBookSpeed(libraryItemId: string, speed: number | null) {
+    const now = Date.now();
+    setBookSpeeds((prev) => {
+      const next = { ...prev };
+      if (speed === null) {
+        delete next[libraryItemId];
+      } else {
+        next[libraryItemId] = speed;
+      }
+      return next;
+    });
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (user) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `book-speed-${libraryItemId}-${now}`,
+          type: 'book_speed',
+          libraryItemId,
+          speed,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
+      return;
+    }
+
+    try {
+      const res = await api.setBookSpeed(libraryItemId, speed);
+      if (res.bookSpeeds) {
+        setBookSpeeds(res.bookSpeeds);
+      }
+    } catch (err) {
+      if (user && isOfflineOrNetworkError(err)) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `book-speed-${libraryItemId}-${now}`,
+          type: 'book_speed',
+          libraryItemId,
+          speed,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
+    }
+  }
+
   async function maybeAutoEnqueueSeries(
     book?: CatalogBook | null,
     seriesName?: string | null,
@@ -956,8 +1016,15 @@ export function App() {
     }
   ): Promise<boolean> {
     const launchSession = (nextSession: PlaybackSession) => {
+      const editionPartCount =
+        book?.editions.find((e) => e.libraryItemId === itemId)?.partCount ??
+        book?.defaultEdition.partCount;
+      const enrichedSession =
+        editionPartCount && editionPartCount > 1 && !nextSession.partCount
+          ? { ...nextSession, partCount: editionPartCount }
+          : nextSession;
       setSessionAutoPlay(options?.autoPlay !== false);
-      setSession(nextSession);
+      setSession(enrichedSession);
       setPlayingBook(book ?? null);
       if (nextSession.sessionId.startsWith('offline-')) {
         setOfflineSessionLaunch((previous) => previous + 1);
@@ -2359,6 +2426,22 @@ export function App() {
           isOnline={isOnline}
           downloadProgress={downloadProgress}
           onCancelDownload={handleCancelDownload}
+          offlineChapters={
+            downloads.find(
+              (d) =>
+                d.libraryItemId ===
+                (selectedBook.libraryItemId ??
+                  selectedBook.defaultEdition.libraryItemId)
+            )?.session.chapters
+          }
+          offlineTracks={
+            downloads.find(
+              (d) =>
+                d.libraryItemId ===
+                (selectedBook.libraryItemId ??
+                  selectedBook.defaultEdition.libraryItemId)
+            )?.session.tracks
+          }
           onProgressUpdated={(itemId, update) => {
             if (update.isFinished) {
               handlePlaybackFinished(itemId);
@@ -2377,6 +2460,12 @@ export function App() {
           autoPlay={sessionAutoPlay}
           preferences={preferences}
           onUpdatePreferences={handleUpdatePreferences}
+          bookSpeed={
+            Object.hasOwn(bookSpeeds, session.libraryItemId)
+              ? bookSpeeds[session.libraryItemId]
+              : null
+          }
+          onUpdateBookSpeed={(id, spd) => void handleUpdateBookSpeed(id, spd)}
           theme={resolvedTheme}
           expanded={playerExpanded}
           onExpandedChange={setPlayerExpanded}

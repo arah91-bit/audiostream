@@ -16,6 +16,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   autoFinishNearEnd: true,
   autoDownloadNextOnWifi: false,
   autoRemoveFinishedDownload: false,
+  adjustRemainingTimeForSpeed: true,
   updatedAt: 0,
 };
 
@@ -28,6 +29,7 @@ interface PreferencesRow {
   auto_finish_near_end: number;
   auto_download_next_on_wifi: number;
   auto_remove_finished_download: number;
+  adjust_remaining_time_for_speed: number;
   sleep_timer_json: string | null;
   audio_processing_json: string | null;
   auto_rewind_json: string | null;
@@ -42,7 +44,7 @@ export class PreferencesStore {
 
   get(userId: string): UserPreferences {
     const stmt = this.db.prepare(
-      `SELECT user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, auto_download_next_on_wifi, auto_remove_finished_download, sleep_timer_json, audio_processing_json, auto_rewind_json, updated_at
+      `SELECT user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, auto_download_next_on_wifi, auto_remove_finished_download, adjust_remaining_time_for_speed, sleep_timer_json, audio_processing_json, auto_rewind_json, updated_at
        FROM user_preferences
        WHERE user_id = ?`
     );
@@ -58,6 +60,7 @@ export class PreferencesStore {
       autoFinishNearEnd: row.auto_finish_near_end === 1,
       autoDownloadNextOnWifi: row.auto_download_next_on_wifi === 1,
       autoRemoveFinishedDownload: row.auto_remove_finished_download === 1,
+      adjustRemainingTimeForSpeed: row.adjust_remaining_time_for_speed === 1,
       ...(row.sleep_timer_json && {
         sleepTimer: JSON.parse(row.sleep_timer_json) as SleepTimerPreferences,
       }),
@@ -85,6 +88,8 @@ export class PreferencesStore {
       autoFinishNearEnd: patch.autoFinishNearEnd ?? current.autoFinishNearEnd,
       autoDownloadNextOnWifi: patch.autoDownloadNextOnWifi ?? current.autoDownloadNextOnWifi,
       autoRemoveFinishedDownload: patch.autoRemoveFinishedDownload ?? current.autoRemoveFinishedDownload,
+      adjustRemainingTimeForSpeed:
+        patch.adjustRemainingTimeForSpeed ?? current.adjustRemainingTimeForSpeed,
       sleepTimer: patch.sleepTimer ?? current.sleepTimer,
       audioProcessing: patch.audioProcessing ?? current.audioProcessing,
       autoRewind: patch.autoRewind ?? current.autoRewind,
@@ -93,8 +98,8 @@ export class PreferencesStore {
 
     const stmt = this.db.prepare(
       `INSERT INTO user_preferences (
-         user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, auto_download_next_on_wifi, auto_remove_finished_download, sleep_timer_json, audio_processing_json, auto_rewind_json, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         user_id, theme, default_speed, skip_forward_seconds, skip_back_seconds, auto_finish_near_end, auto_download_next_on_wifi, auto_remove_finished_download, adjust_remaining_time_for_speed, sleep_timer_json, audio_processing_json, auto_rewind_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
          theme = excluded.theme,
          default_speed = excluded.default_speed,
@@ -103,6 +108,7 @@ export class PreferencesStore {
          auto_finish_near_end = excluded.auto_finish_near_end,
          auto_download_next_on_wifi = excluded.auto_download_next_on_wifi,
          auto_remove_finished_download = excluded.auto_remove_finished_download,
+         adjust_remaining_time_for_speed = excluded.adjust_remaining_time_for_speed,
          sleep_timer_json = excluded.sleep_timer_json,
          audio_processing_json = excluded.audio_processing_json,
          auto_rewind_json = excluded.auto_rewind_json,
@@ -117,6 +123,7 @@ export class PreferencesStore {
       next.autoFinishNearEnd === false ? 0 : 1,
       next.autoDownloadNextOnWifi === true ? 1 : 0,
       next.autoRemoveFinishedDownload === true ? 1 : 0,
+      next.adjustRemainingTimeForSpeed === false ? 0 : 1,
       next.sleepTimer ? JSON.stringify(next.sleepTimer) : null,
       next.audioProcessing ? JSON.stringify(next.audioProcessing) : null,
       next.autoRewind ? JSON.stringify(next.autoRewind) : null,

@@ -2222,3 +2222,154 @@ describe('AudioPlayer responsive wide-screen layout', () => {
     expect(screen.getByRole('tab', { name: /chapters/i })).toHaveAttribute('aria-selected', 'true');
   });
 });
+
+describe('AudioPlayer playback speed, wall-clock remaining time, and chapter durations', () => {
+  it('displays speed-adjusted wall-clock remaining book and chapter times when enabled and raw times when disabled', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    );
+
+    const { rerender } = render(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1800, duration: 3600 })}
+        preferences={makePreferences({
+          defaultSpeed: 1.5,
+          adjustRemainingTimeForSpeed: true,
+        })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+
+    // Chapter 1 (1200..2400) at 1800 -> 600s elapsed (10:00), 600s raw remaining -> 400s at 1.5x (6:40)
+    expect(screen.getByText('10:00 / -6:40')).toBeInTheDocument();
+    // Book (0..3600) at 1800 -> 1800s raw remaining -> 1200s at 1.5x (-20:00)
+    expect(screen.getByText('-20:00')).toBeInTheDocument();
+
+    rerender(
+      <AudioPlayer
+        session={makeSession({ currentTime: 1800, duration: 3600 })}
+        preferences={makePreferences({
+          defaultSpeed: 1.5,
+          adjustRemainingTimeForSpeed: false,
+        })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('10:00 / -10:00')).toBeInTheDocument();
+    expect(screen.getByText('-30:00')).toBeInTheDocument();
+  });
+
+  it('nudges speed with -0.05x/+0.05x fine steppers and persists per-LibraryItem speed memory', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    );
+
+    const user = userEvent.setup();
+    const onUpdateBookSpeed = vi.fn();
+    const { container, rerender } = render(
+      <AudioPlayer
+        session={makeSession({ libraryItemId: 'item-1', sessionId: 'sess-1' })}
+        preferences={makePreferences({ defaultSpeed: 1 })}
+        bookSpeed={null}
+        onUpdateBookSpeed={onUpdateBookSpeed}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+
+    const audio = container.querySelector('audio') as HTMLAudioElement;
+    await user.click(screen.getByRole('button', { name: /1x speed/i }));
+
+    const plusBtn = screen.getByRole('button', { name: /\+0\.05x/i });
+    const minusBtn = screen.getByRole('button', { name: /-0\.05x/i });
+
+    await user.click(plusBtn);
+    await user.click(plusBtn);
+    expect(audio.playbackRate).toBe(1.1);
+    expect(screen.getByRole('button', { name: /1\.1x speed/i })).toBeInTheDocument();
+
+    await user.click(minusBtn);
+    expect(audio.playbackRate).toBe(1.05);
+
+    const rememberCheckbox = screen.getByRole('checkbox', {
+      name: /remember speed for this book/i,
+    });
+    expect(rememberCheckbox).not.toBeChecked();
+    await user.click(rememberCheckbox);
+    expect(onUpdateBookSpeed).toHaveBeenCalledWith('item-1', 1.05);
+
+    await user.click(plusBtn);
+    expect(onUpdateBookSpeed).toHaveBeenLastCalledWith('item-1', 1.1);
+
+    // Switching to another book without an override resets to defaultSpeed
+    rerender(
+      <AudioPlayer
+        session={makeSession({ libraryItemId: 'item-2', sessionId: 'sess-2' })}
+        preferences={makePreferences({ defaultSpeed: 1.25 })}
+        bookSpeed={null}
+        onUpdateBookSpeed={onUpdateBookSpeed}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+    expect(audio.playbackRate).toBe(1.25);
+
+    // Switching back to item-1 with persisted bookSpeed restores 1.1x over defaultSpeed
+    rerender(
+      <AudioPlayer
+        session={makeSession({ libraryItemId: 'item-1', sessionId: 'sess-1' })}
+        preferences={makePreferences({ defaultSpeed: 1.25 })}
+        bookSpeed={1.1}
+        onUpdateBookSpeed={onUpdateBookSpeed}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+    expect(audio.playbackRate).toBe(1.1);
+    expect(screen.getByRole('checkbox', { name: /remember speed for this book/i })).toBeChecked();
+
+    await user.click(screen.getByRole('checkbox', { name: /remember speed for this book/i }));
+    expect(onUpdateBookSpeed).toHaveBeenLastCalledWith('item-1', null);
+    expect(audio.playbackRate).toBe(1.25);
+  });
+
+  it('renders chapter durations alongside start timestamps and Part dividers for multi-part editions', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    );
+
+    const user = userEvent.setup();
+    render(
+      <AudioPlayer
+        session={makeSession({
+          duration: 3645,
+          partCount: 2,
+          chapters: [
+            { id: 0, start: 0, end: 45, title: 'Part 1: Intro' },
+            { id: 1, start: 45, end: 1245, title: 'Part 1: Chapter 1' },
+            { id: 2, start: 1245, end: 3645, title: 'Part 2: Finale' },
+          ],
+        })}
+        expanded
+        onClose={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /^chapters$/i }));
+
+    expect(screen.getByText('Part 1')).toBeInTheDocument();
+    expect(screen.getByText('Part 2')).toBeInTheDocument();
+    expect(screen.getByText('45s')).toBeInTheDocument();
+    expect(screen.getByText('0:00')).toBeInTheDocument();
+    expect(screen.getByText('20m')).toBeInTheDocument();
+    expect(screen.getByText('0:45')).toBeInTheDocument();
+    expect(screen.getByText('40m')).toBeInTheDocument();
+    expect(screen.getByText('20:45')).toBeInTheDocument();
+  });
+});

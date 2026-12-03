@@ -72,6 +72,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
         autoFinishNearEnd: true,
         autoDownloadNextOnWifi: false,
         autoRemoveFinishedDownload: false,
+        adjustRemainingTimeForSpeed: true,
         updatedAt: 0,
       },
     });
@@ -90,7 +91,12 @@ describe('preferences routes (SQLite + app.inject)', () => {
       method: 'PUT',
       url: '/api/preferences',
       headers: { cookie: aliceCookie },
-      payload: { theme, defaultSpeed: 1.5, autoFinishNearEnd: false },
+      payload: {
+        theme,
+        defaultSpeed: 1.5,
+        autoFinishNearEnd: false,
+        adjustRemainingTimeForSpeed: false,
+      },
     });
     expect(putTheme.statusCode).toBe(200);
     const body1 = putTheme.json();
@@ -113,6 +119,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
       skipForwardSeconds: 45,
       skipBackSeconds: 10,
       autoFinishNearEnd: false,
+      adjustRemainingTimeForSpeed: false,
     });
 
     // Alice's GET reflects persisted values
@@ -128,6 +135,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
       skipForwardSeconds: 45,
       skipBackSeconds: 10,
       autoFinishNearEnd: false,
+      adjustRemainingTimeForSpeed: false,
     });
 
     // Bob still has default preferences
@@ -145,6 +153,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
       autoFinishNearEnd: true,
       autoDownloadNextOnWifi: false,
       autoRemoveFinishedDownload: false,
+      adjustRemainingTimeForSpeed: true,
       updatedAt: 0,
     });
   });
@@ -185,6 +194,7 @@ describe('preferences routes (SQLite + app.inject)', () => {
           autoFinishNearEnd: true,
           autoDownloadNextOnWifi: false,
           autoRemoveFinishedDownload: false,
+          adjustRemainingTimeForSpeed: true,
           updatedAt: 1000,
         },
       });

@@ -8,6 +8,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { AbsClient } from './clients/abs.js';
 import { SpokarrClient } from './clients/spokarr.js';
 import { loadConfig, type AppConfig } from './config.js';
+import { BookSettingsStore } from './db/book-settings-store.js';
 import { NotesStore } from './db/notes-store.js';
 import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
@@ -15,6 +16,7 @@ import { SavedStore } from './db/saved-store.js';
 import { openDatabase } from './db/sqlite.js';
 import { registerAuthSessionHooks } from './lib/auth-guard.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerBookSettingsRoutes } from './routes/book-settings.js';
 import { registerBookmarkRoutes } from './routes/bookmarks.js';
 import { registerBrowseRoutes } from './routes/browse.js';
 import { registerEventRoutes } from './routes/events.js';
@@ -73,6 +75,7 @@ export async function buildApp(
     options.grabPollIntervalMs,
     abs
   );
+  const bookSettingsStore = new BookSettingsStore(db);
   const notesStore = new NotesStore(db);
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
@@ -90,13 +93,14 @@ export async function buildApp(
   registerBrowseRoutes(app, abs, spokarr, config);
   registerJobRoutes(app, orchestrator, config, { savedStore, abs, spokarr });
   registerPlayerRoutes(app, abs, config, savedStore);
+  registerBookSettingsRoutes(app, bookSettingsStore, config);
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config);
   registerQueueRoutes(app, queueStore, config);
   registerSavedRoutes(app, savedStore, config, orchestrator);
   registerSyncRoutes(
     app,
-    { preferencesStore, queueStore, savedStore },
+    { preferencesStore, queueStore, savedStore, bookSettingsStore },
     config,
     orchestrator
   );

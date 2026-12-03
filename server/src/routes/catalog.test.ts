@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
-import type { AbsClient, AbsUserProgress } from '../clients/abs.js';
+import { AbsClient, type AbsUserProgress } from '../clients/abs.js';
 import type { SpokarrBook, SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
@@ -408,5 +408,84 @@ describe('author and series catalog routes (app.inject)', () => {
     expect(
       parentGenreRes.json().items.map((b: { title: string }) => b.title)
     ).toEqual(['Project Hail Mary', 'We Are Legion (We Are Bob)']);
+  });
+
+  it('GET /api/items/:itemId includes chapters and tracks from Audiobookshelf expanded item metadata', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const abs = new AbsClient(config.absUrl, config.absLibraryId);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'http://abs.test/api/items/item-77?expanded=1') {
+        return new Response(
+          JSON.stringify({
+            id: 'item-77',
+            media: {
+              duration: 3600,
+              metadata: {
+                title: 'Fourth Wing',
+                authorName: 'Rebecca Yarros',
+              },
+              chapters: [
+                { id: 0, start: 0, end: 1800, title: 'Part 1: Chapter 1' },
+                { id: 1, start: 1800, end: 3600, title: 'Part 2: Chapter 2' },
+              ],
+              tracks: [
+                {
+                  index: 0,
+                  ino: 'ino-p1',
+                  startOffset: 0,
+                  duration: 1800,
+                  mimeType: 'audio/mp4',
+                },
+                {
+                  index: 1,
+                  ino: 'ino-p2',
+                  startOffset: 1800,
+                  duration: 1800,
+                  mimeType: 'audio/mp4',
+                },
+              ],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === 'http://abs.test/api/me/progress') {
+        return new Response(JSON.stringify({ libraryItemsInProgress: [] }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const app = await buildApp({ config, db, abs });
+      apps.push(app);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/items/item-77',
+        headers: { cookie: authCookie(config) },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const { item } = res.json();
+      expect(item.chapters).toEqual([
+        { id: 0, start: 0, end: 1800, title: 'Part 1: Chapter 1' },
+        { id: 1, start: 1800, end: 3600, title: 'Part 2: Chapter 2' },
+      ]);
+      expect(item.tracks).toHaveLength(2);
+      expect(item.tracks[1]).toMatchObject({
+        index: 1,
+        ino: 'ino-p2',
+        startOffset: 1800,
+        duration: 1800,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
