@@ -261,6 +261,35 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     expect(notw?.libraryItemId).toBeNull();
   });
 
+  it('filters by the complete genre label from a CatalogBook detail sheet', async () => {
+    const config = makeTestConfig();
+    const genre = 'Space Opera & Adventure';
+    const spokarr = {
+      search: async (_query: string, _limit: number, options: { genre: string }) =>
+        options.genre === genre
+          ? [{ asin: 'B00STAR001', title: 'Starbound', genres: [genre] }]
+          : [],
+    } as unknown as SpokarrClient;
+    const abs = {
+      getLibraryItems: async () => [],
+      searchLibrary: async () => [],
+    } as unknown as AbsClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/browse/categories/${encodeURIComponent(`genre:${genre}`)}`,
+      headers: { cookie: authCookie(config) },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      category: { label: genre },
+      items: [{ title: 'Starbound' }],
+    });
+  });
+
   it('returns 404 for unknown browse category', async () => {
     const config = makeTestConfig();
     const app = await buildApp({

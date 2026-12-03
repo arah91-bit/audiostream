@@ -1,13 +1,15 @@
 import {
   parseSeriesLabel,
+  upcomingReleaseDate,
   type CatalogBook,
   type HomeFeed,
   type HomeRow,
   type LibraryItem,
+  type SavedBook,
 } from '@audiostream/shared';
-import type { AbsClient } from '../clients/abs.js';
+import { normalizeAbsMetadata, type AbsClient, type AbsUserProgress } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
-import { toAbsMatchCandidates } from './catalog.js';
+import { filterSeriesCatalogInputs, toAbsMatchCandidates } from './catalog.js';
 import {
   groupCatalogBooks,
   normalizeKey,
@@ -41,12 +43,12 @@ function parseSeq(book: CatalogBook, seriesTitle: string): number {
 async function gatherHistorySeeds(
   abs: AbsClient,
   token: string,
-  continueListening: LibraryItem[]
+  continueListening: LibraryItem[],
+  progressMap: Map<string, AbsUserProgress>
 ): Promise<LibraryItem[]> {
   const seenIds = new Set(continueListening.map((item) => item.id));
   const seeds = [...continueListening];
 
-  const progressMap = await abs.getMeProgress(token).catch(() => new Map());
   const recentIds = [...progressMap.values()]
     .filter((p) => !seenIds.has(p.libraryItemId))
     .sort((a, b) => b.lastUpdate - a.lastUpdate)
@@ -66,6 +68,74 @@ async function gatherHistorySeeds(
   }
 
   return seeds;
+}
+
+async function resolveUpcomingSeriesRow(
+  abs: AbsClient,
+  spokarr: SpokarrClient,
+  token: string,
+  saved: SavedBook[],
+  historySeeds: LibraryItem[],
+  progressMap: Map<string, AbsUserProgress>,
+  baseAbsCandidates: AbsMatchCandidate[]
+): Promise<HomeRow | null> {
+  const titles = new Map<string, string>();
+  const addTitle = (title: string) => {
+    const key = normalizeKey(title);
+    if (key && !titles.has(key)) titles.set(key, title);
+  };
+
+  for (const item of saved) {
+    if (!item.isBookmarked || !Array.isArray(item.book.series)) continue;
+    for (const series of item.book.series) {
+      if (typeof series?.title === 'string') addTitle(series.title);
+    }
+  }
+  for (const item of historySeeds) {
+    item.seriesName?.split(',').forEach((series) => addTitle(cleanSeriesTitle(series)));
+  }
+
+  const seen = new Set(historySeeds.map((item) => item.id));
+  const remainingIds = [...progressMap.values()]
+    .filter((progress) =>
+      progress.libraryItemId && !seen.has(progress.libraryItemId) &&
+      (progress.currentTime > 0 || progress.progress > 0 || progress.isFinished)
+    )
+    .map((progress) => progress.libraryItemId);
+  if (remainingIds.length) {
+    const history = await abs.getItems(token, remainingIds).catch(() => []);
+    for (const item of history) {
+      normalizeAbsMetadata(item.media?.metadata).series.forEach((series) => addTitle(series.title));
+    }
+  }
+
+  const today = new Date(Date.now()).toISOString().slice(0, 10);
+  const seriesTitles = [...titles.values()];
+  const future = new Map<string, { book: CatalogBook; date: string }>();
+  for (let i = 0; i < seriesTitles.length; i += 4) {
+    const seriesBooks = await Promise.all(seriesTitles.slice(i, i + 4).map(async (title) => {
+      const [spokarrRaw, absRaw] = await Promise.all([
+        spokarr.search(title, 100).catch(() => []),
+        abs.searchLibrary(token, title).catch(() => []),
+      ]);
+      const filtered = filterSeriesCatalogInputs(title, spokarrRaw, []);
+      return groupCatalogBooks(filtered.spokarr, [...baseAbsCandidates, ...toAbsMatchCandidates(absRaw)]);
+    }));
+
+    for (const book of seriesBooks.flat()) {
+      const date = !book.inLibrary && upcomingReleaseDate(book, today);
+      if (!date) continue;
+      const existing = future.get(book.id);
+      if (!existing || date < existing.date) future.set(book.id, { book, date });
+    }
+  }
+  const items = [...future.values()]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.book.title.localeCompare(b.book.title))
+    .slice(0, 15)
+    .map(({ book }) => book);
+  return items.length
+    ? { id: 'upcoming-in-your-series', title: 'Upcoming in Your Series', items }
+    : null;
 }
 
 interface RecommendationSpec {
@@ -180,26 +250,30 @@ async function resolveRecommendationRow(
 export async function buildHomeFeed(
   abs: AbsClient,
   spokarr: SpokarrClient,
-  token: string
+  token: string,
+  saved: SavedBook[]
 ): Promise<HomeFeed> {
-  const [shelves, discoverRaw] = await Promise.all([
+  const [shelves, discoverRaw, progressMap] = await Promise.all([
     abs.getHomeShelves(token),
     spokarr.discover().catch(() => []),
+    abs.getMeProgress(token).catch(() => new Map<string, AbsUserProgress>()),
   ]);
 
   const historySeeds = await gatherHistorySeeds(
     abs,
     token,
-    shelves.continueListening
+    shelves.continueListening,
+    progressMap
   );
   const baseAbsCandidates = toAbsCandidates([...historySeeds, ...shelves.recentlyAdded]);
 
   const specs = buildRecommendationSpecs(historySeeds);
-  const resolvedRows = await Promise.all(
-    specs.map((spec) =>
+  const resolvedRows = await Promise.all([
+    resolveUpcomingSeriesRow(abs, spokarr, token, saved, historySeeds, progressMap, baseAbsCandidates),
+    ...specs.map((spec) =>
       resolveRecommendationRow(spec, abs, spokarr, token, baseAbsCandidates)
-    )
-  );
+    ),
+  ]);
   const recommendationRows = resolvedRows.filter(
     (row): row is HomeRow => row !== null
   );

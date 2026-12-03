@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CatalogBook, GrabJob } from '@audiostream/shared';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
 import { AbsClient } from '../clients/abs.js';
@@ -41,6 +42,72 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     while (apps.length) {
       await apps.pop()!.close();
     }
+  });
+
+  it('queues only selected missing series books and continues to the next after a failure', async () => {
+    const config = makeTestConfig();
+    const series = 'Test Saga';
+    const asins = { owned: 'B00TEST001', first: 'B00TEST002', second: 'B00TEST003', unselected: 'B00TEST004', future: 'B00TEST005' };
+    const seriesBook = (asin: string, title: string, seq: string) => ({
+      asin, title, authors: ['Author'], series: [{ title: series, seq }], release: '2020-01-01',
+    });
+    const catalog = [
+      seriesBook(asins.second, 'Second', '3'),
+      seriesBook(asins.first, 'First', '2'),
+      { ...seriesBook(asins.owned, 'Owned', '1'), status: { state: 'available', absId: 'abs-owned' } },
+      seriesBook(asins.unselected, 'Unselected', '4'),
+      { ...seriesBook(asins.future, 'Future', '5'), release: '2099-01-01' },
+    ];
+    const submitted: string[] = [];
+    let firstStatus = 'downloading';
+    const spokarr = {
+      search: async () => catalog,
+      createAndApproveRequest: async (asin: string) => {
+        submitted.push(asin);
+        return { id: asin };
+      },
+      getBook: async (asin: string) => ({
+        asin,
+        status: { state: asin === asins.first ? firstStatus : 'available' },
+        request: asin === asins.first
+          ? { id: asin, asin, status: firstStatus, progress: 42 }
+          : { id: asin, asin, status: 'available', progress: 100, absId: 'abs-second' },
+      }),
+    } as unknown as SpokarrClient;
+    const abs = {
+      searchLibrary: async () => [],
+      getMeProgress: async () => new Map(),
+    } as unknown as AbsClient;
+    const app = await buildApp({
+      config, db: openDatabase(':memory:'), abs, spokarr, grabPollIntervalMs: 10,
+    });
+    apps.push(app);
+    const headers = { cookie: authCookie(config) };
+    const grab = (bookIds?: string[]) => app.inject({
+      method: 'POST', url: '/api/jobs/grab-series', headers,
+      payload: { series, bookIds },
+    });
+    const load = (id: string) => app.inject({ method: 'GET', url: `/api/jobs/${id}`, headers });
+
+    const response = await grab(['author::second', 'author::owned', 'author::first', 'author::future']);
+    expect(response.statusCode).toBe(200);
+    const { jobs } = response.json<{ jobs: { book: CatalogBook; job: GrabJob }[] }>();
+    expect(jobs.map(({ book }) => book.id)).toEqual(['author::first', 'author::second']);
+    const [first, second] = jobs.map(({ job }) => job.id);
+    await vi.waitFor(async () => {
+      expect((await load(first)).json().job).toMatchObject({ status: 'downloading', progress: 42 });
+    });
+    expect((await load(second)).json().job.status).toBe('queued');
+    expect(submitted).toEqual([asins.first]);
+
+    const duplicate = await grab(['author::second']);
+    expect(duplicate.json().jobs[0].job.id).toBe(second);
+    firstStatus = 'not_found';
+    await vi.waitFor(async () => {
+      expect((await load(second)).json().job).toMatchObject({ status: 'ready', libraryItemId: 'abs-second' });
+    });
+    expect((await load(first)).json().job.status).toBe('failed');
+    expect(submitted).toEqual([asins.first, asins.second]);
   });
 
   it('streams terminal failed state over SSE with 200 when job already failed before EventSource connects', async () => {
