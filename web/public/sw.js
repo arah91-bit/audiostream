@@ -25,9 +25,8 @@ self.addEventListener('activate', (event) => {
           keys
             .filter(
               (key) =>
-                key !== SHELL_CACHE &&
-                key !== LEGACY_AUDIO_CACHE &&
-                !key.startsWith(AUDIO_CACHE_PREFIX)
+                (/^audiostream-shell-v[0-9]+$/.test(key) && key !== SHELL_CACHE) ||
+                (/^audiostream-audio-v[0-9]+$/.test(key) && key !== LEGACY_AUDIO_CACHE)
             )
             .map((k) => caches.delete(k))
         )
