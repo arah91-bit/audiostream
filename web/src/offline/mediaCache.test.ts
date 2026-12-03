@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AuthUser, CatalogBook, OfflineDownloadRecord } from '@audiostream/shared';
-import { downloadLibraryItem, removeDownloadedItem } from './downloadManager';
+import { downloadLibraryItem, getOfflinePlaybackSession, removeDownloadedItem } from './downloadManager';
 import { readOfflineSnapshot, setLastKnownUser, writeOfflineSnapshot } from './offlineStore';
+import { createIndexedDb } from '../test/indexedDb';
 import { offlineStorage, type OfflineWorkerManifest } from './storageContract';
 
 const alice: AuthUser = { id: 'u1', username: 'alice', type: 'user' };
@@ -79,7 +80,9 @@ function createCacheStorage() {
       entries.set(name, cache);
       return {
         put: async (url: string, response: Response) => {
-          cache.set(url, response.clone());
+          const headers = Object.fromEntries(response.headers.entries());
+          const bytes = response.body ? await response.arrayBuffer() : null;
+          cache.set(url, new Response(bytes, { status: response.status, headers }));
         },
         match: async (url: string) => cache.get(url)?.clone(),
         delete: async (url: string) => cache.delete(url),
@@ -88,37 +91,6 @@ function createCacheStorage() {
   };
 }
 
-function createIndexedDb() {
-  const values = new Map<string, unknown>();
-  const db = {
-    objectStoreNames: ['kv'],
-    close() {},
-    transaction() {
-      const tx = {
-        oncomplete: () => {},
-        objectStore: () => ({
-          put(value: unknown, key: string) {
-            values.set(key, value);
-            queueMicrotask(() => tx.oncomplete());
-          },
-          get(key: string) {
-            const request = { result: values.get(key), onsuccess: () => {} };
-            queueMicrotask(() => request.onsuccess());
-            return request;
-          },
-        }),
-      };
-      return tx;
-    },
-  };
-  return {
-    open() {
-      const request = { result: db, onsuccess: () => {} };
-      queueMicrotask(() => request.onsuccess());
-      return request;
-    },
-  };
-}
 
 const shellCacheName = `audiostream-shell-v2:${'a'.repeat(64)}`;
 
@@ -280,7 +252,7 @@ it('fails a download without Cache Storage and publishes no completed record', a
 it.each([
   ['returns an HTTP error', () => new Response(null, { status: 503 }), '503'],
   ['ends early', () => new Response('short', { headers: { 'Content-Length': '6' } }), 'size'],
-])('rolls back the first track when the second %s and makes both playable on retry', async (_description, failedResponse, error) => {
+])('keeps partial audio hidden when the second track %s and resumes on retry', async (_description, failedResponse, error) => {
   vi.stubGlobal('Blob', Blob);
   vi.stubGlobal('caches', createCacheStorage());
   vi.stubGlobal('indexedDB', createIndexedDb());
@@ -293,10 +265,14 @@ it.each([
     ],
   };
   let secondTrackFails = true;
+  const progress: number[] = [];
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/download-session')) return Response.json({ session });
     if (url.endsWith('/ino-2')) {
       return secondTrackFails ? failedResponse() : new Response('second');
+    }
+    if (!secondTrackFails && url.endsWith('/ino-1')) {
+      return new Response(null, { status: 503 });
     }
     return new Response('first');
   });
@@ -305,11 +281,12 @@ it.each([
   const worker = startWorker(async () => new Response(null, { status: 503 }));
   await worker.ready();
 
-  await expect(downloadLibraryItem(alice.id, book, 'item-1')).rejects.toThrow(error);
+  await expect(downloadLibraryItem(alice.id, book, 'item-1', (percent) => progress.push(percent))).rejects.toThrow(error);
   expect(readOfflineSnapshot(alice.id).downloads).toEqual([]);
-  const cache = await caches.open('audiostream-audio-v2:u1');
-  expect(await cache.match(trackUrl)).toBeUndefined();
-  expect(await cache.match(secondTrackUrl)).toBeUndefined();
+  expect(progress.at(-1)).toBeGreaterThan(0);
+  expect(progress).not.toContain(100);
+  expect(getOfflinePlaybackSession(alice.id, 'item-1')).toBeNull();
+  expect((await worker.fetch(trackUrl)).status).toBe(503);
 
   secondTrackFails = false;
   await downloadLibraryItem(alice.id, book, 'item-1');
@@ -428,4 +405,76 @@ it('keeps a concurrent retry playable when an earlier attempt rolls back', async
   await worker.ready();
   expect(await (await worker.fetch(trackUrl)).text()).toBe('first');
   expect(await (await worker.fetch(secondTrackUrl)).text()).toBe('second');
+});
+
+it('resumes an interrupted single-track book from the saved byte range', async () => {
+  vi.stubGlobal('Blob', Blob);
+  vi.stubGlobal('caches', createCacheStorage());
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  const size = 4 * 1024 * 1024;
+  const progress: number[] = [];
+  const session = {
+    ...legacyDownload.session,
+    chapters: [{ id: 1, title: 'Beginning', start: 0, end: 3600 }],
+  };
+
+  let connected = false;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/download-session')) return Response.json({ session });
+    if (url === coverUrl) return new Response(null, { status: 404 });
+
+    const range = (init?.headers as Record<string, string> | undefined)?.Range;
+    if (!connected && range === 'bytes=0-4194303') {
+      return new Response(new Uint8Array(size).fill(7), {
+        status: 206,
+        headers: { 'Content-Range': 'bytes 0-4194303/4194306', ETag: '"same-audio"' },
+      });
+    }
+    if (connected && range === 'bytes=4194304-8388607') {
+      return new Response(Uint8Array.of(8, 9), {
+        status: 206,
+        headers: { 'Content-Range': 'bytes 4194304-4194305/4194306', ETag: '"same-audio"' },
+      });
+    }
+    throw new TypeError('Network disconnected');
+  });
+
+  await setLastKnownUser(alice);
+  await writeOfflineSnapshot(alice.id, { downloads: [] });
+  await expect(downloadLibraryItem(alice.id, book, 'item-1', (percent) => progress.push(percent)))
+    .rejects.toThrow('Network disconnected');
+  expect(progress.at(-1)).toBeGreaterThan(0);
+  expect(progress).not.toContain(100);
+  expect(getOfflinePlaybackSession(alice.id, 'item-1')).toBeNull();
+
+  connected = true;
+  await downloadLibraryItem(alice.id, book, 'item-1');
+  const offlineWorker = startWorker(async () => new Response(null, { status: 503 }));
+  await offlineWorker.ready();
+  const response = await offlineWorker.fetch(trackUrl, { Range: 'bytes=4194303-4194305' });
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(Uint8Array.of(7, 8, 9));
+  expect(getOfflinePlaybackSession(alice.id, 'item-1')?.chapters).toEqual(session.chapters);
+});
+
+it('publishes completion only after the offline worker can read the chapter and audio manifest', async () => {
+  vi.stubGlobal('Blob', Blob);
+  vi.stubGlobal('caches', createCacheStorage());
+  const storage = createIndexedDb();
+  vi.stubGlobal('indexedDB', storage);
+  vi.stubGlobal('fetch', async (url: string) =>
+    url.endsWith('/download-session')
+      ? Response.json({ session: legacyDownload.session })
+      : new Response('audio')
+  );
+  await setLastKnownUser(alice);
+
+  vi.stubGlobal('indexedDB', undefined);
+  await expect(downloadLibraryItem(alice.id, book, 'item-1')).rejects.toThrow(/offline storage/i);
+  expect(getOfflinePlaybackSession(alice.id, 'item-1')).toBeNull();
+
+  vi.stubGlobal('indexedDB', storage);
+  await downloadLibraryItem(alice.id, book, 'item-1');
+  const worker = startWorker(async () => new Response(null, { status: 503 }));
+  await worker.ready();
+  expect(await (await worker.fetch(trackUrl)).text()).toBe('audio');
 });
