@@ -127,7 +127,6 @@ export function registerJobRoutes(
         absToken: request.session!.absToken,
         fallbackGrab: savedEntry?.unstartedGrab ?? null,
         authors: savedEntry?.book.authors ?? [],
-        requestedByUsername: request.session!.user.username,
       });
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
@@ -155,7 +154,6 @@ export function registerJobRoutes(
         absToken: request.session!.absToken,
         fallbackGrab: savedEntry?.unstartedGrab ?? null,
         authors: savedEntry?.book.authors ?? [],
-        requestedByUsername: request.session!.user.username,
       });
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });

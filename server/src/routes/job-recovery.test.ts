@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
@@ -37,13 +40,18 @@ const headers = { cookie: `${SESSION_COOKIE_NAME}=${session}` };
 
 describe('GrabJob recovery', () => {
   const apps: FastifyInstance[] = [];
+  const directories: string[] = [];
 
   afterEach(async () => {
     while (apps.length) await apps.pop()!.close();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+    for (const directory of directories.splice(0)) {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
-  async function setup(status: SpokarrRequest['status']) {
+  async function setup(status: SpokarrRequest['status'], appConfig = config) {
     const remote: SpokarrRequest = {
       id: 'request-1',
       asin,
@@ -72,11 +80,21 @@ describe('GrabJob recovery', () => {
       triggerScan,
       findItemByAsinOrTitle,
     } as unknown as AbsClient;
-    const db = openDatabase(':memory:');
-    const app = await buildApp({ config, db, spokarr, abs, grabPollIntervalMs: minute });
-    apps.push(app);
+    async function openApp() {
+      const db = openDatabase(appConfig.dbPath);
+      const app = await buildApp({
+        config: appConfig,
+        db,
+        spokarr,
+        abs,
+        grabPollIntervalMs: minute,
+      });
+      apps.push(app);
+      return { app, db };
+    }
+    const { app, db } = await openApp();
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    return { app, remote, triggerScan, db };
+    return { app, remote, triggerScan, db, openApp };
   }
 
   async function startGrab(app: FastifyInstance) {
@@ -95,6 +113,99 @@ describe('GrabJob recovery', () => {
     expect(response.statusCode).toBe(200);
     return response.json().items[0].unstartedGrab;
   }
+
+  function pushbulletConfig() {
+    const directory = mkdtempSync(join(tmpdir(), 'audiostream-failure-'));
+    directories.push(directory);
+    return {
+      ...config,
+      pushbulletApiKey: 'test-key',
+      dbPath: join(directory, 'app.sqlite'),
+    };
+  }
+
+  it('alerts the administrator when Saved recovers a failure that occurred during downtime', async () => {
+    const push = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', push);
+    const { app, remote, openApp } = await setup('downloading', pushbulletConfig());
+    await startGrab(app);
+    await apps.pop()!.close();
+    remote.status = 'not_found';
+
+    const recovered = await openApp();
+    expect(await savedGrab(recovered.app)).toMatchObject({ status: 'failed' });
+    expect(push).toHaveBeenCalledWith(
+      'https://api.pushbullet.com/v2/pushes',
+      expect.objectContaining({
+        body: expect.stringContaining('Spokarr reported'),
+      })
+    );
+  });
+
+  it('suppresses duplicate delivery after restart and alerts for a new Spokarr request', async () => {
+    const push = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', push);
+    const { app, remote, openApp } = await setup('downloading', pushbulletConfig());
+    await startGrab(app);
+    remote.status = 'failed';
+    await vi.advanceTimersByTimeAsync(minute);
+    expect(await savedGrab(app)).toMatchObject({ status: 'failed' });
+    expect(push).toHaveBeenCalledTimes(1);
+    await apps.pop()!.close();
+
+    const recovered = await openApp();
+    expect((await recovered.app.inject({ url: jobUrl, headers })).statusCode).toBe(200);
+    expect(push).toHaveBeenCalledTimes(1);
+    await apps.pop()!.close();
+
+    remote.id = 'request-2';
+    const nextAttempt = await openApp();
+    expect((await nextAttempt.app.inject({ url: jobUrl, headers })).statusCode).toBe(200);
+    expect(push).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed Pushbullet delivery for a Saved GrabJob already marked failed', async () => {
+    const push = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', push);
+    const { app, remote, openApp } = await setup('downloading', pushbulletConfig());
+    await startGrab(app);
+    await apps.pop()!.close();
+    remote.status = 'failed';
+
+    const recovered = await openApp();
+    expect(await savedGrab(recovered.app)).toMatchObject({ status: 'failed' });
+    expect(push).toHaveBeenCalledTimes(1);
+    await apps.pop()!.close();
+
+    const retry = await openApp();
+    expect(await savedGrab(retry.app)).toMatchObject({ status: 'failed' });
+    expect(push).toHaveBeenCalledTimes(2);
+    expect(await savedGrab(retry.app)).toMatchObject({ status: 'failed' });
+    expect(push).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares one in-flight alert across concurrent recovery requests', async () => {
+    let finishDelivery!: (response: Response) => void;
+    const delivery = new Promise<Response>((resolve) => {
+      finishDelivery = resolve;
+    });
+    const push = vi.fn(() => delivery);
+    vi.stubGlobal('fetch', push);
+    const { app } = await setup('failed', pushbulletConfig());
+    const first = app.inject({ url: jobUrl, headers });
+    const second = app.inject({ url: jobUrl, headers });
+
+    await vi.advanceTimersByTimeAsync(0);
+    finishDelivery(new Response(null, { status: 200 }));
+    const responses = await Promise.all([first, second]);
+    expect(responses.map((response) => response.json().job.status)).toEqual([
+      'failed',
+      'failed',
+    ]);
+    expect(push).toHaveBeenCalledTimes(1);
+  });
 
   it('keeps a Saved GrabJob active past 15 minutes and marks it Ready at minute 16', async () => {
     const { app, remote } = await setup('downloading');
