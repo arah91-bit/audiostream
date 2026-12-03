@@ -129,6 +129,32 @@ describe('AudioPlayer stream recovery', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not trigger Reconnecting or play() when stalled while autoPlay is false', async () => {
+    vi.useFakeTimers();
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const player = render(<AudioPlayer session={makeSession()} autoPlay={false} onClose={vi.fn()} />);
+    const audio = player.container.querySelector('audio')!;
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.waiting(audio);
+        fireEvent.stalled(audio);
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(screen.queryByText('Reconnecting…')).toBeNull();
+      expect(load).not.toHaveBeenCalled();
+      expect(play).not.toHaveBeenCalled();
+    } finally {
+      player.unmount();
+      request.mockRestore();
+      load.mockRestore();
+      play.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('AudioPlayer HLS fallback', () => {
@@ -191,6 +217,7 @@ describe('AudioPlayer HLS fallback', () => {
 
       if (transcodeFails) {
         expect(await screen.findByRole('alert')).toHaveTextContent('This audiobook could not be played');
+        expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
       } else {
         await waitFor(() => expect(player.container.querySelector('audio')).toHaveAttribute('src', hlsUrl));
         const hlsAudio = player.container.querySelector('audio')!;
@@ -199,6 +226,58 @@ describe('AudioPlayer HLS fallback', () => {
         expect(hlsAudio.currentTime).toBe(1300.25);
       }
       expect(requests.slice(0, 2)).toEqual(['/api/player/session/sess-1/close', '/api/player/item-1/play']);
+    } finally {
+      player.unmount();
+      canPlayType.mockRestore();
+      play.mockRestore();
+      readApi.mockRestore();
+    }
+  });
+
+  it('recovers via Try Again after an unrecoverable HLS fallback failure', async () => {
+    const direct = makeSession();
+    const hlsUrl = '/api/player/hls/sess-hls/signature/output.m3u8';
+    let playAttempts = 0;
+    const readApi = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/player/item-1/play') {
+        playAttempts += 1;
+        if (playAttempts === 1) return Response.json({ error: 'Failed to transcode' }, { status: 502 });
+        return Response.json({ session: {
+          ...direct, sessionId: 'sess-hls', currentTime: 1300.25,
+          tracks: [{ ...direct.tracks[0], ino: 'sess-hls', streamUrl: hlsUrl, mimeType: 'application/vnd.apple.mpegurl' }],
+        } });
+      }
+      return Response.json({ ok: true });
+    });
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const canPlayType = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType')
+      .mockImplementation((type) => type === 'application/vnd.apple.mpegurl' ? 'maybe' : '');
+    const player = render(<AudioPlayer session={direct} onClose={vi.fn()} />);
+    const audio = player.container.querySelector('audio')!;
+
+    try {
+      await act(async () => {
+        fireEvent.loadedMetadata(audio);
+        fireEvent.play(audio);
+        fireEvent.playing(audio);
+      });
+      audio.currentTime = 1300.25;
+      fireEvent.timeUpdate(audio);
+      Object.defineProperty(audio, 'error', { configurable: true, value: { code: 4 } });
+      fireEvent.error(audio);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('This audiobook could not be played');
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+      });
+
+      await waitFor(() => expect(player.container.querySelector('audio')).toHaveAttribute('src', hlsUrl));
+      const hlsAudio = player.container.querySelector('audio')!;
+      Object.defineProperty(hlsAudio, 'error', { value: null });
+      fireEvent.loadedMetadata(hlsAudio);
+      fireEvent.playing(hlsAudio);
+      expect(hlsAudio.currentTime).toBe(1300.25);
+      expect(screen.queryByRole('alert')).toBeNull();
     } finally {
       player.unmount();
       canPlayType.mockRestore();

@@ -424,7 +424,7 @@ export function AudioPlayer({
 
   function refreshPosition() {
     const audio = audioRef.current;
-    if (audio && activeTrack && !fallbackRequestRef.current && !recoveryRef.current.active && pendingSeekRef.current === null && !audio.seeking) {
+    if (audio && activeTrack && !audio.error && !fallbackRequestRef.current && !recoveryRef.current.active && pendingSeekRef.current === null && !audio.seeking) {
       progress.recordPosition(activeTrack.startOffset + audio.currentTime, audio.playbackRate);
     }
   }
@@ -700,7 +700,7 @@ export function AudioPlayer({
       session.currentTime - initialTrack.startOffset
     );
     pendingSeekRef.current = initialLocal;
-    recoveryRef.current.intended = true;
+    recoveryRef.current.intended = autoPlay !== false;
     continuingTrackRef.current = false;
     audio.playbackRate = speed;
 
@@ -714,6 +714,10 @@ export function AudioPlayer({
       } else {
         void playAudio();
       }
+    } else if (autoPlay === false) {
+      audio.pause();
+      setPlaying(false);
+      setNeedsTapToPlay(false);
     }
 
     return () => {
@@ -728,7 +732,9 @@ export function AudioPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.sessionId]);
 
-  const startHlsPlayback = useEffectEvent(() => void playAudio());
+  const startHlsPlayback = useEffectEvent(() => {
+    if (recoveryRef.current.intended) void playAudio();
+  });
   const failHlsPlayback = useEffectEvent((transient: boolean) => {
     if (transient) retryStream();
     else showPlaybackError();

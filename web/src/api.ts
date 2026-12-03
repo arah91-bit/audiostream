@@ -32,6 +32,8 @@ import type {
 } from '@audiostream/shared';
 
 export const AUTH_EXPIRED_EVENT = 'audiostream:auth-expired';
+export const NETWORK_FAILURE_EVENT = 'audiostream:network-failure';
+export const NETWORK_RECOVERED_EVENT = 'audiostream:network-recovered';
 export const PLAYBACK_UNAVAILABLE = 'This audiobook could not be played. A compatible audio stream is unavailable.';
 
 function getSupportedAudioTypes() {
@@ -48,21 +50,51 @@ export class ApiError extends Error {
   }
 }
 
+export async function checkHealth(signal?: AbortSignal): Promise<boolean> {
+  try {
+    const res = await fetch('/api/health', {
+      cache: 'no-store',
+      credentials: 'include',
+      signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    credentials: 'include',
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    const aborted =
+      init?.signal?.aborted ||
+      (error instanceof DOMException && error.name === 'AbortError');
+    if (!aborted && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event(NETWORK_FAILURE_EVENT));
+    }
+    throw error;
+  }
   if (!res.ok) {
+    if (res.status >= 502 && res.status <= 504 && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event(NETWORK_FAILURE_EVENT));
+    }
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     if (res.status === 401 && err.error === 'Audiobookshelf session expired') {
       window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
     }
     throw new ApiError(err.error ?? `Request failed (${res.status})`, res.status);
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(NETWORK_RECOVERED_EVENT));
   }
   return (await res.json()) as T;
 }
