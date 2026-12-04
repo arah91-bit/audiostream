@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import Network
 import UniformTypeIdentifiers
 
 @MainActor
@@ -8,6 +9,7 @@ final class Player {
     private let client: ServerClient
     private let downloads: Downloads
     private let journal: ProgressJournal
+    private let network = NWPathMonitor()
     private let player = AVPlayer()
     private let audio = AVAudioSession.sharedInstance()
     private var timeObserver: Any?
@@ -56,10 +58,16 @@ final class Player {
             self.lastJournalPosition = time
             self.seek(time)
         }
+        network.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in self?.reconnect() }
+        }
+        network.start(queue: DispatchQueue(label: "app.audiostream.listener.connectivity"))
         journal.flush()
     }
 
     deinit {
+        network.cancel()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         for observer in audioObservers { NotificationCenter.default.removeObserver(observer) }
@@ -83,8 +91,10 @@ final class Player {
         self.tracks = tracks
         self.duration = duration
         let serverPosition = manifest["currentTime"] as? Double ?? 0
-        // The journal is account scoped and survives an interrupted upload.
-        let resume = journal.pendingPosition(id) ?? serverPosition
+        let offline = (manifest["sessionId"] as? String)?.hasPrefix("offline-") == true
+        let resume = journal.resumePosition(id, fallback: serverPosition, offline: offline,
+                                            changedAt: manifest["positionChangedAt"] as? Int64 ?? 0,
+                                            lastUpdate: manifest["positionLastUpdate"] as? Int64 ?? 0)
         lastJournalPosition = min(duration, max(0, resume))
         lastJournalTime = Date()
         wantsPlay = autoPlay
@@ -394,7 +404,16 @@ final class Player {
         checkpoint()
     }
 
+    func close() {
+        stop()
+        journal.close()
+        network.cancel()
+    }
+
+    func reconnect() { journal.flush() }
+
     func refresh() {
+        reconnect()
         readPosition()
         publish()
     }

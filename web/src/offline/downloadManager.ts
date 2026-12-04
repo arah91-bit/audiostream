@@ -324,10 +324,15 @@ export function getOfflinePlaybackSession(
   const homeProgress = snap.home?.continueListening.find(
     (item) => item.id === libraryItemId
   )?.progress;
-  let currentTime = (accepted && accepted.lastUpdate >= (homeProgress?.lastUpdate ?? 0))
-    ? accepted.currentTime
-    : homeProgress?.currentTime ?? record.session.currentTime;
-  if (pending && pending.timestamp > (accepted?.changedAt ?? 0)) {
+  const confirmed = accepted && accepted.lastUpdate >= (homeProgress?.lastUpdate ?? 0)
+    ? accepted
+    : homeProgress;
+  let currentTime = confirmed?.currentTime ?? record.session.currentTime;
+  let positionLastUpdate = confirmed?.lastUpdate ?? 0;
+  let positionChangedAt = confirmed && 'changedAt' in confirmed ? confirmed.changedAt : positionLastUpdate;
+  if (pending && pending.timestamp > positionChangedAt) {
+    positionChangedAt = pending.timestamp;
+    positionLastUpdate = pending.timestamp;
     if (pending.type === 'playback_progress') currentTime = pending.currentTime;
     if (pending.type === 'reset_progress') currentTime = 0;
     if (pending.type === 'mark_finished') currentTime = record.session.duration;
@@ -337,6 +342,8 @@ export function getOfflinePlaybackSession(
     ...record.session,
     sessionId: `offline-${libraryItemId}`,
     currentTime,
+    positionChangedAt,
+    positionLastUpdate,
   };
 }
 

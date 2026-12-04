@@ -317,6 +317,8 @@ export interface PlaybackSession {
   coverUrl: string;
   duration: number;
   currentTime: number;
+  positionChangedAt?: number;
+  positionLastUpdate?: number;
   chapters: Chapter[];
   tracks: AudioTrack[];
 }

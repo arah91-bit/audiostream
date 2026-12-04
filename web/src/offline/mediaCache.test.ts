@@ -529,3 +529,15 @@ it('publishes completion only after the offline worker can read the chapter and 
   await worker.ready();
   expect(await (await worker.fetch(trackUrl)).text()).toBe('audio');
 });
+
+it('preserves the playback timestamp when opening a downloaded audiobook offline', async () => {
+  await writeOfflineSnapshot(alice.id, {
+    downloads: [legacyDownload],
+    playbackPositions: { 'item-1': { currentTime: 1200, changedAt: 1000, lastUpdate: 2000 } },
+  });
+
+  expect(getOfflinePlaybackSession(alice.id, 'item-1')).toMatchObject({
+    currentTime: 1200, positionChangedAt: 1000, positionLastUpdate: 2000,
+  });
+  expect(getOfflinePlaybackSession(bob.id, 'item-1')).toBeNull();
+});

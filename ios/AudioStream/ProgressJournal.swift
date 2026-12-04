@@ -12,11 +12,23 @@ final class ProgressJournal {
         let finished: Bool
     }
 
+    private struct Position: Codable {
+        let currentTime: Double
+        let changedAt: Int64
+        let lastUpdate: Int64
+    }
+
+    private struct State: Codable {
+        var pending: [String: Change] = [:]
+        var positions: [String: Position] = [:]
+    }
+
     private let client: ServerClient
     private let listener: String
     private let file: URL
-    private var changes: [String: Change]
-    private var flushing = false
+    private var state: State
+    private var flushTask: Task<Void, Never>?
+    private var closed = false
     var onReconciled: ((String, Double, Int64) -> Void)?
 
     init(client: ServerClient, listener: String) {
@@ -26,50 +38,77 @@ final class ProgressJournal {
             .appendingPathComponent("AudioStream")
             .appendingPathComponent(client.pairing.scope(listener))
             .appendingPathComponent("progress.json")
-        changes = (try? JSONDecoder().decode([String: Change].self, from: Data(contentsOf: file))) ?? [:]
+        let data = (try? Data(contentsOf: file)) ?? Data()
+        let decoder = JSONDecoder()
+        state = (try? decoder.decode(State.self, from: data))
+            ?? State(pending: (try? decoder.decode([String: Change].self, from: data)) ?? [:])
     }
 
-    func pendingPosition(_ id: String) -> Double? { changes[id]?.currentTime }
+    func resumePosition(_ id: String, fallback: Double, offline: Bool,
+                        changedAt: Int64, lastUpdate: Int64) -> Double {
+        if let pending = state.pending[id], pending.changedAt >= changedAt { return pending.currentTime }
+        if offline, let accepted = state.positions[id], accepted.lastUpdate >= lastUpdate,
+           accepted.changedAt >= changedAt {
+            return accepted.currentTime
+        }
+        return fallback
+    }
 
     func save(item: String, session: String, position: Double, duration: Double, listened: Double, finished: Bool) {
-        let stamp = max(Int64(Date().timeIntervalSince1970 * 1000), (changes[item]?.changedAt ?? 0) + 1)
-        changes[item] = Change(item: item, session: session, currentTime: position, duration: duration,
-                               timeListened: listened, changedAt: stamp, finished: finished)
-        if persist() { flush() }
+        guard !closed else { return }
+        let previous = max(state.pending[item]?.changedAt ?? 0, state.positions[item]?.changedAt ?? 0)
+        let stamp = max(Int64(Date().timeIntervalSince1970 * 1000), previous + 1)
+        state.pending[item] = Change(item: item, session: session, currentTime: position, duration: duration,
+                                    timeListened: listened, changedAt: stamp, finished: finished)
+        if persist(state) { flush() }
     }
 
-    private func persist() -> Bool {
+    private func persist(_ next: State) -> Bool {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(changes).write(to: file, options: .atomic)
+            try JSONEncoder().encode(next).write(to: file, options: .atomic)
             return true
         } catch { return false }
     }
 
-    func flush() {
-        guard !flushing else { return }
-        flushing = true
-        Task {
-            defer { flushing = false }
+    func close() {
+        closed = true
+        flushTask?.cancel()
+    }
+
+    @discardableResult
+    func flush() -> Task<Void, Never>? {
+        guard !closed, !state.pending.isEmpty else { return nil }
+        if let flushTask { return flushTask }
+        let task = Task {
+            defer { flushTask = nil }
             do {
-                while let change = changes.values.min(by: { $0.changedAt < $1.changedAt }) {
+                while let change = state.pending.values.min(by: { $0.changedAt < $1.changedAt }) {
                     let result = try await upload(change)
-                    guard changes[change.item]?.changedAt == change.changedAt else { continue }
-                    changes.removeValue(forKey: change.item)
-                    if !persist() {
-                        changes[change.item] = change
-                        return
+                    try Task.checkCancellation()
+                    guard state.pending[change.item]?.changedAt == change.changedAt else { continue }
+                    guard let position = result["position"] as? [String: Any],
+                          let time = position["currentTime"] as? Double, time.isFinite,
+                          let updated = position["lastUpdate"] as? Int64,
+                          let stamp = result["changedAt"] as? Int64 else {
+                        throw ListenerError("AudioStream returned an invalid listening position")
                     }
-                    if result["applied"] as? Bool == false,
-                       let position = result["position"] as? [String: Any],
-                       let time = position["currentTime"] as? Double {
-                        onReconciled?(change.item, time, change.changedAt)
+                    let resume = position["isFinished"] as? Bool == true ? change.duration : time
+                    var next = state
+                    next.pending.removeValue(forKey: change.item)
+                    next.positions[change.item] = Position(currentTime: resume, changedAt: stamp, lastUpdate: updated)
+                    guard persist(next) else { return }
+                    state = next
+                    if result["applied"] as? Bool == false {
+                        onReconciled?(change.item, resume, change.changedAt)
                     }
                 }
             } catch {
                 // Keep the original timestamp for a later checkpoint or reconnect.
             }
         }
+        flushTask = task
+        return task
     }
 
     private func upload(_ change: Change) async throws -> [String: Any] {

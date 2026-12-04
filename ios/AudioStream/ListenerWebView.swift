@@ -69,7 +69,7 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
 
     func close() {
         closed = true
-        player.stop()
+        player.close()
         controller.removeScriptMessageHandler(forName: "listener")
         view.stopLoading()
         for task in schemeTasks.values { task.cancel() }
@@ -159,11 +159,13 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         }
         let body: Data? = method == "GET" ? nil : Data((payload.isEmpty ? "{}" : payload).utf8)
         let (data, response) = try await client.data(method, path, body: body, listener: listener)
+        try Task.checkCancellation()
         if path == "/api/auth/me", response.statusCode == 200,
            let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
            let user = result["user"] as? [String: Any], !validateIdentity(user) {
             return (401, "{}")
         }
+        if (200..<300).contains(response.statusCode) { player.reconnect() }
         return (response.statusCode, String(decoding: data, as: UTF8.self))
     }
 

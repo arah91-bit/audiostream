@@ -35,6 +35,12 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - name: Verify native offline downloads and progress reconciliation
+        run: |
+          swiftc ios/AudioStream/Pairing.swift ios/AudioStream/Downloads.swift \
+            ios/AudioStream/ProgressJournal.swift ios/tests/OfflineSupportTests.swift \
+            -o "$RUNNER_TEMP/audiostream-offline-tests"
+          "$RUNNER_TEMP/audiostream-offline-tests"
       - name: Build unsigned iPhone simulator app
         run: |
           xcodebuild -version
