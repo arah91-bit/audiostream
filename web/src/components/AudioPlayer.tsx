@@ -1,3 +1,4 @@
+import type HlsClient from 'hls.js';
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import {
   Bookmark,
@@ -217,7 +218,7 @@ export function AudioPlayer({
   const [showSleepPicker, setShowSleepPicker] = useState(false);
   const [controlsLocked, setControlsLocked] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const [nativeError, setNativeError] = useState<string | null>(null);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [activeTrackIndex, setActiveTrackIndex] = useState(() =>
     trackIndexAt(session.tracks, session.currentTime)
@@ -539,7 +540,7 @@ export function AudioPlayer({
     native?.control(session.libraryItemId, 'seek', clamped);
     if (audioRef.current && track) {
       const localTime = Math.max(0, clamped - track.startOffset);
-      if (track.ino !== activeTrack?.ino) {
+      if (track.ino !== activeTrack?.ino || (session.playbackMethod === 'hls' && audioRef.current.readyState === 0)) {
         stopListening();
         pendingSeekRef.current = localTime;
       } else if (audioRef.current.currentTime !== localTime) {
@@ -608,9 +609,9 @@ export function AudioPlayer({
     setControlsLocked(false);
     listeningStartedAt.current = null;
     unreportedListeningMs.current = 0;
+    setPlaybackError(null);
     if (native) {
       nativeFinished.current = false;
-      setNativeError(null);
       if (iosListener) iosListener.openSession(session, autoPlay);
       else native.openBook(session.libraryItemId, session.title, autoPlay, !session.sessionId.startsWith('offline-'));
       native.control(session.libraryItemId, 'speed', speed);
@@ -624,16 +625,77 @@ export function AudioPlayer({
     pendingSeekRef.current = initialLocal;
     audio.playbackRate = speed;
 
-    if (autoPlay) {
-      audio
-        .play()
-        .then(() => setNeedsTapToPlay(false))
-        .catch(() => setNeedsTapToPlay(true));
-    } else {
-      audio.pause();
-      setPlaying(false);
-      setNeedsTapToPlay(false);
+    let cancelled = false;
+    const startPlayback = () => {
+      if (autoPlay) {
+        audio.play()
+          .then(() => { if (!cancelled) setNeedsTapToPlay(false); })
+          .catch(() => { if (!cancelled) setNeedsTapToPlay(true); });
+      } else {
+        audio.pause();
+        setPlaying(false);
+        setNeedsTapToPlay(false);
+      }
+    };
+    if (session.playbackMethod !== 'hls') {
+      startPlayback();
+      return () => { cancelled = true; };
     }
+
+    let hls: HlsClient | undefined;
+    let nativeHls = false;
+    const startNativeHls = () => {
+      if (!audio.canPlayType('application/vnd.apple.mpegurl')) return false;
+      nativeHls = true;
+      audio.src = track.streamUrl;
+      startPlayback();
+      return true;
+    };
+    const failStream = () => {
+      if (cancelled) return;
+      stopListening();
+      setPlaybackError('Audiobookshelf streaming could not start or was interrupted.');
+    };
+    void import('hls.js').then(({ default: Hls }) => {
+      if (cancelled) return;
+      if (!Hls.isSupported()) {
+        if (!startNativeHls()) setPlaybackError('This browser cannot play Audiobookshelf HLS streams.');
+        return;
+      }
+      // Browsers may advertise native HLS but abort when an ABS segment needs a retry.
+      hls = new Hls({
+        startPosition: pendingSeekRef.current ?? initialLocal,
+        fragLoadPolicy: {
+          default: {
+            ...Hls.DefaultConfig.fragLoadPolicy.default,
+            // ABS can return 404 while FFmpeg generates or restarts at a sought segment.
+            errorRetry: {
+              maxNumRetry: 8,
+              retryDelayMs: 500,
+              maxRetryDelayMs: 3000,
+              shouldRetry: (config, count, _isTimeout, response, retry) =>
+                retry || (response?.code === 404 && count < (config?.maxNumRetry ?? 0)),
+            },
+          },
+        },
+      });
+      hls.on(Hls.Events.ERROR, (_event, error) => {
+        if (error.fatal) failStream();
+      });
+      hls.on(Hls.Events.MEDIA_ATTACHED, startPlayback);
+      hls.loadSource(track.streamUrl);
+      hls.attachMedia(audio);
+    }).catch(() => {
+      if (!cancelled && !startNativeHls()) failStream();
+    });
+    return () => {
+      cancelled = true;
+      hls?.destroy();
+      if (nativeHls) {
+        audio.removeAttribute('src');
+        audio.load();
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.sessionId]);
 
@@ -719,7 +781,7 @@ export function AudioPlayer({
   updateNative.current = (state) => {
       if (!native) return;
       if (state.itemId !== session.libraryItemId) return;
-      setNativeError(state.error);
+      setPlaybackError(state.error);
       setGlobalTime(state.position);
       setPlaying(state.playing);
       setNeedsTapToPlay(false);
@@ -879,8 +941,9 @@ export function AudioPlayer({
   return (
     <>
       {!native && <audio
+        key={session.playbackMethod === 'hls' ? session.sessionId : 'direct'}
         ref={audioRef}
-        src={activeTrack?.streamUrl}
+        src={session.playbackMethod === 'hls' ? undefined : activeTrack?.streamUrl}
         preload="metadata"
         onLoadedMetadata={() => {
           if (pendingSeekRef.current !== null && audioRef.current) {
@@ -933,7 +996,12 @@ export function AudioPlayer({
           }
         }}
         onEmptied={stopListening}
-        onError={stopListening}
+        onError={() => {
+          stopListening();
+          if (session.playbackMethod === 'hls') {
+            setPlaybackError('Audiobookshelf streaming could not start or was interrupted.');
+          }
+        }}
         onPause={() => {
           stopListening();
           syncLatestRef.current();
@@ -1702,7 +1770,7 @@ export function AudioPlayer({
                 </PlayerSheet>
               )}
 
-              {nativeError && <p role="alert" className="text-sm text-[var(--text-secondary)]">{nativeError}</p>}
+              {playbackError && <p role="alert" className="text-sm text-[var(--text-secondary)]">{playbackError}</p>}
               {needsTapToPlay && (
                 <p role="status" className="mb-2 text-center text-xs text-[var(--text-secondary)]">Tap Play to start listening.</p>
               )}

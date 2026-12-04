@@ -63,6 +63,15 @@ import {
 import { flushOfflineSync } from './offline/syncManager';
 import { applyTheme, getStoredTheme } from './theme';
 
+function browserAudioMimeTypes(): string[] {
+  const audio = document.createElement('audio');
+  // Audiobookshelf selects direct playback using its file MIME types.
+  return [
+    'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/flac', 'audio/ogg', 'audio/webm',
+    'audio/x-ms-wma', 'audio/x-aiff', 'audio/x-matroska', 'audio/amr-wb', 'audio/x-caf',
+  ].filter((mimeType) => Boolean(audio.canPlayType(mimeType)));
+}
+
 function makeDefaultPreferences(): UserPreferences {
   return {
     theme: getStoredTheme(),
@@ -1028,7 +1037,8 @@ function ListenerApp({
           await closing;
         }
       }
-      const res = await api.startPlay(itemId);
+      const supportedMimeTypes = nativeListener ? undefined : browserAudioMimeTypes();
+      const res = await api.startPlay(itemId, supportedMimeTypes);
       launchSession(res.session);
       if (!options?.skipAutoSeries) {
         void maybeAutoEnqueueSeries(book, options?.seriesName, itemId);
