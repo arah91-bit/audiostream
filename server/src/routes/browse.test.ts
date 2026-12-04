@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import type { SearchCatalogResponse } from '@audiostream/shared';
 import { buildApp } from '../app.js';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient, SpokarrDiscoverRow } from '../clients/spokarr.js';
@@ -341,6 +342,70 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     expect(body2.hasMore).toBe(false);
     expect(body2.nextOffset).toBe(30);
     expect(searchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns one search card for two owned editions and keeps unmatched LibraryItems', async () => {
+    const config = makeTestConfig();
+    const abs = {
+      searchLibrary: vi.fn().mockResolvedValue([
+        {
+          id: 'abs-dune-unabridged',
+          media: { metadata: { title: 'Dune', authorName: 'Frank Herbert', asin: 'DUNE000001' } },
+        },
+        {
+          id: 'abs-dune-dramatized',
+          media: {
+            metadata: {
+              title: 'Dune (Dramatized Adaptation)',
+              authorName: 'Frank Herbert',
+              asin: 'DUNE000002',
+            },
+          },
+        },
+        {
+          id: 'abs-dune-messiah',
+          media: { metadata: { title: 'Dune Messiah', authorName: 'Frank Herbert' } },
+        },
+      ]),
+    } as unknown as AbsClient;
+    const spokarr = {
+      search: vi.fn().mockResolvedValue([
+        { asin: 'DUNE000001', title: 'Dune', authors: ['Frank Herbert'] },
+        {
+          asin: 'DUNE000002',
+          title: 'Dune (Dramatized Adaptation)',
+          authors: ['Frank Herbert'],
+        },
+      ]),
+    } as unknown as SpokarrClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=Dune',
+      headers: { cookie: authCookie(config) },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const { items, total } = res.json<SearchCatalogResponse>();
+    expect(total).toBe(2);
+    expect(items).toHaveLength(2);
+    expect(items).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 'frankherbert::dune',
+        title: 'Dune',
+        editions: [
+          expect.objectContaining({ primaryAsin: 'DUNE000002', libraryItemId: 'abs-dune-dramatized' }),
+          expect.objectContaining({ primaryAsin: 'DUNE000001', libraryItemId: 'abs-dune-unabridged' }),
+        ],
+      }),
+      expect.objectContaining({
+        id: 'abs::abs-dune-messiah',
+        title: 'Dune Messiah',
+        libraryItemId: 'abs-dune-messiah',
+      }),
+    ]));
   });
 
   it('paginates /api/search results with offset/limit and hasMore/nextOffset', async () => {
