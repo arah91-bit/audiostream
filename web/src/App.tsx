@@ -72,7 +72,6 @@ function browserAudioMimeTypes(): string[] {
   ].filter((mimeType) => Boolean(audio.canPlayType(mimeType)));
 }
 
-
 function makeDefaultPreferences(): UserPreferences {
   return {
     theme: getStoredTheme(),

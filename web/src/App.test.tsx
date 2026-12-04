@@ -463,7 +463,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     await user.click(await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' }));
     await screen.findByRole('dialog', { name: /now playing/i });
     const audio = container.querySelector('audio')!;
-    expect(audio).toHaveAttribute('src', playlist);
+    await waitFor(() => expect(audio).toHaveAttribute('src', playlist));
     fireEvent.loadedMetadata(audio);
     expect(audio.currentTime).toBe(opened.currentTime);
     fireEvent.change(screen.getByRole('slider', { name: 'Book progress' }), { target: { value: '1400' } });

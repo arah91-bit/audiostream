@@ -80,6 +80,7 @@ describe('player download proxy routes (app.inject)', () => {
     });
     apps.push(app);
     const playlist = '#EXTM3U\n#EXTINF:6,\noutput-0.ts\n#EXT-X-ENDLIST\n';
+    let segmentReady = false;
     const fetchStub = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(String(input));
       expect(url.origin).toBe(config.absUrl);
@@ -95,7 +96,13 @@ describe('player download proxy routes (app.inject)', () => {
         });
       }
       if (url.pathname === '/hls/play-1/output.m3u8') return new Response(playlist);
-      if (url.pathname === '/hls/play-1/output-0.ts') return new Response(new Uint8Array([1, 2, 3]));
+      if (url.pathname === '/hls/play-1/output-0.ts') {
+        if (!segmentReady) {
+          segmentReady = true;
+          return new Response('Transcode still generating', { status: 404 });
+        }
+        return new Response(new Uint8Array([1, 2, 3]));
+      }
       return new Response(null, { status: 404 });
     });
 

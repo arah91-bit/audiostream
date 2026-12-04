@@ -202,11 +202,23 @@ export function registerPlayerRoutes(
         return reply.code(403).send();
       }
 
-      const upstream = await abs.fetchHlsFile(
-        listener.absToken, sessionId, file, playlist ? undefined : request.headers.range,
-      );
+      const abort = new AbortController();
+      reply.raw.once('close', () => abort.abort());
       reply.header('Cache-Control', 'private, no-store');
-      if (!upstream.ok) return reply.code(upstream.status >= 400 ? upstream.status : 502).send();
+      let upstream: Response;
+      try {
+        upstream = await abs.fetchHlsFile(
+          listener.absToken, sessionId, file, abort.signal, playlist ? undefined : request.headers.range,
+        );
+      } catch (err) {
+        if (abort.signal.aborted) return reply;
+        request.log.error(err, 'Failed to fetch Audiobookshelf HLS media');
+        return reply.code(502).send();
+      }
+      if (!upstream.ok) {
+        await upstream.body?.cancel();
+        return reply.code(upstream.status >= 400 ? upstream.status : 502).send();
+      }
 
       reply.code(upstream.status).type(playlist ? 'application/vnd.apple.mpegurl' : 'video/mp2t');
       for (const header of ['content-range', 'content-length', 'accept-ranges']) {

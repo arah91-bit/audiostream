@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   parseSeriesLabel,
   type AudioBookmark,
@@ -587,14 +588,22 @@ export class AbsClient {
     }
   }
 
-  async fetchHlsFile(token: string, sessionId: string, file: string, range?: string): Promise<Response> {
-    return fetch(`${this.baseUrl}/hls/${encodeURIComponent(sessionId)}/${encodeURIComponent(file)}`, {
-      headers: this.headers(token, {
-        'Accept-Encoding': 'identity',
-        ...(range && { Range: range }),
-      }),
-      redirect: 'manual',
+  async fetchHlsFile(
+    token: string, sessionId: string, file: string, signal: AbortSignal, range?: string,
+  ): Promise<Response> {
+    const url = `${this.baseUrl}/hls/${encodeURIComponent(sessionId)}/${encodeURIComponent(file)}`;
+    const headers = this.headers(token, {
+      'Accept-Encoding': 'identity',
+      ...(range && { Range: range }),
     });
+    // ABS can publish the playlist before FFmpeg has produced the requested segment.
+    const retries = file.endsWith('.ts') ? 8 : 0;
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch(url, { headers, redirect: 'manual', signal });
+      if (response.status !== 404 || attempt === retries) return response;
+      await response.body?.cancel();
+      await delay(200, undefined, { signal });
+    }
   }
 
   async fetchCover(token: string, itemId: string): Promise<Response> {

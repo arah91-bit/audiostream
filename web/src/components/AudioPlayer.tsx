@@ -642,17 +642,15 @@ export function AudioPlayer({
       return () => { cancelled = true; };
     }
 
-    if (audio.canPlayType('application/vnd.apple.mpegurl')) {
+    let hls: HlsClient | undefined;
+    let nativeHls = false;
+    const startNativeHls = () => {
+      if (!audio.canPlayType('application/vnd.apple.mpegurl')) return false;
+      nativeHls = true;
       audio.src = track.streamUrl;
       startPlayback();
-      return () => {
-        cancelled = true;
-        audio.removeAttribute('src');
-        audio.load();
-      };
-    }
-
-    let hls: HlsClient | undefined;
+      return true;
+    };
     const failStream = () => {
       if (cancelled) return;
       stopListening();
@@ -661,9 +659,10 @@ export function AudioPlayer({
     void import('hls.js').then(({ default: Hls }) => {
       if (cancelled) return;
       if (!Hls.isSupported()) {
-        setPlaybackError('This browser cannot play Audiobookshelf HLS streams.');
+        if (!startNativeHls()) setPlaybackError('This browser cannot play Audiobookshelf HLS streams.');
         return;
       }
+      // Browsers may advertise native HLS but abort when an ABS segment needs a retry.
       hls = new Hls({
         startPosition: pendingSeekRef.current ?? initialLocal,
         fragLoadPolicy: {
@@ -686,10 +685,16 @@ export function AudioPlayer({
       hls.on(Hls.Events.MEDIA_ATTACHED, startPlayback);
       hls.loadSource(track.streamUrl);
       hls.attachMedia(audio);
-    }).catch(failStream);
+    }).catch(() => {
+      if (!cancelled && !startNativeHls()) failStream();
+    });
     return () => {
       cancelled = true;
       hls?.destroy();
+      if (nativeHls) {
+        audio.removeAttribute('src');
+        audio.load();
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.sessionId]);
