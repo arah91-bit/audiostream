@@ -160,9 +160,10 @@ export const api = {
       `/api/saved/${encodeURIComponent(bookId)}/imports/${encodeURIComponent(jobId)}`,
       { method: 'DELETE' }
     ),
-  startPlay: (itemId: string) =>
-    jsonFetch<{ session: PlaybackSession }>(`/api/player/${itemId}/play`, {
+  startPlay: (itemId: string, supportedMimeTypes?: string[]) =>
+    jsonFetch<{ session: PlaybackSession }>(`/api/player/${encodeURIComponent(itemId)}/play`, {
       method: 'POST',
+      ...(supportedMimeTypes && { body: JSON.stringify({ supportedMimeTypes }) }),
     }),
   getDownloadSession: (itemId: string) =>
     jsonFetch<{ session: PlaybackSession }>(

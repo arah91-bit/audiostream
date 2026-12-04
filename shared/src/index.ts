@@ -307,6 +307,7 @@ export interface AudioTrack {
 
 export interface PlaybackSession {
   sessionId: string;
+  playbackMethod?: 'hls';
   libraryItemId: string;
   title: string;
   authorName: string;
