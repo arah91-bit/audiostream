@@ -1,8 +1,10 @@
 import AVFoundation
 import Foundation
+import ImageIO
 import MediaPlayer
 import Network
 import UniformTypeIdentifiers
+import UIKit
 
 @MainActor
 final class Player {
@@ -19,6 +21,8 @@ final class Player {
     private var audioObservers: [NSObjectProtocol] = []
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var remoteSession: UUID?
+    private var artworkTask: Task<Void, Never>?
+    private var artwork: MPMediaItemArtwork?
     private var audioActive = false
     private var interrupted = false
     private var resumeAfterInterruption = false
@@ -68,6 +72,7 @@ final class Player {
 
     deinit {
         network.cancel()
+        artworkTask?.cancel()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         for observer in audioObservers { NotificationCenter.default.removeObserver(observer) }
@@ -99,6 +104,21 @@ final class Player {
         lastJournalTime = Date()
         wantsPlay = autoPlay
         installRemoteCommands()
+        if let path = manifest["coverUrl"] as? String, let remoteSession {
+            artworkTask = Task { [weak self, downloads] in
+                guard let data = await downloads.artwork(id, path: path, connected: !offline),
+                      !Task.isCancelled, let self, self.remoteSession == remoteSession,
+                      let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 512
+                      ] as CFDictionary) else { return }
+                let cover = UIImage(cgImage: image)
+                self.artwork = MPMediaItemArtwork(boundsSize: cover.size) { _ in cover }
+                self.updateNowPlaying()
+            }
+        }
         seek(lastJournalPosition)
     }
 
@@ -133,6 +153,9 @@ final class Player {
     func stop() {
         pause()
         operation += 1
+        artworkTask?.cancel()
+        artworkTask = nil
+        artwork = nil
         player.replaceCurrentItem(with: nil)
         source?.cancel()
         source = nil
@@ -352,7 +375,7 @@ final class Player {
         guard let session, remoteSession != nil else { return }
         let playing = wantsPlay && player.timeControlStatus == .playing && seekTarget == nil && failure == nil
         if playing { readPosition() }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: session["title"] as? String ?? "AudioStream",
             MPMediaItemPropertyArtist: session["authorName"] as? String ?? "",
             MPMediaItemPropertyPlaybackDuration: duration,
@@ -361,6 +384,8 @@ final class Player {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: speed,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? speed : 0
         ]
+        if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     private func advance() {

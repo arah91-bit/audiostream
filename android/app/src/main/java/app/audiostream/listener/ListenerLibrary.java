@@ -1,11 +1,14 @@
 package app.audiostream.listener;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.util.AtomicFile;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -15,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 final class ListenerLibrary {
+    private static final int MAXIMUM_COVER_BYTES = 8 * 1024 * 1024;
     final ServerClient client;
     private final File downloads;
     final ProgressJournal progress;
@@ -50,6 +54,76 @@ final class ListenerLibrary {
         AtomicFile manifest = new AtomicFile(new File(itemDir(item), "session.json"));
         if (!manifest.getBaseFile().exists()) return null;
         return new JSONObject(new String(manifest.readFully(), StandardCharsets.UTF_8));
+    }
+
+    Bitmap artwork(String item, String path, boolean connected) {
+        if (!path.startsWith("/api/covers/")) return null;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        try {
+            byte[] bytes = connected ? fetchArtwork(path) : null;
+            if (bytes == null) {
+                AtomicFile cover = coverFile(item, path);
+                if (!cover.getBaseFile().isFile()) return null;
+                bytes = cover.readFully();
+            }
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            if (options.outWidth <= 0 || options.outHeight <= 0) return null;
+            options.inSampleSize = 1;
+            while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 512) {
+                options.inSampleSize *= 2;
+            }
+            options.inJustDecodeBounds = false;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+        } catch (IOException | IllegalArgumentException failure) {
+            return null;
+        }
+    }
+
+    private AtomicFile coverFile(String item, String path) {
+        return new AtomicFile(new File(itemDir(item), "cover-" + Pairing.digest(path)));
+    }
+
+    private byte[] fetchArtwork(String path) {
+        try {
+            HttpURLConnection connection = client.open("GET", path, null, listener, null, generation);
+            try (InputStream input = connection.getInputStream()) {
+                String type = connection.getContentType();
+                if (connection.getResponseCode() != 200 || type == null || !type.startsWith("image/")
+                        || connection.getContentLengthLong() > MAXIMUM_COVER_BYTES) return null;
+                ByteArrayOutputStream data = new ByteArrayOutputStream();
+                byte[] buffer = new byte[16 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (data.size() + count > MAXIMUM_COVER_BYTES) return null;
+                    data.write(buffer, 0, count);
+                }
+                return data.size() == 0 ? null : data.toByteArray();
+            } finally {
+                connection.disconnect();
+            }
+        } catch (IOException | IllegalArgumentException failure) {
+            return null;
+        }
+    }
+
+    private void saveArtwork(String item, JSONObject session) {
+        String path = session.optString("coverUrl", "");
+        if (!path.startsWith("/api/covers/")) return;
+        try {
+            byte[] bytes = fetchArtwork(path);
+            if (bytes == null) return;
+            AtomicFile file = coverFile(item, path);
+            FileOutputStream output = file.startWrite();
+            try {
+                output.write(bytes);
+                file.finishWrite(output);
+            } catch (IOException failure) {
+                file.failWrite(output);
+            }
+        } catch (IOException ignored) {
+            // Cover availability does not determine whether the downloaded audiobook can play.
+        }
     }
 
     File[] manifests() {
@@ -92,6 +166,7 @@ final class ListenerLibrary {
                 connection.disconnect();
             }
         }
+        saveArtwork(item, session);
         AtomicFile manifest = new AtomicFile(new File(directory, "session.json"));
         FileOutputStream output = manifest.startWrite();
         try {
@@ -135,6 +210,7 @@ final class ListenerLibrary {
             File pending = new File(itemDir(item), index + ".incoming");
             if (!pending.renameTo(track(item, index))) throw new IOException("Could not save downloaded audio");
         }
+        saveArtwork(item, session);
         AtomicFile manifest = new AtomicFile(new File(itemDir(item), "session.json"));
         FileOutputStream output = manifest.startWrite();
         try {
