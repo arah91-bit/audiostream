@@ -41,7 +41,7 @@ final class Player {
     private var sleepAt: Date?
     private var sleepChapter: Double?
     private var lastJournalPosition: Double = 0
-    private var lastJournalTime = Date()
+    private var listening = ListeningTime()
     private var operation = 0
     var onChange: (([String: Any]) -> Void)?
 
@@ -53,8 +53,16 @@ final class Player {
                                                        queue: .main) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
-        playbackObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in self?.updateNowPlaying() }
+        playbackObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, change in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.updateListening(status: change.newValue) }
+                Task { @MainActor in self?.updateNowPlaying() }
+            } else {
+                Task { @MainActor in
+                    self?.updateListening()
+                    self?.updateNowPlaying()
+                }
+            }
         }
         observeAudioSession()
         journal.onReconciled = { [weak self] item, time, _ in
@@ -101,7 +109,6 @@ final class Player {
                                             changedAt: manifest["positionChangedAt"] as? Int64 ?? 0,
                                             lastUpdate: manifest["positionLastUpdate"] as? Int64 ?? 0)
         lastJournalPosition = min(duration, max(0, resume))
-        lastJournalTime = Date()
         wantsPlay = autoPlay
         installRemoteCommands()
         if let path = manifest["coverUrl"] as? String, let remoteSession {
@@ -176,14 +183,20 @@ final class Player {
 
     private func seek(_ time: Double) {
         guard let itemID, !tracks.isEmpty else { return }
-        position = min(duration, max(0, time))
-        finished = false
-        failure = nil
-        let index = tracks.lastIndex(where: { ($0["startOffset"] as? Double ?? 0) <= position }) ?? 0
+        let target = min(duration, max(0, time))
+        let index = tracks.lastIndex(where: { ($0["startOffset"] as? Double ?? 0) <= target }) ?? 0
         let track = tracks[index]
         let offset = track["startOffset"] as? Double ?? 0
-        if trackIndex != index {
-            guard let path = track["streamUrl"] as? String else { return }
+        let path = track["streamUrl"] as? String
+        guard trackIndex == index || path != nil else { return }
+        listening.setAudible(false)
+        position = target
+        finished = false
+        failure = nil
+        seekTarget = target
+        operation += 1
+        let currentOperation = operation
+        if trackIndex != index, let path {
             player.pause()
             source?.cancel()
             let pathExtension = Downloads.fileExtension(track)
@@ -192,6 +205,7 @@ final class Player {
             if offline && url == nil {
                 failure = "The downloaded audio could not be opened."
                 wantsPlay = false
+                seekTarget = nil
                 publish()
                 return
             }
@@ -226,9 +240,6 @@ final class Player {
                 }
             }
         }
-        operation += 1
-        let currentOperation = operation
-        seekTarget = position
         player.seek(to: CMTime(seconds: max(0, position - offset), preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
@@ -243,7 +254,6 @@ final class Player {
 
     private func play() {
         guard !wantsPlay else { return }
-        lastJournalTime = Date()
         wantsPlay = true
         if finished {
             seek(0)
@@ -256,9 +266,10 @@ final class Player {
     }
 
     private func pause() {
+        listening.setAudible(false)
+        wantsPlay = false
         player.pause()
         checkpointPosition()
-        wantsPlay = false
         resumeAfterInterruption = false
         deactivateAudio()
     }
@@ -276,7 +287,9 @@ final class Player {
                 audioActive = true
             }
             player.rate = speed
+            updateListening()
         } catch {
+            listening.setAudible(false)
             failure = "Could not activate audio playback."
             wantsPlay = false
         }
@@ -316,6 +329,7 @@ final class Player {
         switch type {
         case .began:
             guard !interrupted, audioActive || wantsPlay else { return }
+            listening.setAudible(false)
             interrupted = true
             audioActive = false
             resumeAfterInterruption = wantsPlay
@@ -371,6 +385,12 @@ final class Player {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
+    private func updateListening(status: AVPlayer.TimeControlStatus? = nil) {
+        let status = status ?? player.timeControlStatus
+        listening.setAudible(wantsPlay && !interrupted && !finished && failure == nil
+                            && seekTarget == nil && status == .playing)
+    }
+
     private func updateNowPlaying() {
         guard let session, remoteSession != nil else { return }
         let playing = wantsPlay && player.timeControlStatus == .playing && seekTarget == nil && failure == nil
@@ -393,6 +413,7 @@ final class Player {
         if trackIndex + 1 < tracks.count, let offset = tracks[trackIndex + 1]["startOffset"] as? Double {
             seek(offset)
         } else {
+            listening.setAudible(false)
             finished = true
             wantsPlay = false
             position = duration
@@ -444,13 +465,13 @@ final class Player {
     }
 
     private func checkpoint(completed: Bool = false) {
-        guard let itemID, position != lastJournalPosition || completed,
-              let sessionID = session?["sessionId"] as? String else { return }
-        let now = Date()
+        guard let itemID, let sessionID = session?["sessionId"] as? String else { return }
+        updateListening()
+        let seconds = listening.takeSeconds()
+        guard position != lastJournalPosition || seconds > 0 || completed else { return }
         journal.save(item: itemID, session: sessionID, position: position, duration: duration,
-                     listened: wantsPlay ? max(0, now.timeIntervalSince(lastJournalTime)) : 0, finished: completed)
+                     listened: seconds, finished: completed)
         lastJournalPosition = position
-        lastJournalTime = now
     }
 
     private func publish() {

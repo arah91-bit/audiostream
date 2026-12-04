@@ -21,6 +21,18 @@ final class ProgressJournal {
     private struct State: Codable {
         var pending: [String: Change] = [:]
         var positions: [String: Position] = [:]
+        // Once an upload can have reached the server, replay its original timestamp and payload.
+        var queued: [Change]?
+
+        var changes: [Change] { (queued ?? []) + Array(pending.values) }
+
+        func latest(_ item: String) -> Change? {
+            pending[item] ?? queued?.last(where: { $0.item == item })
+        }
+
+        mutating func queue(_ change: Change) {
+            queued = (queued ?? []) + [change]
+        }
     }
 
     private let client: ServerClient
@@ -46,7 +58,7 @@ final class ProgressJournal {
 
     func resumePosition(_ id: String, fallback: Double, offline: Bool,
                         changedAt: Int64, lastUpdate: Int64) -> Double {
-        if let pending = state.pending[id], pending.changedAt >= changedAt { return pending.currentTime }
+        if let pending = state.latest(id), pending.changedAt >= changedAt { return pending.currentTime }
         if offline, let accepted = state.positions[id], accepted.lastUpdate >= lastUpdate,
            accepted.changedAt >= changedAt {
             return accepted.currentTime
@@ -56,10 +68,25 @@ final class ProgressJournal {
 
     func save(item: String, session: String, position: Double, duration: Double, listened: Double, finished: Bool) {
         guard !closed else { return }
-        let previous = max(state.pending[item]?.changedAt ?? 0, state.positions[item]?.changedAt ?? 0)
-        let stamp = max(Int64(Date().timeIntervalSince1970 * 1000), previous + 1)
+        let previous = max(state.latest(item)?.changedAt ?? 0, state.positions[item]?.changedAt ?? 0)
+        var stamp = max(Int64(Date().timeIntervalSince1970 * 1000), previous + 1)
+        var seconds = listened
+        if let prior = state.pending[item] {
+            if !prior.finished && prior.session == session {
+                seconds += prior.timeListened
+            } else {
+                state.queue(prior)
+            }
+        }
+        if finished, seconds > 0, !session.hasPrefix("offline-") {
+            // The finish endpoint only marks completion. Sync the final elapsed time first.
+            state.queue(Change(item: item, session: session, currentTime: position, duration: duration,
+                               timeListened: seconds, changedAt: stamp, finished: false))
+            seconds = 0
+            stamp += 1
+        }
         state.pending[item] = Change(item: item, session: session, currentTime: position, duration: duration,
-                                    timeListened: listened, changedAt: stamp, finished: finished)
+                                    timeListened: seconds, changedAt: stamp, finished: finished)
         if persist(state) { flush() }
     }
 
@@ -78,15 +105,21 @@ final class ProgressJournal {
 
     @discardableResult
     func flush() -> Task<Void, Never>? {
-        guard !closed, !state.pending.isEmpty else { return nil }
+        guard !closed, !state.changes.isEmpty else { return nil }
         if let flushTask { return flushTask }
         let task = Task {
             defer { flushTask = nil }
             do {
-                while let change = state.pending.values.min(by: { $0.changedAt < $1.changedAt }) {
+                while let change = state.changes.min(by: { $0.changedAt < $1.changedAt }) {
+                    if state.pending[change.item]?.changedAt == change.changedAt {
+                        var next = state
+                        next.pending.removeValue(forKey: change.item)
+                        next.queue(change)
+                        guard persist(next) else { return }
+                        state = next
+                    }
                     let result = try await upload(change)
                     try Task.checkCancellation()
-                    guard state.pending[change.item]?.changedAt == change.changedAt else { continue }
                     guard let position = result["position"] as? [String: Any],
                           let time = position["currentTime"] as? Double, time.isFinite,
                           let updated = position["lastUpdate"] as? Int64,
@@ -95,11 +128,11 @@ final class ProgressJournal {
                     }
                     let resume = position["isFinished"] as? Bool == true ? change.duration : time
                     var next = state
-                    next.pending.removeValue(forKey: change.item)
+                    next.queued?.removeAll { $0.item == change.item && $0.changedAt == change.changedAt }
                     next.positions[change.item] = Position(currentTime: resume, changedAt: stamp, lastUpdate: updated)
                     guard persist(next) else { return }
                     state = next
-                    if result["applied"] as? Bool == false {
+                    if next.latest(change.item) == nil, result["applied"] as? Bool == false {
                         onReconciled?(change.item, resume, change.changedAt)
                     }
                 }

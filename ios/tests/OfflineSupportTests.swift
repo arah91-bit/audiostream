@@ -8,7 +8,7 @@ final class ServerClient {
     let pairing: Pairing
     var sendDownload: (([String: String]) throws -> (Data, Int, [String: String]))?
     var finishDownload: (([String: String]) throws -> Void)?
-    var sendProgress: ((Data?) throws -> (Data, Int))?
+    var sendProgress: ((String, Data?) throws -> (Data, Int))?
 
     init(_ pairing: Pairing) { self.pairing = pairing }
 
@@ -26,7 +26,7 @@ final class ServerClient {
     func data(_ method: String, _ path: String, body: Data? = nil, listener: String? = nil)
         async throws -> (Data, HTTPURLResponse) {
         guard let sendProgress else { throw URLError(.notConnectedToInternet) }
-        let (data, status) = try sendProgress(body)
+        let (data, status) = try sendProgress(path, body)
         let response = HTTPURLResponse(url: try pairing.endpoint(path), statusCode: status,
                                        httpVersion: nil, headerFields: nil)!
         return (data, response)
@@ -55,6 +55,7 @@ struct OfflineSupportTests {
         try await checkDownload(client, other: ServerClient(other))
         try await checkWeakValidator(client)
         await checkJournal(client, other: ServerClient(other))
+        try await checkListeningAfterReconnect(client)
     }
 
     private static func checkDownload(_ client: ServerClient, other: ServerClient) async throws {
@@ -143,7 +144,7 @@ struct OfflineSupportTests {
 
         let restored = ProgressJournal(client: client, listener: "alice")
         precondition(position(restored) == 25)
-        client.sendProgress = { data in
+        client.sendProgress = { _, data in
             let sent = try JSONSerialization.jsonObject(with: data!) as! [String: Any]
             precondition(sent["currentTime"] as? Double == 25)
             let changedAt = sent["changedAt"] as! Int64 + 1
@@ -161,6 +162,43 @@ struct OfflineSupportTests {
         precondition(position(acknowledged) == 12)
         precondition(position(ProgressJournal(client: client, listener: "bob")) == 1)
         precondition(position(ProgressJournal(client: other, listener: "alice")) == 1)
+    }
+
+    private static func checkListeningAfterReconnect(_ client: ServerClient) async throws {
+        client.sendProgress = nil
+        let journal = ProgressJournal(client: client, listener: "alice")
+        journal.save(item: "stream", session: "session", position: 5, duration: 20,
+                     listened: 5, finished: false)
+        await journal.flush()?.value
+        journal.save(item: "stream", session: "session", position: 12, duration: 20,
+                     listened: 7, finished: false)
+        journal.save(item: "stream", session: "session", position: 20, duration: 20,
+                     listened: 8, finished: true)
+        await journal.flush()?.value
+        journal.close()
+
+        let restored = ProgressJournal(client: client, listener: "alice")
+        var listened = 0.0
+        var markedFinished = false
+        client.sendProgress = { path, body in
+            let sent = try JSONSerialization.jsonObject(with: body!) as! [String: Any]
+            let changedAt = sent["changedAt"] as! Int64
+            if path == "/api/items/stream/progress/finish" {
+                precondition(listened == 20, "Finishing discarded part of the native listening total")
+                markedFinished = true
+            } else {
+                precondition(path == "/api/player/session/session/sync" && !markedFinished)
+                listened += sent["timeListened"] as! Double
+            }
+            let result: [String: Any] = [
+                "applied": true, "changedAt": changedAt,
+                "position": ["currentTime": sent["currentTime"] ?? 20,
+                             "lastUpdate": changedAt, "isFinished": markedFinished]
+            ]
+            return (try JSONSerialization.data(withJSONObject: result), 200)
+        }
+        await restored.flush()?.value
+        precondition(markedFinished && restored.flush() == nil)
     }
 
     private static func position(_ journal: ProgressJournal) -> Double {
