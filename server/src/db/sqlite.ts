@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { migrateCatalogIdentities } from './catalog-identity.js';
 
 /**
  * Opens a SQLite database at `dbPath` (or `:memory:`) and ensures the schema
@@ -18,6 +19,21 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec('PRAGMA foreign_keys = ON;');
 
   db.exec(`
+    CREATE TABLE IF NOT EXISTS playback_changes (
+      user_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      changed_at INTEGER NOT NULL,
+      upstream_version TEXT NOT NULL,
+      PRIMARY KEY (user_id, item_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS pending_playback_changes (
+      user_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      intent TEXT NOT NULL,
+      PRIMARY KEY (user_id, item_id)
+    );
+
     CREATE TABLE IF NOT EXISTS user_preferences (
       user_id TEXT PRIMARY KEY,
       theme TEXT NOT NULL DEFAULT 'dark',
@@ -43,11 +59,25 @@ export function openDatabase(dbPath: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_saved_books_user_grab_item
       ON saved_books (user_id, grab_library_item_id);
 
+    CREATE TABLE IF NOT EXISTS saved_bookmark_actions (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      bookmark_updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, book_id)
+    );
+
+    INSERT OR IGNORE INTO saved_bookmark_actions (user_id, book_id, bookmark_updated_at)
+      SELECT user_id, book_id, updated_at FROM saved_books WHERE is_bookmarked = 1;
+
     CREATE TABLE IF NOT EXISTS dismissed_grabs (
       user_id TEXT NOT NULL,
       book_id TEXT NOT NULL,
       job_id TEXT NOT NULL,
       PRIMARY KEY (user_id, book_id, job_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS delivered_grab_failure_alerts (
+      delivery_key TEXT PRIMARY KEY
     );
 
     CREATE TABLE IF NOT EXISTS play_queue (
@@ -71,5 +101,6 @@ export function openDatabase(dbPath: string): DatabaseSync {
     );
   `);
 
+  migrateCatalogIdentities(db);
   return db;
 }

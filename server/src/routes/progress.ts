@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AbsClient, AbsProgressUpdate } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
+import type { ReconcilePlaybackProgress } from '../services/playback-progress.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 
 /**
@@ -9,22 +10,31 @@ import { makeAuthGuard } from '../lib/auth-guard.js';
 export function registerProgressRoutes(
   app: FastifyInstance,
   abs: AbsClient,
-  config: AppConfig
+  config: AppConfig,
+  reconcile: ReconcilePlaybackProgress
 ): void {
   const requireAuth = makeAuthGuard(config);
 
   async function handleProgressUpdate(
-    request: FastifyRequest<{ Params: { itemId: string } }>,
+    request: FastifyRequest<{ Params: { itemId: string }; Body: { changedAt?: number } }>,
     reply: FastifyReply,
     update: AbsProgressUpdate,
     isFinished: boolean
   ) {
     try {
-      await abs.updateProgress(
-        request.session!.absToken,
-        request.params.itemId,
-        update
-      );
+      const { changedAt } = request.body ?? {};
+      const session = request.session!;
+      const libraryItemId = request.params.itemId;
+      if (changedAt !== undefined) {
+        if (!Number.isSafeInteger(changedAt) || changedAt <= 0) {
+          return reply.code(400).send({ error: 'Invalid playback change time' });
+        }
+        const result = await reconcile(session, libraryItemId, changedAt, update, () =>
+          abs.updateProgress(session.absToken, libraryItemId, { ...update, lastUpdate: changedAt })
+        );
+        return { ok: true, isFinished: result.position.isFinished, ...result };
+      }
+      await abs.updateProgress(session.absToken, libraryItemId, update);
       return { ok: true, isFinished };
     } catch (err) {
       request.log.error(err, 'Failed to update ABS progress');
@@ -32,14 +42,14 @@ export function registerProgressRoutes(
     }
   }
 
-  app.post<{ Params: { itemId: string } }>(
+  app.post<{ Params: { itemId: string }; Body: { changedAt?: number } }>(
     '/api/items/:itemId/progress/finish',
     { preHandler: requireAuth },
     (request, reply) =>
       handleProgressUpdate(request, reply, { isFinished: true }, true)
   );
 
-  app.post<{ Params: { itemId: string } }>(
+  app.post<{ Params: { itemId: string }; Body: { changedAt?: number } }>(
     '/api/items/:itemId/progress/reset',
     { preHandler: requireAuth },
     (request, reply) =>
@@ -54,6 +64,7 @@ export function registerProgressRoutes(
   app.post<{
     Params: { itemId: string };
     Body: {
+      changedAt?: number;
       currentTime?: number;
       duration?: number;
       progress?: number;
@@ -67,7 +78,8 @@ export function registerProgressRoutes(
         currentTime = 0,
         duration = 0,
         progress,
-        isFinished = false,
+        isFinished,
+        changedAt,
       } = request.body ?? {};
       const computedProgress =
         typeof progress === 'number'
@@ -82,9 +94,9 @@ export function registerProgressRoutes(
           currentTime,
           duration,
           progress: computedProgress,
-          isFinished,
+          isFinished: changedAt === undefined ? isFinished ?? false : isFinished,
         },
-        isFinished
+        isFinished ?? false
       );
     }
   );

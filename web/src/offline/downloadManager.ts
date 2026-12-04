@@ -1,3 +1,4 @@
+import { nativeListener, fetchForListener, iosListener } from '../androidListener';
 import type {
   CatalogBook,
   OfflineDownloadRecord,
@@ -5,12 +6,24 @@ import type {
 } from '@audiostream/shared';
 import { api } from '../api';
 import {
+  getLastKnownUser,
   readOfflineMutations,
   readOfflineSnapshot,
-  writeOfflineSnapshot,
+  writeOfflineDownloads,
+  type StoredOfflineDownloadRecord,
 } from './offlineStore';
+import { resumeTrack } from './resumableTrack';
+import { offlineStorage } from './storageContract';
 
-export const AUDIO_CACHE_NAME = 'audiostream-audio-v1';
+function audioCacheName(userId: string): string {
+  return `${offlineStorage.AUDIO_CACHE_PREFIX}${userId}`;
+}
+
+function requireActiveListener(userId: string): void {
+  if (getLastKnownUser()?.id !== userId) {
+    throw new Error('The active listener changed during the download');
+  }
+}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -24,98 +37,264 @@ export function formatBytes(bytes: number): string {
   return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }
 
-export async function downloadLibraryItem(
+const pendingMediaWrites = new Map<string, Promise<unknown>>();
+
+async function serializeMediaWrite<T>(
+  userId: string,
+  libraryItemId: string,
+  write: () => Promise<T>
+): Promise<T> {
+  const key = JSON.stringify([audioCacheName(userId), libraryItemId]);
+  // Web Locks coordinate tabs. Keep a local queue for browsers without them.
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return await navigator.locks.request(key, write);
+  }
+  const previous = pendingMediaWrites.get(key);
+  const next = (previous ? previous.catch(() => {}) : Promise.resolve()).then(write);
+  pendingMediaWrites.set(key, next);
+  return next.finally(() => {
+    if (pendingMediaWrites.get(key) === next) pendingMediaWrites.delete(key);
+  });
+}
+
+export function downloadLibraryItem(
   userId: string,
   book: CatalogBook,
   libraryItemId: string,
   onProgress?: (percent: number) => void
 ): Promise<OfflineDownloadRecord> {
-  onProgress?.(5);
+  return serializeMediaWrite(userId, libraryItemId, () =>
+    storeLibraryItem(userId, book, libraryItemId, onProgress)
+  );
+}
+
+async function storeLibraryItem(
+  userId: string,
+  book: CatalogBook,
+  libraryItemId: string,
+  onProgress?: (percent: number) => void
+): Promise<OfflineDownloadRecord> {
+  const reportProgress = (percent: number) => {
+    setPausedDownloadProgress(userId, libraryItemId, percent < 100 ? percent : 0);
+    onProgress?.(percent);
+  };
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
     void navigator.storage.persist().catch(() => {});
   }
+  requireActiveListener(userId);
+  const priorDownload = readOfflineSnapshot(userId).downloads.find(
+    (record) => record.libraryItemId === libraryItemId
+  );
+  if (priorDownload) {
+    reportProgress(100);
+    return priorDownload;
+  }
+
   const { session } = await api.getDownloadSession(libraryItemId);
   const tracks = session.tracks ?? [];
+  if (tracks.length === 0) throw new Error('No audio tracks to download');
+  if (!Array.isArray(session.chapters)) throw new Error('Chapter information is unavailable');
+  if (iosListener) {
+    const { totalBytes, downloadedAt } = await saveOnIOS(userId, session, reportProgress);
+    return storeDownloadRecord({ book, session, totalBytes, downloadedAt, userId, reportProgress });
+  }
+  if (typeof caches === 'undefined') throw new Error('Cache Storage is unavailable');
+
+  const cache = await caches.open(audioCacheName(userId));
+
   const trackUrls: string[] = [];
   let totalBytes = 0;
-
-  const cache =
-    typeof caches !== 'undefined' ? await caches.open(AUDIO_CACHE_NAME) : null;
-
-  for (let i = 0; i < tracks.length; i += 1) {
-    const track = tracks[i];
-    const downloadUrl = `/api/player/download/${encodeURIComponent(libraryItemId)}/${encodeURIComponent(track.ino)}`;
-    const res = await fetch(downloadUrl, { credentials: 'include' });
-    if (!res.ok) {
-      throw new Error(`Download failed (${res.status})`);
-    }
-    const contentLengthHeader = res.headers.get('content-length');
-    const parsedLen = contentLengthHeader ? Number(contentLengthHeader) : 0;
-    const blob = await res.blob();
-    const byteSize =
-      blob.size > 0
-        ? blob.size
-        : Number.isFinite(parsedLen) && parsedLen > 0
-          ? parsedLen
-          : Math.round((track.duration || 0) * 16000);
-    totalBytes += byteSize;
-
-    if (cache) {
-      const headers = new Headers();
-      headers.set('Content-Type', track.mimeType || 'audio/mp4');
-      headers.set('Content-Length', String(blob.size));
-      await cache.put(
-        track.streamUrl,
-        new Response(blob, { status: 200, headers })
-      );
-    }
-    trackUrls.push(track.streamUrl);
-    onProgress?.(Math.round(((i + 1) / Math.max(1, tracks.length)) * 90) + 5);
-  }
-
-  // Best-effort cover caching
-  if (cache && session.coverUrl) {
-    try {
-      const coverRes = await fetch(session.coverUrl, {
-        credentials: 'include',
+  for (const [index, track] of tracks.entries()) {
+    requireActiveListener(userId);
+    const signature = encodeURIComponent(JSON.stringify(track));
+    const checkpoint = await cache.match(track.streamUrl);
+    let bytes = Number(checkpoint?.headers.get('Content-Length'));
+    const valid = checkpoint?.headers.get('X-AudioStream-Track') === signature &&
+      Number.isSafeInteger(bytes) && bytes > 0;
+    if (checkpoint?.body) void checkpoint.body.cancel().catch(() => {});
+    if (!valid) {
+      const downloadUrl = `/api/player/download/${encodeURIComponent(libraryItemId)}/${encodeURIComponent(track.ino)}`;
+      const response = await resumeTrack({
+        cache,
+        url: downloadUrl,
+        trackUrl: track.streamUrl,
+        signature,
+        requireListener: () => requireActiveListener(userId),
+        report: (fraction) => reportProgress(Math.max(1, Math.floor(((index + fraction) / tracks.length) * 99))),
       });
-      if (coverRes.ok) {
-        await cache.put(session.coverUrl, coverRes);
-      }
+      const headers = new Headers({
+        'Content-Type': track.mimeType || response.body.headers.get('Content-Type') || 'audio/mp4',
+        'Content-Length': String(response.bytes),
+        'X-AudioStream-Track': signature,
+      });
+      requireActiveListener(userId);
+      await cache.put(track.streamUrl, new Response(response.body.body, { headers }));
+      await Promise.allSettled(response.checkpoints.map((key) => cache.delete(key)));
+      bytes = response.bytes;
+    }
+    totalBytes += bytes;
+    trackUrls.push(track.streamUrl);
+    reportProgress(Math.floor(((index + 1) / tracks.length) * 99));
+  }
+
+  if (session.coverUrl) {
+    try {
+      const coverRes = await fetch(session.coverUrl, { credentials: 'include', cache: 'no-store' });
+      requireActiveListener(userId);
+      if (coverRes.ok) await cache.put(session.coverUrl, coverRes);
     } catch {
-      // Cover caching is best-effort
+      // Cover caching is best-effort.
     }
   }
 
-  const record: OfflineDownloadRecord = {
-    libraryItemId,
-    book: { ...book, inLibrary: true, libraryItemId },
-    session,
-    trackUrls,
-    totalBytes,
-    downloadedAt: Date.now(),
-  };
-
-  const snap = readOfflineSnapshot(userId);
-  const nextDownloads = [
-    record,
-    ...snap.downloads.filter((d) => d.libraryItemId !== libraryItemId),
-  ];
-  writeOfflineSnapshot(userId, { downloads: nextDownloads });
-  onProgress?.(100);
+  requireActiveListener(userId);
+  if (nativeListener) await transferToAndroid(cache, userId, session);
+  const record = await storeDownloadRecord({
+    book, session, totalBytes, downloadedAt: Date.now(), userId, reportProgress,
+  });
+  if (nativeListener) await Promise.allSettled(trackUrls.map((url) => cache.delete(url)));
   return record;
 }
 
-export async function removeDownloadedItem(
+async function storeDownloadRecord({ book, session, totalBytes, downloadedAt, userId, reportProgress }: {
+  book: CatalogBook;
+  session: PlaybackSession;
+  totalBytes: number;
+  downloadedAt: number;
+  userId: string;
+  reportProgress: (percent: number) => void;
+}): Promise<StoredOfflineDownloadRecord> {
+  const libraryItemId = session.libraryItemId;
+  const record: StoredOfflineDownloadRecord = {
+    mediaCacheVersion: 2,
+    libraryItemId,
+    book: { ...book, inLibrary: true, libraryItemId },
+    session,
+    trackUrls: session.tracks.map((track) => track.streamUrl),
+    totalBytes,
+    downloadedAt,
+  };
+  await writeOfflineDownloads(userId, (downloads) => {
+    requireActiveListener(userId);
+    return [record, ...downloads.filter((download) => download.libraryItemId !== libraryItemId)];
+  });
+  reportProgress(100);
+  return record;
+}
+
+async function saveOnIOS(userId: string, session: PlaybackSession, reportProgress: (percent: number) => void) {
+  const params = JSON.stringify({ item: session.libraryItemId });
+  let settled = false;
+  const progress = setInterval(() => {
+    void fetchForListener('/android/download/progress', { method: 'POST', body: params })
+      .then((response) => response.ok ? response.json() as Promise<{ percent: number }> : null)
+      .then((update) => {
+        requireActiveListener(userId);
+        if (!settled && update?.percent) reportProgress(update.percent);
+      }).catch(() => {});
+  }, 750);
+  try {
+    const response = await fetchForListener('/android/download/save', {
+      method: 'POST',
+      body: JSON.stringify({ session }),
+    });
+    if (!response.ok) throw new Error('Could not download the audiobook');
+    return await response.json() as { totalBytes: number; downloadedAt: number };
+  } finally {
+    settled = true;
+    clearInterval(progress);
+  }
+}
+
+async function transferToAndroid(
+  cache: Cache, userId: string, session: PlaybackSession,
+) {
+  const sizes: number[] = [];
+  for (const [index, track] of session.tracks.entries()) {
+    const response = await cache.match(track.streamUrl);
+    const reader = response?.body?.getReader();
+    if (!reader) throw new Error('Could not open the downloaded audio');
+    let offset = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        requireActiveListener(userId);
+        for (let start = 0; start < value.length; start += 64 * 1024) {
+          const part = value.subarray(start, start + 64 * 1024);
+          let binary = '';
+          for (const byte of part) binary += String.fromCharCode(byte);
+          const result = await fetchForListener('/android/download/chunk', {
+            method: 'POST',
+            body: JSON.stringify({ item: session.libraryItemId, index, offset, bytes: btoa(binary) }),
+          });
+          if (!result.ok) throw new Error('Could not store Android audio');
+          offset += part.length;
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    sizes.push(offset);
+  }
+  const result = await fetchForListener('/android/download/complete', {
+    method: 'POST',
+    body: JSON.stringify({ session, sizes }),
+  });
+  if (!result.ok) throw new Error('Could not finish the Android download');
+}
+
+function pausedDownloadKey(userId: string, libraryItemId: string): string {
+  return `audiostream:download-progress:${JSON.stringify([userId, libraryItemId])}`;
+}
+
+export function getPausedDownloadProgress(userId: string, libraryItemId: string): number {
+  try {
+    return Number(localStorage.getItem(pausedDownloadKey(userId, libraryItemId))) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setPausedDownloadProgress(userId: string, libraryItemId: string, percent: number): void {
+  try {
+    const key = pausedDownloadKey(userId, libraryItemId);
+    if (percent > 0) localStorage.setItem(key, String(percent));
+    else localStorage.removeItem(key);
+  } catch {
+    // An unavailable local mirror does not prevent media checkpoints.
+  }
+}
+
+export function removeDownloadedItem(
+  userId: string,
+  libraryItemId: string
+): Promise<OfflineDownloadRecord[]> {
+  return serializeMediaWrite(userId, libraryItemId, () => deleteStoredLibraryItem(userId, libraryItemId));
+}
+
+async function deleteStoredLibraryItem(
   userId: string,
   libraryItemId: string
 ): Promise<OfflineDownloadRecord[]> {
   const snap = readOfflineSnapshot(userId);
   const target = snap.downloads.find((d) => d.libraryItemId === libraryItemId);
+  if (nativeListener) {
+    const response = await fetchForListener('/android/download/remove', {
+      method: 'POST',
+      body: JSON.stringify({ item: libraryItemId }),
+    });
+    if (!response.ok) throw new Error('Could not remove the download');
+  }
+
+  const next = await writeOfflineDownloads(
+    userId, (downloads) => downloads.filter((record) => record.libraryItemId !== libraryItemId)
+  );
+  setPausedDownloadProgress(userId, libraryItemId, 0);
 
   if (typeof caches !== 'undefined') {
     try {
-      const cache = await caches.open(AUDIO_CACHE_NAME);
+      const cache = await caches.open(audioCacheName(userId));
       if (target) {
         await Promise.all(target.trackUrls.map((url) => cache.delete(url)));
         if (target.session.coverUrl) {
@@ -127,11 +306,7 @@ export async function removeDownloadedItem(
     }
   }
 
-  const nextDownloads = snap.downloads.filter(
-    (d) => d.libraryItemId !== libraryItemId
-  );
-  writeOfflineSnapshot(userId, { downloads: nextDownloads });
-  return nextDownloads;
+  return next.downloads;
 }
 
 export function getOfflinePlaybackSession(
@@ -142,24 +317,37 @@ export function getOfflinePlaybackSession(
   const record = snap.downloads.find((d) => d.libraryItemId === libraryItemId);
   if (!record) return null;
 
-  // Prefer latest queued offline progress, then home continueListening snapshot
-  const mutations = readOfflineMutations(userId);
-  const queuedProgress = mutations.find(
-    (m) =>
-      m.type === 'playback_progress' && m.libraryItemId === libraryItemId
-  );
-  const homeMatch = snap.home?.continueListening.find(
+  const accepted = snap.playbackPositions?.[libraryItemId];
+  const pending = readOfflineMutations(userId)
+    .filter((mutation) =>
+      'libraryItemId' in mutation && mutation.libraryItemId === libraryItemId &&
+      (mutation.type !== 'playback_close' || mutation.checkpoint !== undefined)
+    )
+    .sort((a, b) => b.timestamp - a.timestamp)[0];
+  const homeProgress = snap.home?.continueListening.find(
     (item) => item.id === libraryItemId
-  );
-  const currentTime =
-    queuedProgress && queuedProgress.type === 'playback_progress'
-      ? queuedProgress.currentTime
-      : (homeMatch?.progress?.currentTime ?? record.session.currentTime);
+  )?.progress;
+  const confirmed = accepted && accepted.lastUpdate >= (homeProgress?.lastUpdate ?? 0)
+    ? accepted
+    : homeProgress;
+  let currentTime = confirmed?.currentTime ?? record.session.currentTime;
+  let positionLastUpdate = confirmed?.lastUpdate ?? 0;
+  let positionChangedAt = confirmed && 'changedAt' in confirmed ? confirmed.changedAt : positionLastUpdate;
+  if (pending && pending.timestamp > positionChangedAt) {
+    positionChangedAt = pending.timestamp;
+    positionLastUpdate = pending.timestamp;
+    if (pending.type === 'playback_progress') currentTime = pending.currentTime;
+    if (pending.type === 'playback_close' && pending.checkpoint) currentTime = pending.checkpoint.currentTime;
+    if (pending.type === 'reset_progress') currentTime = 0;
+    if (pending.type === 'mark_finished') currentTime = record.session.duration;
+  }
 
   return {
     ...record.session,
-    sessionId: record.session.sessionId || `offline-${libraryItemId}`,
+    sessionId: `offline-${libraryItemId}`,
     currentTime,
+    positionChangedAt,
+    positionLastUpdate,
   };
 }
 

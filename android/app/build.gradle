@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+android {
+    namespace 'app.audiostream.listener'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'app.audiostream.listener'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+    testOptions.unitTests.returnDefaultValues = true
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+def sharedAssets = tasks.register('buildListenerShared', Exec) {
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'npm', '--workspace=shared', 'run', 'build'
+}
+def webAssets = tasks.register('buildListenerWeb', Exec) {
+    dependsOn sharedAssets
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'npm', '--workspace=web', 'run', 'build'
+}
+def listenerAssets = tasks.register('copyListenerWeb', Sync) {
+    dependsOn webAssets
+    from(rootProject.file('../web/dist'))
+    into(layout.buildDirectory.dir('generated/listenerAssets/listener'))
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/listenerAssets'))
+tasks.named('preBuild').configure { dependsOn listenerAssets }
+
+dependencies {
+    implementation 'com.google.zxing:core:3.5.3'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation "org.json:json:20250517"
+}

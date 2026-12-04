@@ -28,6 +28,7 @@ function authCookie(config: AppConfig, userId: string, username = 'alice'): stri
   const sealed = sealSession(
     {
       absToken: `token-${userId}`,
+      absServer: config.absUrl,
       user: { id: userId, username, type: 'user' },
     },
     config.sessionSecret
@@ -429,6 +430,40 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     expect(store.updateGrab('alice', book, job)).toBe(false);
   });
 
+  it('honors tombstones for offline snapshots under legacy catalog IDs', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+
+    const store = new SavedStore(db);
+    const book = makeBook({ id: 'brandonsanderson::', title: '王者之路' });
+    const job: GrabJob = {
+      id: 'grab-B003ZWFO7E',
+      title: book.title,
+      asins: book.defaultEdition.asins,
+      status: 'ready',
+      progress: 100,
+      message: null,
+      libraryItemId: 'abs-item-88',
+    };
+    store.unbookmark('alice', book.id, 200);
+    // Existing databases may have an orphaned dismissal after deleting the saved row.
+    db.prepare('INSERT INTO dismissed_grabs VALUES (?, ?, ?)').run('alice', book.id, job.id);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers: { cookie: authCookie(config, 'alice') },
+      payload: { saved: { items: [{
+        id: book.id, book, isBookmarked: true, unstartedGrab: job, savedAt: 100, updatedAt: 100,
+      }] } },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().saved).toEqual([]);
+  });
+
   it('reconciles stale processing unstartedGrab in GET /api/saved and POST /api/sync after BFF restart without regressing ready state', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
@@ -449,6 +484,13 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
           asins: ['B003C26RG4'],
           primaryAsin: 'B003C26RG4',
           title: "Sheepfarmer's Daughter",
+        },
+        {
+          ...makeBook().defaultEdition,
+          asins: ['B00GA00001', 'B00GA00002'],
+          primaryAsin: 'B00GA00001',
+          isGraphicAudio: true,
+          partCount: 2,
         },
       ],
     });
@@ -514,6 +556,11 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       book: {
         inLibrary: true,
         libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+        defaultEdition: { libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c' },
+        editions: [
+          { primaryAsin: 'B003C26RG4', libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c' },
+          { primaryAsin: 'B00GA00001', libraryItemId: null },
+        ],
       },
       unstartedGrab: {
         status: 'ready',
@@ -550,9 +597,17 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       },
     });
     expect(syncRes.statusCode).toBe(200);
-    expect(syncRes.json().saved[0]?.unstartedGrab).toMatchObject({
-      status: 'ready',
-      libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+    expect(syncRes.json().saved[0]).toMatchObject({
+      book: {
+        editions: [
+          { primaryAsin: 'B003C26RG4', libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c' },
+          { primaryAsin: 'B00GA00001', libraryItemId: null },
+        ],
+      },
+      unstartedGrab: {
+        status: 'ready',
+        libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
+      },
     });
   });
 });

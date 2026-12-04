@@ -1,9 +1,17 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
+import type { ReconcilePlaybackProgress } from '../services/playback-progress.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+
+function hlsAccessKey(secret: string, listenerId: string, sessionId: string): string {
+  return createHmac('sha256', secret)
+    .update(JSON.stringify(['hls', listenerId, sessionId]))
+    .digest('base64url');
+}
 
 async function proxyAudioStream(
   abs: AbsClient,
@@ -12,11 +20,13 @@ async function proxyAudioStream(
   asAttachment: boolean
 ) {
   const range = request.headers.range;
+  const ifRange = request.headers['if-range'];
   const upstream = await abs.fetchAudioStream(
     request.session!.absToken,
     request.params.itemId,
     request.params.ino,
-    range
+    range,
+    typeof ifRange === 'string' ? ifRange : undefined
   );
 
   if (!upstream.ok && upstream.status !== 206) {
@@ -24,6 +34,7 @@ async function proxyAudioStream(
   }
 
   reply.code(upstream.status);
+  reply.header('Cache-Control', 'private, no-store');
   const passthroughHeaders = [
     'content-type',
     'content-length',
@@ -47,7 +58,6 @@ async function proxyAudioStream(
       'Content-Disposition',
       `attachment; filename="${safeItem}-${safeIno}"`
     );
-    reply.header('Cache-Control', 'private, max-age=86400');
   }
 
   if (!upstream.body) {
@@ -60,23 +70,32 @@ export function registerPlayerRoutes(
   app: FastifyInstance,
   abs: AbsClient,
   config: AppConfig,
-  savedStore?: SavedStore
+  savedStore: SavedStore | undefined,
+  reconcile: ReconcilePlaybackProgress
 ): void {
   const requireAuth = makeAuthGuard(config);
 
-  app.post<{ Params: { itemId: string } }>(
+  app.post<{ Params: { itemId: string }; Body: { supportedMimeTypes?: string[] } }>(
     '/api/player/:itemId/play',
     { preHandler: requireAuth },
     async (request, reply) => {
+      const listener = request.session!;
+      const supportedMimeTypes = request.body?.supportedMimeTypes;
+      if (supportedMimeTypes !== undefined && (!Array.isArray(supportedMimeTypes) ||
+        supportedMimeTypes.length > 30 || supportedMimeTypes.some((type) =>
+          typeof type !== 'string' || !/^audio\/[a-zA-Z0-9.+_-]+$/.test(type)
+        ))) {
+        return reply.code(400).send({ error: 'Invalid browser audio capabilities' });
+      }
       try {
-        const session = await abs.startPlayback(
-          request.session!.absToken,
-          request.params.itemId
-        );
-        savedStore?.clearUnstartedGrabByLibraryItemId(
-          request.session!.user.id,
-          request.params.itemId
-        );
+        const session = await abs.startPlayback(listener.absToken, request.params.itemId, supportedMimeTypes);
+        if (session.playbackMethod === 'hls') {
+          const key = hlsAccessKey(config.sessionSecret, listener.user.id, session.sessionId);
+          for (const track of session.tracks) {
+            track.streamUrl = `/api/player/hls/${session.sessionId}/${key}/output.m3u8`;
+          }
+        }
+        savedStore?.clearUnstartedGrabByLibraryItemId(listener.user.id, request.params.itemId);
         return { session };
       } catch (err) {
         request.log.error(err, 'Failed to start ABS playback');
@@ -90,9 +109,9 @@ export function registerPlayerRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       try {
-        const session = await abs.startPlayback(
+        const session = await abs.getDownloadSession(
           request.session!.absToken,
-          request.params.itemId
+          request.params.itemId,
         );
         return { session };
       } catch (err) {
@@ -106,21 +125,111 @@ export function registerPlayerRoutes(
 
   app.post<{
     Params: { sessionId: string };
-    Body: { currentTime?: number; timeListened?: number; duration?: number };
+    Body: { currentTime?: number; timeListened?: number; duration?: number; libraryItemId?: string; itemId?: string; changedAt?: number };
   }>(
     '/api/player/session/:sessionId/sync',
     { preHandler: requireAuth },
-    async (request) => {
-      const { currentTime = 0, timeListened = 0, duration = 0 } =
+    async (request, reply) => {
+      const { currentTime = 0, timeListened = 0, duration = 0, itemId, libraryItemId = itemId, changedAt } =
         request.body ?? {};
-      await abs.syncSession(
-        request.session!.absToken,
-        request.params.sessionId,
-        currentTime,
-        timeListened,
-        duration
+      const session = request.session!;
+      const write = () => abs.syncSession(
+        session.absToken, request.params.sessionId, currentTime, timeListened, duration
       );
-      return { ok: true };
+      try {
+        if (changedAt !== undefined) {
+          if (!libraryItemId || !Number.isSafeInteger(changedAt) || changedAt <= 0) {
+            return reply.code(400).send({ error: 'Invalid playback change' });
+          }
+          return { ok: true, ...await reconcile(session, libraryItemId, changedAt, { currentTime }, write) };
+        }
+        await write();
+        return { ok: true };
+      } catch (err) {
+        request.log.error(err, 'Failed to sync ABS playback session');
+        return reply.code(502).send({ error: 'Failed to sync playback session' });
+      }
+    }
+  );
+
+  app.post<{
+    Params: { sessionId: string };
+    Body: { currentTime?: number; timeListened?: number; duration?: number; libraryItemId?: string; changedAt?: number };
+  }>(
+    '/api/player/session/:sessionId/close',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const { currentTime, timeListened = 0, duration = 0, libraryItemId, changedAt } = request.body ?? {};
+      const session = request.session!;
+      const { sessionId } = request.params;
+      try {
+        if (changedAt === undefined && currentTime === undefined) {
+          await abs.closeSession(session.absToken, sessionId);
+          return { ok: true };
+        }
+        if (!libraryItemId || changedAt === undefined || !Number.isSafeInteger(changedAt) ||
+            changedAt <= 0 || currentTime === undefined || !Number.isFinite(currentTime)) {
+          return reply.code(400).send({ error: 'Invalid playback change' });
+        }
+        let finalized = false;
+        const result = await reconcile(session, libraryItemId, changedAt, { currentTime }, async () => {
+          const wasOpen = await abs.closeSession(session.absToken, sessionId, { currentTime, timeListened, duration });
+          if (!wasOpen) {
+            await abs.updateProgress(session.absToken, libraryItemId, { currentTime, duration, lastUpdate: changedAt });
+          }
+          finalized = true;
+        });
+        if (!finalized) await abs.closeSession(session.absToken, sessionId);
+        return { ok: true, ...result };
+      } catch (err) {
+        request.log.error(err, 'Failed to close ABS playback session');
+        return reply.code(502).send({ error: 'Failed to close playback session' });
+      }
+    }
+  );
+
+  app.get<{ Params: { sessionId: string; accessKey: string; file: string } }>(
+    '/api/player/hls/:sessionId/:accessKey/:file',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const { sessionId, accessKey, file } = request.params;
+      const listener = request.session!;
+      const playlist = file === 'output.m3u8';
+      // ABS playlists use relative output-N.ts URLs, so segments inherit the same listener-scoped path.
+      if (!/^[a-zA-Z0-9_-]+$/.test(sessionId) || (!playlist && !/^output-[0-9]+\.ts$/.test(file))) {
+        return reply.code(404).send();
+      }
+      const expected = hlsAccessKey(config.sessionSecret, listener.user.id, sessionId);
+      if (!/^[a-zA-Z0-9_-]{43}$/.test(accessKey) ||
+        !timingSafeEqual(Buffer.from(accessKey), Buffer.from(expected))) {
+        return reply.code(403).send();
+      }
+
+      const abort = new AbortController();
+      reply.raw.once('close', () => abort.abort());
+      reply.header('Cache-Control', 'private, no-store');
+      let upstream: Response;
+      try {
+        upstream = await abs.fetchHlsFile(
+          listener.absToken, sessionId, file, abort.signal, playlist ? undefined : request.headers.range,
+        );
+      } catch (err) {
+        if (abort.signal.aborted) return reply;
+        request.log.error(err, 'Failed to fetch Audiobookshelf HLS media');
+        return reply.code(502).send();
+      }
+      if (!upstream.ok) {
+        await upstream.body?.cancel();
+        return reply.code(upstream.status >= 400 ? upstream.status : 502).send();
+      }
+
+      reply.code(upstream.status).type(playlist ? 'application/vnd.apple.mpegurl' : 'video/mp2t');
+      for (const header of ['content-range', 'content-length', 'accept-ranges']) {
+        if (header === 'content-length' && upstream.headers.has('content-encoding')) continue;
+        const value = upstream.headers.get(header);
+        if (value) reply.header(header, value);
+      }
+      return upstream.body ? reply.send(Readable.fromWeb(upstream.body as never)) : reply.send();
     }
   );
 

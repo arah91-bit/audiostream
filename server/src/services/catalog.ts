@@ -36,6 +36,7 @@ export function toAbsMatchCandidates(items: AbsRawItem[]): AbsMatchCandidate[] {
     candidates.push({
       id: item.id,
       title: item.media?.metadata?.title ?? '',
+      asin: norm.asin,
       authorName: norm.authors[0] ?? (norm.authorName !== 'Unknown Author' ? norm.authorName : ''),
     });
   }
@@ -95,7 +96,7 @@ export function mergeAndAnnotateCatalog(
 
   const catalog = groupCatalogBooks(spokarrRaw, absCandidates);
   const matchedIds = new Set(
-    catalog.map((c) => c.libraryItemId).filter(Boolean)
+    catalog.flatMap((book) => book.editions.map((edition) => edition.libraryItemId))
   );
 
   for (const item of absRaw) {

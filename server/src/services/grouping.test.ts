@@ -10,6 +10,26 @@ describe('grouping', () => {
     expect(stripReleaseNoise('Fourth Wing (Unabridged)')).toBe('Fourth Wing');
   });
 
+  it('keeps unrelated Japanese works distinct while grouping alternate editions', () => {
+    const grouped = groupCatalogBooks([
+      { asin: 'SNOW000001', title: '雪国', authors: ['川端康成'] },
+      { asin: 'GATE000001', title: '羅生門', authors: ['芥川龍之介'] },
+      { asin: 'SNOW000002', title: '雪国 (Unabridged)', authors: ['川端康成'] },
+    ], [
+      { id: 'abs-gate', title: '羅生門', authorName: '芥川龍之介' },
+    ]);
+
+    expect(grouped.map((book) => ({
+      title: book.title,
+      libraryItemId: book.libraryItemId,
+      editions: book.editions.map((edition) => edition.primaryAsin),
+    }))).toEqual([
+      { title: '雪国', libraryItemId: null, editions: ['SNOW000001', 'SNOW000002'] },
+      { title: '羅生門', libraryItemId: 'abs-gate', editions: ['GATE000001'] },
+    ]);
+    expect(new Set(grouped.map((book) => book.id)).size).toBe(2);
+  });
+
   it('groups multi-part GraphicAudio splits and ranks GA > Unabridged > Newest', () => {
     const books: SpokarrBook[] = [
       {
@@ -63,6 +83,64 @@ describe('grouping', () => {
     expect(card.defaultEdition.minutes).toBe(980);
     expect(card.editions[1].isUnabridged).toBe(true);
     expect(card.editions[2].isUnabridged).toBe(false);
+  });
+
+  const graphicAudioParts: SpokarrBook[] = [2, 1].map((part) => ({
+    asin: `B000GA000${part}`,
+    title: `Fourth Wing (Part ${part} of 2) (Dramatized Adaptation)`,
+    authors: ['Rebecca Yarros'],
+    publisher: 'GraphicAudio',
+  }));
+
+  it.each([
+    { availableParts: [2], libraryItemId: null },
+    { availableParts: [1], libraryItemId: 'abs-part-1' },
+    { availableParts: [2, 1], libraryItemId: 'abs-part-1' },
+  ])('uses Part 1 for catalog availability with parts $availableParts available', ({ availableParts, libraryItemId }) => {
+    const books = graphicAudioParts.map((book, index): SpokarrBook => {
+      const part = 2 - index;
+      return availableParts.includes(part)
+        ? { ...book, status: { state: 'available', absId: `abs-part-${part}` } }
+        : book;
+    });
+
+    const [book] = groupCatalogBooks(books);
+    expect(book.defaultEdition.libraryItemId).toBe(libraryItemId);
+    expect(book.libraryItemId).toBe(libraryItemId);
+    expect(book.inLibrary).toBe(Boolean(libraryItemId));
+  });
+
+  it.each([
+    { libraryParts: [2], libraryItemId: null },
+    { libraryParts: [1], libraryItemId: 'abs-part-1' },
+    { libraryParts: [2, 1], libraryItemId: 'abs-part-1' },
+  ])('matches Part 1 in Audiobookshelf with parts $libraryParts present', ({ libraryParts, libraryItemId }) => {
+    const candidates = libraryParts.map((part) => ({
+      id: `abs-part-${part}`,
+      title: `Fourth Wing (Part ${part} of 2)`,
+      authorName: 'Rebecca Yarros',
+    }));
+
+    const [book] = groupCatalogBooks(graphicAudioParts, candidates);
+    expect(book.defaultEdition.libraryItemId).toBe(libraryItemId);
+    expect(book.libraryItemId).toBe(libraryItemId);
+    expect(book.inLibrary).toBe(Boolean(libraryItemId));
+  });
+
+  it('matches Part 1 by ASIN when Audiobookshelf omits the part number', () => {
+    const [book] = groupCatalogBooks(graphicAudioParts, [
+      { id: 'abs-other-edition', title: 'Fourth Wing', authorName: 'Rebecca Yarros' },
+      { id: 'abs-part-1', title: 'Fourth Wing', authorName: 'Rebecca Yarros', asin: 'B000GA0001' },
+    ]);
+
+    expect(book.defaultEdition.libraryItemId).toBe('abs-part-1');
+  });
+
+  it('does not offer a multipart edition when Part 1 metadata is missing', () => {
+    const [partTwo] = graphicAudioParts;
+    expect(groupCatalogBooks([
+      { ...partTwo, status: { state: 'available', absId: 'abs-part-2' } },
+    ])).toEqual([]);
   });
 
   it('marks inLibrary when ABS match is provided', () => {

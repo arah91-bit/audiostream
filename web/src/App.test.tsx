@@ -13,6 +13,7 @@ import type {
   UserPreferences,
 } from '@audiostream/shared';
 import { App } from './App';
+import { enqueueOfflineMutation, setLastKnownUser, writeOfflineSnapshot } from './offline/offlineStore';
 
 function makeHomeFeed(): HomeFeed {
   return {
@@ -436,6 +437,43 @@ describe('App phone-first shell, navigation, and themes', () => {
     );
   });
 
+  it('reports browser audio capabilities and plays the HLS source selected by Audiobookshelf', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation((type) =>
+      ['audio/mpeg', 'application/vnd.apple.mpegurl'].includes(type) ? 'probably' : ''
+    );
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockReturnValue(HTMLMediaElement.HAVE_METADATA);
+    const { fetchMock } = stubApiFetch();
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    const opened = makePlaybackSession();
+    const playlist = '/api/player/hls/session-1/access/output.m3u8';
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/player/item-1/play') {
+        expect(JSON.parse(String(init?.body))).toEqual({ supportedMimeTypes: ['audio/mpeg'] });
+        return Response.json({ session: {
+          ...opened, playbackMethod: 'hls',
+          tracks: [{ ...opened.tracks[0], streamUrl: playlist }],
+        } });
+      }
+      return defaultFetch(input, init);
+    });
+
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' }));
+    await screen.findByRole('dialog', { name: /now playing/i });
+    const audio = container.querySelector('audio')!;
+    await waitFor(() => expect(audio).toHaveAttribute('src', playlist));
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(opened.currentTime);
+    fireEvent.change(screen.getByRole('slider', { name: 'Book progress' }), { target: { value: '1400' } });
+    expect(audio.currentTime).toBe(1400);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/api\/player\/session\/.*\/sync$/),
+      expect.objectContaining({ body: expect.stringContaining('"currentTime":1400') }),
+    ));
+  });
+
   it('resumes from Home and keeps playback controls available in the mini-player', async () => {
     const { fetchMock } = stubApiFetch({ skipBackSeconds: 10, skipForwardSeconds: 45, defaultSpeed: 1.5 });
     const user = userEvent.setup();
@@ -467,6 +505,111 @@ describe('App phone-first shell, navigation, and themes', () => {
     );
     await user.click(nowPlayingBtn);
     expect(await screen.findByRole('dialog', { name: /now playing/i })).toBeInTheDocument();
+  });
+
+  it.each(['none', 'closing', 'starting'])('saves the final position when switching books (overlapping Play during: %s)', async (overlap) => {
+    const { fetchMock } = stubApiFetch();
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    const positions = new Map([['item-1', 900], ['item-2', 400]]);
+    const open = new Map<string, string>();
+    const closed: string[] = [];
+    const truncated: string[] = [];
+    let releaseFirstClose!: () => void;
+    const delayFirstClose = new Promise<void>((resolve) => { releaseFirstClose = resolve; });
+    let releaseSecondPlay!: () => void;
+    const delaySecondPlay = new Promise<void>((resolve) => { releaseSecondPlay = resolve; });
+    let sessionCount = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/home') {
+        const feed = makeHomeFeed();
+        feed.continueListening.push({ ...feed.continueListening[0], id: 'item-2', title: 'Second Book' });
+        return Response.json(feed);
+      }
+      const play = /^\/api\/player\/(item-[12])\/play$/.exec(url);
+      if (play) {
+        // Audiobookshelf closes the device's existing session on play.
+        truncated.push(...open.keys());
+        open.clear();
+        const libraryItemId = play[1];
+        const sessionId = `session-${++sessionCount}`;
+        open.set(sessionId, libraryItemId);
+        if (overlap === 'starting' && sessionId === 'session-2') await delaySecondPlay;
+        return Response.json({ session: {
+          ...makePlaybackSession(), sessionId, libraryItemId, currentTime: positions.get(libraryItemId),
+        } });
+      }
+      const sync = /^\/api\/player\/session\/([^/]+)\/sync$/.exec(url);
+      if (sync) {
+        const libraryItemId = open.get(sync[1]);
+        if (!libraryItemId) return new Response(null, { status: 404 });
+        const { currentTime } = JSON.parse(String(init?.body));
+        positions.set(libraryItemId, currentTime);
+        return Response.json({ ok: true });
+      }
+      const close = /^\/api\/player\/session\/([^/]+)\/close$/.exec(url);
+      if (close) {
+        const key = close[1];
+        closed.push(key);
+        if (key === 'session-1') await delayFirstClose;
+        const libraryItemId = open.get(key);
+        if (!libraryItemId) return new Response(null, { status: 404 });
+        const payload = JSON.parse(String(init?.body));
+        if (payload.currentTime !== undefined) positions.set(libraryItemId, payload.currentTime);
+        open.delete(key);
+        return Response.json({ ok: true });
+      }
+      return defaultFetch(input, init);
+    });
+
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    const resumeFirst = () => screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' });
+    await user.click(await resumeFirst());
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    const first = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(first);
+    fireEvent.play(first);
+    first.currentTime = 915;
+    await user.click(screen.getByRole('button', { name: 'Minimize' }));
+    await user.click(screen.getByRole('button', { name: 'Second Book Second Book' }));
+
+    const details = await screen.findByRole('dialog', { name: 'Second Book' });
+    const playSecond = within(details).getByRole('button', { name: /^Play$/i });
+    await user.click(playSecond);
+    if (overlap === 'closing') await user.click(playSecond);
+    try {
+      expect(closed).toEqual(['session-1']);
+      expect(sessionCount).toBe(1);
+    } finally {
+      releaseFirstClose();
+    }
+    if (overlap === 'starting') {
+      try {
+        await waitFor(() => expect(sessionCount).toBe(2));
+        await user.click(playSecond);
+        expect(sessionCount).toBe(2);
+      } finally {
+        releaseSecondPlay();
+      }
+    }
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    const second = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(second);
+    fireEvent.play(second);
+    second.currentTime = 411;
+    await user.click(screen.getByRole('button', { name: 'Close player' }));
+    await user.click(await resumeFirst());
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    const returned = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(returned);
+
+    expect(returned.currentTime).toBe(915);
+    expect(positions.get('item-2')).toBe(411);
+    expect(closed).toEqual(overlap === 'starting'
+      ? ['session-1', 'session-2', 'session-3']
+      : ['session-1', 'session-2']);
+    expect(truncated).toEqual([]);
   });
 
   it('navigates to dedicated Series and Author views from CatalogCard and BookDetailModal', async () => {
@@ -1720,7 +1863,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     ).toBeInTheDocument();
   });
 
-  it('opens BookDetailModal when tapping a Continue Listening card and steps back one level on popstate', async () => {
+  it('keeps keyboard focus in book details and restores it after Escape or popstate', async () => {
     const user = userEvent.setup();
     vi.stubGlobal(
       'fetch',
@@ -1788,9 +1931,10 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     expect(screen.getByRole('heading', { name: 'Browse' })).toBeInTheDocument();
     expect(pushStateSpy).toHaveBeenCalled();
 
-    // 2. Return to Home tab and tap Continue Listening card -> opens BookDetailModal
     await user.click(screen.getByRole('button', { name: 'Home' }));
-    await user.click(screen.getByText('Mistborn: The Final Empire'));
+    const card = screen.getByRole('button', { name: 'Mistborn: The Final Empire' });
+    card.focus();
+    await user.keyboard('{Enter}');
 
     const dialog = await screen.findByRole('dialog', {
       name: 'Mistborn: The Final Empire',
@@ -1802,7 +1946,25 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       within(dialog).getByRole('button', { name: 'Mistborn #1' })
     ).toBeInTheDocument();
 
-    // 3. Hardware Back (popstate) closes BookDetailModal instead of exiting
+    const close = within(dialog).getByRole('button', { name: 'Close' });
+    expect(close).toHaveFocus();
+    await user.tab();
+    expect(within(dialog).getByRole('button', { name: 'Brandon Sanderson' })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(close).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(within(dialog).getByRole('button', { name: 'Narrator: Michael Kramer' })).toHaveFocus();
+    await user.tab();
+    expect(close).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(dialog).not.toBeInTheDocument();
+    expect(card).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('dialog', { name: 'Mistborn: The Final Empire' })).toBeInTheDocument();
+
+    // Hardware Back (popstate) also closes book details before navigating away.
     await act(async () => {
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
@@ -1810,7 +1972,9 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       screen.queryByRole('dialog', { name: 'Mistborn: The Final Empire' })
     ).not.toBeInTheDocument();
 
-    // 4. Play from BookDetailModal immediately opens Now Playing, then Back minimizes Now Playing
+    expect(card).toHaveFocus();
+
+    // Play opens Now Playing immediately, then Back minimizes it.
     await user.click(screen.getByText('Mistborn: The Final Empire'));
     const reopenDialog = await screen.findByRole('dialog', {
       name: 'Mistborn: The Final Empire',
@@ -1883,7 +2047,13 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
 
     await user.click(within(player).getByRole('button', { name: /^queue/i }));
     const queueSheet = screen.getByRole('dialog', { name: 'Play Queue' });
-    await user.click(within(queueSheet).getByRole('button', { name: /Words of Radiance.*On Demand/i }));
+    const queuedCard = within(queueSheet).getByRole('button', { name: /Words of Radiance.*On Demand/i });
+    await user.click(queuedCard);
+    expect(within(screen.getByRole('dialog', { name: book.title })).getByRole('button', { name: 'Close' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: book.title })).not.toBeInTheDocument();
+    expect(queuedCard).toHaveFocus();
+    await user.keyboard('{Enter}');
 
     expect(grabCalls).toHaveLength(0);
     expect(getQueueState().items).toHaveLength(1);
@@ -2194,5 +2364,64 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       await screen.findByRole('heading', { name: 'Macmillan Audio' })
     ).toBeInTheDocument();
     expect(screen.getByText('Publisher Catalog')).toBeInTheDocument();
+  });
+});
+
+
+it('keeps the last listener’s downloads available during expiry and uploads pending progress after sign-in', async () => {
+  const listener = { id: 'u1', username: 'alice', type: 'user' };
+  const book = makeHomeFeed().discoverRows[0].items[0];
+  await setLastKnownUser(listener);
+  await writeOfflineSnapshot(listener.id, {
+    downloads: [{
+      libraryItemId: 'item-1',
+      book: { ...book, title: 'Offline audiobook' },
+      session: makePlaybackSession(),
+      trackUrls: [],
+      totalBytes: 123,
+      downloadedAt: 1,
+    }],
+  });
+  enqueueOfflineMutation(listener.id, {
+    id: 'offline-position', type: 'playback_progress', libraryItemId: 'item-1',
+    sessionId: 'offline-item-1', currentTime: 1200,
+    timeListened: 60, duration: 3600, timestamp: 1000,
+  });
+  const { fetchMock } = stubApiFetch();
+  const base = fetchMock.getMockImplementation()!;
+  let signedIn = false;
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url === '/api/auth/me' && !signedIn) return Response.json({}, { status: 401 });
+    if (url === '/api/auth/login') {
+      signedIn = true;
+      return Response.json({ user: listener });
+    }
+    if (url === '/api/items/item-1/progress' && signedIn) return Response.json({ ok: true });
+    if (url === '/api/sync' && signedIn) {
+      const { preferences, queue } = JSON.parse(String(init?.body));
+      return Response.json({ preferences, queue, saved: [], syncedAt: 2000 });
+    }
+    return base(url, init);
+  });
+
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole('button', { name: 'Settings' }));
+  expect(await screen.findByText('Offline audiobook')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Saved' }));
+  await user.click(await screen.findByRole('button', { name: 'Play Offline audiobook' }));
+  expect(await screen.findByRole('dialog', { name: 'Now Playing' })).toBeInTheDocument();
+  expect(fetchMock.mock.calls.some(([url]) => url === '/api/player/item-1/play')).toBe(false);
+  expect(fetchMock.mock.calls.some(([url]) => url === '/api/items/item-1/progress')).toBe(false);
+  await user.click(screen.getByRole('button', { name: 'Minimize' }));
+  await user.click(screen.getByRole('button', { name: 'Sign in to reconnect' }));
+  await user.type(screen.getByPlaceholderText('Username'), 'alice');
+  await user.type(screen.getByPlaceholderText('Password'), 'example');
+  await user.click(screen.getByRole('button', { name: 'Sign In' }));
+
+  await waitFor(() => {
+    const upload = fetchMock.mock.calls.find(([url]) => url === '/api/items/item-1/progress');
+    expect(upload).toBeDefined();
+    expect(JSON.parse(String(upload?.[1]?.body))).toMatchObject({ changedAt: 1000, currentTime: 1200 });
   });
 });

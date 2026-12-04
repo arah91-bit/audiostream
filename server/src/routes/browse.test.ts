@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import type { BrowseCategoryResponse, SearchCatalogResponse } from '@audiostream/shared';
 import { buildApp } from '../app.js';
-import type { AbsClient } from '../clients/abs.js';
-import type { SpokarrClient, SpokarrDiscoverRow } from '../clients/spokarr.js';
+import { AbsClient } from '../clients/abs.js';
+import { SpokarrClient, type SpokarrBook, type SpokarrDiscoverRow } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
@@ -40,6 +41,103 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     while (apps.length > 0) {
       const app = apps.pop();
       await app?.close();
+    }
+  });
+
+  it('marks the 501st Audiobookshelf item owned and opens its LibraryItem', async () => {
+    const config = makeTestConfig();
+    const target = {
+      id: 'owned-501',
+      media: { metadata: { title: 'The Distant Shore', authorName: 'Robin Miles', asin: 'B000000501' } },
+    };
+    const libraryItems = [
+      ...Array.from({ length: 500 }, (_, i) => ({
+        id: `other-${i}`,
+        media: { metadata: { title: `Unrelated Book ${i}`, authorName: 'Other Author' } },
+      })),
+      target,
+    ];
+    const genreResults: SpokarrBook[] = [
+      { asin: 'B000000501', title: 'The Distant Shore', authors: ['Robin Miles'] },
+      ...Array.from({ length: 249 }, (_, i) => ({
+        asin: `B${String(i).padStart(9, '0')}`,
+        title: `Catalog Book ${i}`,
+        authors: ['Other Author'],
+      })),
+    ];
+    const upstreamCalls: string[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      upstreamCalls.push(`${url.hostname}${url.pathname}${url.search}`);
+      switch (url.pathname) {
+        case '/api/auth/login':
+          return new Response(null, { headers: { 'Set-Cookie': 'spokarr_session=fixture' } });
+        case '/api/search':
+          return Response.json(genreResults);
+        case '/api/libraries/lib-1/search':
+          return Response.json({ book: [] });
+        case '/api/libraries/lib-1/items': {
+          const limit = Number(url.searchParams.get('limit'));
+          const page = Number(url.searchParams.get('page'));
+          return Response.json({
+            results: libraryItems.slice(page * limit, (page + 1) * limit),
+            total: libraryItems.length,
+            limit,
+            page,
+          });
+        }
+        case '/api/items/owned-501':
+          return Response.json(target);
+        case '/api/me':
+          return Response.json({ mediaProgress: [] });
+        default:
+          throw new Error(`Unexpected upstream request ${url}`);
+      }
+    });
+
+    try {
+      const app = await buildApp({
+        config,
+        db: openDatabase(':memory:'),
+        abs: new AbsClient(config.absUrl, config.absLibraryId),
+        spokarr: new SpokarrClient(config.spokarrUrl, config.spokarrAdminUser, config.spokarrAdminPass),
+      });
+      apps.push(app);
+      const headers = { cookie: authCookie(config) };
+      const url = '/api/browse/categories/fantasy';
+
+      const coldStart = performance.now();
+      const cold = await app.inject({ method: 'GET', url, headers });
+      const coldMs = performance.now() - coldStart;
+      expect(cold.statusCode).toBe(200);
+      const [book] = cold.json<BrowseCategoryResponse>().items;
+      expect(book).toMatchObject({ inLibrary: true, libraryItemId: 'owned-501' });
+      expect(upstreamCalls.splice(0).sort()).toEqual([
+        'abs.test/api/libraries/lib-1/items?limit=500&page=0',
+        'abs.test/api/libraries/lib-1/items?limit=500&page=1',
+        'abs.test/api/libraries/lib-1/search?q=fantasy&limit=25',
+        'spokarr.test/api/auth/login',
+        'spokarr.test/api/search?limit=250&genre=fantasy',
+      ]);
+
+      const cachedStart = performance.now();
+      const cached = await app.inject({ method: 'GET', url, headers });
+      const cachedMs = performance.now() - cachedStart;
+      expect(cached.statusCode).toBe(200);
+      expect(cached.json()).toEqual(cold.json());
+      expect(upstreamCalls).toEqual([]);
+
+      const item = await app.inject({ method: 'GET', url: `/api/items/${book.libraryItemId}`, headers });
+      expect(item.statusCode).toBe(200);
+      expect(item.json()).toMatchObject({ item: { id: 'owned-501', title: 'The Distant Shore' } });
+      expect(upstreamCalls.sort()).toEqual(['abs.test/api/items/owned-501?expanded=1', 'abs.test/api/me']);
+
+      console.info(
+        `501-item ownership fixture: cold ${coldMs.toFixed(2)} ms (5 upstream calls), ` +
+        `cached ${cachedMs.toFixed(2)} ms (0 upstream calls)`
+      );
+    } finally {
+      fetchMock.mockRestore();
     }
   });
 
@@ -341,6 +439,70 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     expect(body2.hasMore).toBe(false);
     expect(body2.nextOffset).toBe(30);
     expect(searchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns one search card for two owned editions and keeps unmatched LibraryItems', async () => {
+    const config = makeTestConfig();
+    const abs = {
+      searchLibrary: vi.fn().mockResolvedValue([
+        {
+          id: 'abs-dune-unabridged',
+          media: { metadata: { title: 'Dune', authorName: 'Frank Herbert', asin: 'DUNE000001' } },
+        },
+        {
+          id: 'abs-dune-dramatized',
+          media: {
+            metadata: {
+              title: 'Dune (Dramatized Adaptation)',
+              authorName: 'Frank Herbert',
+              asin: 'DUNE000002',
+            },
+          },
+        },
+        {
+          id: 'abs-dune-messiah',
+          media: { metadata: { title: 'Dune Messiah', authorName: 'Frank Herbert' } },
+        },
+      ]),
+    } as unknown as AbsClient;
+    const spokarr = {
+      search: vi.fn().mockResolvedValue([
+        { asin: 'DUNE000001', title: 'Dune', authors: ['Frank Herbert'] },
+        {
+          asin: 'DUNE000002',
+          title: 'Dune (Dramatized Adaptation)',
+          authors: ['Frank Herbert'],
+        },
+      ]),
+    } as unknown as SpokarrClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=Dune',
+      headers: { cookie: authCookie(config) },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const { items, total } = res.json<SearchCatalogResponse>();
+    expect(total).toBe(2);
+    expect(items).toHaveLength(2);
+    expect(items).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 'frankherbert::dune',
+        title: 'Dune',
+        editions: [
+          expect.objectContaining({ primaryAsin: 'DUNE000002', libraryItemId: 'abs-dune-dramatized' }),
+          expect.objectContaining({ primaryAsin: 'DUNE000001', libraryItemId: 'abs-dune-unabridged' }),
+        ],
+      }),
+      expect.objectContaining({
+        id: 'abs::abs-dune-messiah',
+        title: 'Dune Messiah',
+        libraryItemId: 'abs-dune-messiah',
+      }),
+    ]));
   });
 
   it('paginates /api/search results with offset/limit and hasMore/nextOffset', async () => {

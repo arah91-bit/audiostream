@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -12,6 +13,13 @@ import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
 import { openDatabase } from './db/sqlite.js';
+import { audiobookshelfConnection, audiobookshelfSettings } from './lib/audiobookshelf-connection.js';
+import { InstallationConfiguration, listenerUrlSetting } from './lib/installation-configuration.js';
+import { pushbulletConnection, pushbulletSetting } from './lib/pushbullet-connection.js';
+import { OwnerAccess } from './lib/owner-access.js';
+import { spokarrConnection, spokarrSettings } from './lib/spokarr-connection.js';
+import { registerOwnerConfigurationRoutes } from './routes/owner-configuration.js';
+import { registerOwnerRoutes } from './routes/owner.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBookmarkRoutes } from './routes/bookmarks.js';
 import { registerBrowseRoutes } from './routes/browse.js';
@@ -24,11 +32,17 @@ import { registerQueueRoutes } from './routes/queue.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
+import { makePlaybackProgressReconciler } from './services/playback-progress.js';
+import { PushbulletAlerts } from './services/pushbullet.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const { version } = JSON.parse(
+  fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+) as { version: string };
 
 export interface BuildAppOptions {
   config?: AppConfig;
+  initialInstallationSettings?: Readonly<Record<string, string>>;
   db?: DatabaseSync;
   abs?: AbsClient;
   spokarr?: SpokarrClient;
@@ -42,43 +56,100 @@ export interface BuildAppOptions {
 export async function buildApp(
   options: BuildAppOptions = {}
 ): Promise<FastifyInstance> {
-  const config = options.config ?? loadConfig();
+  const config = { ...(options.config ?? loadConfig()) };
   const db = options.db ?? openDatabase(config.dbPath);
+  const ownerAccess = new OwnerAccess(config.dbPath);
   const app = Fastify({ logger: options.logger ?? false });
-
-  app.addHook('onClose', async () => {
-    db.close();
-  });
 
   await app.register(cookie);
 
-  const abs = options.abs ?? new AbsClient(config.absUrl, config.absLibraryId);
-  const spokarr =
-    options.spokarr ??
-    new SpokarrClient(
-      config.spokarrUrl,
-      config.spokarrAdminUser,
-      config.spokarrAdminPass
-    );
+  const configuration = new InstallationConfiguration(
+    config.dbPath,
+    [
+      listenerUrlSetting,
+      {
+        name: 'sessionSecret',
+        file: 'secrets.json',
+        defaultValue: config.sessionSecret,
+        restartRequired: true,
+        parse(value) {
+          if (typeof value !== 'string' || !value.trim() || value.length > 4096) {
+            throw new Error('Enter a nonempty session secret up to 4096 characters.');
+          }
+          return value;
+        },
+      },
+      pushbulletSetting(config.pushbulletApiKey),
+      ...audiobookshelfSettings(config.absUrl, config.absLibraryId),
+      ...spokarrSettings(config.spokarrUrl, config.spokarrAdminUser, config.spokarrAdminPass),
+    ],
+    (diagnostic) => app.log.warn(diagnostic, 'Rejected installation configuration'),
+    undefined,
+    [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection],
+    options.initialInstallationSettings,
+    (settings) => app.log.info({ settings }, 'Restart AudioStream to apply these settings'),
+  );
+  await configuration.initialize();
+  config.sessionSecret = configuration.snapshot().sessionSecret;
+  config.legacyAbsSessionServer = configuration.legacyAbsUrl();
+  config.listenerUrl = configuration.snapshot().listenerUrl;
+  configuration.subscribe((settings) => {
+    config.listenerUrl = settings.listenerUrl;
+  });
+
+  // Pin the endpoint to the lifetime of each request and any grab it starts.
+  const requestConfiguration = new AsyncLocalStorage<Readonly<Record<string, string>>>();
+  const absSettings = () => requestConfiguration.getStore() ?? configuration.snapshot();
+  if (!options.abs) {
+    config.absSessionServer = () => absSettings().absUrl;
+    app.addHook('onRequest', (_request, _reply, done) => {
+      requestConfiguration.run(configuration.snapshot(), done);
+    });
+  }
+  const abs = options.abs ?? new AbsClient(config.absUrl, config.absLibraryId, absSettings);
+  const spokarr = options.spokarr ?? new SpokarrClient(
+    configuration.snapshot().spokarrUrl,
+    configuration.snapshot().spokarrAdminUser,
+    configuration.snapshot().spokarrAdminPass,
+  );
+  if (!options.spokarr) {
+    configuration.subscribe(({ spokarrUrl, spokarrAdminUser, spokarrAdminPass }) => {
+      spokarr.setConnection(spokarrUrl, spokarrAdminUser, spokarrAdminPass);
+    });
+  }
+  const alerts = new PushbulletAlerts(() => configuration.snapshot().pushbulletApiKey ?? '', db);
   const orchestrator = new GrabOrchestrator(
     spokarr,
-    config.pushbulletApiKey,
+    alerts,
     options.grabPollIntervalMs,
     abs
   );
+  app.addHook('onClose', async () => {
+    configuration.close();
+    orchestrator.close();
+    await alerts.drain();
+    db.close();
+    ownerAccess.close();
+  });
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
   const savedStore = new SavedStore(db);
 
   app.get('/api/health', async () => ({ ok: true }));
+  app.get('/api/version', async (_request, reply) => {
+    return reply.header('Cache-Control', 'no-store').send({ version });
+  });
 
+  registerOwnerRoutes(app, ownerAccess);
+  registerOwnerConfigurationRoutes(app, ownerAccess, configuration);
   registerAuthRoutes(app, abs, config);
   registerLibraryRoutes(app, abs, spokarr, config);
   registerBrowseRoutes(app, abs, spokarr, config);
   registerJobRoutes(app, orchestrator, config, savedStore);
-  registerPlayerRoutes(app, abs, config, savedStore);
+  const reconcileProgress = makePlaybackProgressReconciler(abs, db);
+  registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress);
   registerPreferencesRoutes(app, preferencesStore, config);
-  registerProgressRoutes(app, abs, config);
+  registerProgressRoutes(app, abs, config, reconcileProgress);
   registerQueueRoutes(app, queueStore, config);
   registerSavedRoutes(app, savedStore, config, orchestrator);
   registerSyncRoutes(

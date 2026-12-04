@@ -22,6 +22,7 @@ function toAbsCandidates(items: LibraryItem[]): AbsMatchCandidate[] {
   return items.map((item) => ({
     id: item.id,
     title: item.title,
+    asin: item.asin,
     authorName: item.authorName,
   }));
 }
@@ -104,7 +105,7 @@ function buildRecommendationSpecs(seeds: LibraryItem[]): RecommendationSpec[] {
   }
 
   const firstAuthorSeed = seeds.find(
-    (s) => s.authorName && normalizeKey(s.authorName) !== 'unknown author'
+    (s) => Boolean(s.authorName.trim()) && normalizeKey(s.authorName) !== normalizeKey('Unknown Author')
   );
   if (firstAuthorSeed) {
     const id = `rec-author-${slugify(firstAuthorSeed.authorName)}`;

@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { CatalogBook, GrabJob, PlaybackSession } from '@audiostream/shared';
@@ -72,6 +73,68 @@ describe('player download proxy routes (app.inject)', () => {
     }
   });
 
+  it('serves the ABS transcode playlist and its segments only to the listener who opened it', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({
+      config, db: openDatabase(':memory:'), abs: new AbsClient(config.absUrl, config.absLibraryId),
+    });
+    apps.push(app);
+    const playlist = '#EXTM3U\n#EXTINF:6,\noutput-0.ts\n#EXT-X-ENDLIST\n';
+    let segmentReady = false;
+    const fetchStub = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe(config.absUrl);
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer token-user-1');
+      if (url.pathname === '/api/items/item-1/play') {
+        expect(JSON.parse(String(init?.body)).supportedMimeTypes).toEqual(['audio/mpeg']);
+        return Response.json({
+          id: 'play-1', libraryItemId: 'item-1', playMethod: 2, duration: 6, currentTime: 0,
+          audioTracks: [{
+            index: 1, startOffset: 0, duration: 6, mimeType: 'application/vnd.apple.mpegurl',
+            contentUrl: '/hls/play-1/output.m3u8',
+          }],
+        });
+      }
+      if (url.pathname === '/hls/play-1/output.m3u8') return new Response(playlist);
+      if (url.pathname === '/hls/play-1/output-0.ts') {
+        if (!segmentReady) {
+          segmentReady = true;
+          return new Response('Transcode still generating', { status: 404 });
+        }
+        return new Response(new Uint8Array([1, 2, 3]));
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    try {
+      const headers = { cookie: authCookie(config) };
+      const opened = await app.inject({
+        method: 'POST', url: '/api/player/item-1/play', headers,
+        payload: { supportedMimeTypes: ['audio/mpeg'] },
+      });
+      expect(opened.statusCode).toBe(200);
+      const { session } = opened.json<{ session: PlaybackSession }>();
+      expect(session).toMatchObject({ playbackMethod: 'hls' });
+      const url = session.tracks[0].streamUrl;
+      const manifest = await app.inject({ url, headers });
+      expect(manifest.statusCode).toBe(200);
+      expect(manifest.headers['content-type']).toBe('application/vnd.apple.mpegurl');
+      expect(manifest.body).toBe(playlist);
+      const segment = new URL('output-0.ts', new URL(url, 'http://audiostream.test')).pathname;
+      const served = await app.inject({ url: segment, headers });
+      expect(served.statusCode).toBe(200);
+      expect(Array.from(served.rawPayload)).toEqual([1, 2, 3]);
+      for (const protectedUrl of [url, segment]) {
+        expect((await app.inject({ url: protectedUrl })).statusCode).toBe(401);
+        expect((await app.inject({
+          url: protectedUrl, headers: { cookie: authCookie(config, 'user-2') },
+        })).statusCode).toBe(403);
+      }
+    } finally {
+      fetchStub.mockRestore();
+    }
+  });
+
   it('requires auth and proxies downloadable audio files with attachment headers and Range support', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
@@ -84,6 +147,7 @@ describe('player download proxy routes (app.inject)', () => {
           'content-length': '8',
           'content-range': 'bytes 0-7/100',
           'accept-ranges': 'bytes',
+          etag: '"cached-track"',
         },
       })
     );
@@ -104,6 +168,7 @@ describe('player download proxy routes (app.inject)', () => {
       headers: {
         cookie: authCookie(config),
         range: 'bytes=0-7',
+        'if-range': '"cached-track"',
       },
     });
 
@@ -112,13 +177,80 @@ describe('player download proxy routes (app.inject)', () => {
       'token-user-1',
       'item-1',
       'ino-1',
-      'bytes=0-7'
+      'bytes=0-7',
+      '"cached-track"'
     );
     expect(res.headers['content-type']).toBe('audio/mp4');
     expect(res.headers['content-range']).toBe('bytes 0-7/100');
+    expect(res.headers.etag).toBe('"cached-track"');
     expect(res.headers['content-disposition']).toContain('attachment');
     expect(res.headers['cache-control']).toContain('private');
     expect(new Uint8Array(res.rawPayload)).toEqual(audioBytes);
+  });
+
+  it('prepares and downloads an unopened book without opening an ABS playback session', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs: new AbsClient(config.absUrl, config.absLibraryId) });
+    apps.push(app);
+    const paths: string[] = [];
+    const fetchStub = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const path = url.pathname + url.search;
+      paths.push(`${init?.method ?? 'GET'} ${path}`);
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer token-user-1');
+      if (path === '/api/items/item-1?expanded=1&include=progress') {
+        return Response.json({
+          id: 'item-1',
+          media: {
+            duration: 270,
+            metadata: { title: 'Book One', authors: [{ name: 'Author' }] },
+            chapters: [{ id: 3, start: 150, end: 270, title: 'Part Two' }],
+            tracks: [
+              { index: 1, startOffset: 0, duration: 120, mimeType: 'audio/mpeg', metadata: { path: '/book/1.mp3' } },
+              { index: 2, startOffset: 120, duration: 150, mimeType: 'audio/mp4', metadata: { path: '/book/2.m4a' } },
+            ],
+            audioFiles: [
+              { index: 2, ino: '649644248522215261', metadata: { path: '/book/2.m4a' } },
+              { index: 1, ino: '649644248522215260', metadata: { path: '/book/1.mp3' } },
+            ],
+          },
+        });
+      }
+      if (path === '/api/items/item-1/file/649644248522215260') return new Response('track one');
+      if (path === '/api/items/item-1/file/649644248522215261') return new Response('track two');
+      return new Response(null, { status: 500 });
+    });
+
+    try {
+      const headers = { cookie: authCookie(config) };
+      const prepared = await app.inject({ url: '/api/player/item-1/download-session', headers });
+      expect(prepared.statusCode).toBe(200);
+      const { session } = prepared.json<{ session: PlaybackSession }>();
+      expect(session).toMatchObject({
+        sessionId: 'offline-item-1',
+        libraryItemId: 'item-1',
+        title: 'Book One',
+        authorName: 'Author',
+        duration: 270,
+        currentTime: 0,
+        chapters: [{ id: 3, start: 150, end: 270, title: 'Part Two' }],
+        tracks: [
+          { index: 1, ino: '649644248522215260', startOffset: 0, duration: 120, mimeType: 'audio/mpeg', streamUrl: '/api/player/stream/item-1/649644248522215260' },
+          { index: 2, ino: '649644248522215261', startOffset: 120, duration: 150, mimeType: 'audio/mp4', streamUrl: '/api/player/stream/item-1/649644248522215261' },
+        ],
+      });
+      for (const [index, track] of session.tracks.entries()) {
+        const downloaded = await app.inject({ url: `/api/player/download/item-1/${track.ino}`, headers });
+        expect(downloaded.body).toBe(index === 0 ? 'track one' : 'track two');
+      }
+      expect(paths).toEqual([
+        'GET /api/items/item-1?expanded=1&include=progress',
+        'GET /api/items/item-1/file/649644248522215260',
+        'GET /api/items/item-1/file/649644248522215261',
+      ]);
+    } finally {
+      fetchStub.mockRestore();
+    }
   });
 
   it('returns download-session without clearing unstarted grabs', async () => {
@@ -137,7 +269,7 @@ describe('player download proxy routes (app.inject)', () => {
     savedStore.upsertGrab('user-1', makeBook(), grab);
 
     const session: PlaybackSession = {
-      sessionId: 'sess-1',
+      sessionId: 'offline-item-1',
       libraryItemId: 'item-1',
       title: 'Book One',
       authorName: 'Author',
@@ -159,7 +291,7 @@ describe('player download proxy routes (app.inject)', () => {
     };
 
     const abs = {
-      startPlayback: vi.fn().mockResolvedValue(session),
+      getDownloadSession: vi.fn().mockResolvedValue(session),
     } as unknown as AbsClient;
     const app = await buildApp({ config, db, abs });
     apps.push(app);
@@ -176,6 +308,33 @@ describe('player download proxy routes (app.inject)', () => {
     expect(savedStore.get('user-1', 'author::book-1')?.unstartedGrab?.id).toBe(
       'job-1'
     );
+  });
+
+  it('requires supplied chapter metadata for downloads and accepts an empty chapter list', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs: new AbsClient(config.absUrl, config.absLibraryId) });
+    apps.push(app);
+    const playback = { id: 'sess-1', libraryItemId: 'item-1', audioTracks: [], duration: 3600 };
+    const media = {
+      duration: 3600,
+      tracks: [{ index: 1, ino: 'ino-1', startOffset: 0, duration: 3600, mimeType: 'audio/mp4' }],
+    };
+    const fetchStub = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => Response.json(playback))
+      .mockImplementationOnce(async () => Response.json({ media }))
+      .mockImplementationOnce(async () => Response.json({ media: { ...media, chapters: [] }, userMediaProgress: { currentTime: 25 } }));
+    const headers = { cookie: authCookie(config) };
+
+    try {
+      const live = await app.inject({ method: 'POST', url: '/api/player/item-1/play', headers });
+      expect(live.statusCode).toBe(200);
+      expect(live.json().session.chapters).toEqual([]);
+      const download = () => app.inject({ url: '/api/player/item-1/download-session', headers });
+      expect((await download()).statusCode).toBe(502);
+      expect((await download()).json().session).toMatchObject({ chapters: [], currentTime: 25 });
+    } finally {
+      fetchStub.mockRestore();
+    }
   });
 
   it('extracts structured authors, narrators, and series from ABS /play response', async () => {
@@ -232,4 +391,72 @@ describe('player download proxy routes (app.inject)', () => {
     });
     expect(mapped.seriesName).toBeNull();
   });
+});
+
+
+it('closes an Audiobookshelf fixture session with its final position and preserves newer progress', async () => {
+  const positions = new Map<string, { currentTime: number; lastUpdate: number; isFinished: boolean }>([
+    ['first', { currentTime: 10, lastUpdate: 1000, isFinished: false }],
+    ['second', { currentTime: 250, lastUpdate: 4000, isFinished: false }],
+    ['expired', { currentTime: 30, lastUpdate: 1000, isFinished: false }],
+  ]);
+  const open = new Map([['session-a', 'first'], ['session-b', 'second']]);
+  const closed: string[] = [];
+  const fixture = createServer(async (request, response) => {
+    const path = request.url ?? '';
+    if (path.startsWith('/api/me/progress/')) {
+      const itemId = path.split('/').at(-1)!;
+      if (request.method === 'PATCH') {
+        let payload = '';
+        for await (const chunk of request) payload += chunk;
+        const { currentTime, lastUpdate } = JSON.parse(payload);
+        positions.set(itemId, { currentTime, lastUpdate, isFinished: false });
+        response.writeHead(200).end();
+        return;
+      }
+      const position = positions.get(itemId);
+      response.writeHead(position ? 200 : 404, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(position ?? {}));
+      return;
+    }
+    const match = /^\/api\/session\/([^/]+)\/close$/.exec(path);
+    const sessionId = match?.[1] ?? '';
+    const itemId = open.get(sessionId);
+    if (request.method !== 'POST' || !itemId) {
+      response.writeHead(404).end();
+      return;
+    }
+    let payload = '';
+    for await (const chunk of request) payload += chunk;
+    const update = JSON.parse(payload);
+    if (update.currentTime !== undefined) {
+      positions.set(itemId, { currentTime: update.currentTime, lastUpdate: Date.now(), isFinished: false });
+    }
+    closed.push(sessionId);
+    open.delete(sessionId);
+    response.writeHead(200).end();
+  });
+  await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+  const address = fixture.address();
+  if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+  const config = { ...makeTestConfig(), absUrl: `http://127.0.0.1:${address.port}` };
+  const app = await buildApp({ config, abs: new AbsClient(config.absUrl, config.absLibraryId) });
+  try {
+    for (const [sessionId, libraryItemId] of [...open.entries(), ['missing-session', 'expired']]) {
+      const response = await app.inject({
+        method: 'POST',
+        url: `/api/player/session/${sessionId}/close`,
+        headers: { cookie: authCookie(config) },
+        payload: { libraryItemId, currentTime: 125, timeListened: 9, duration: 3600, changedAt: 3000 },
+      });
+      expect(response.statusCode).toBe(200);
+    }
+    expect(positions.get('first')?.currentTime).toBe(125);
+    expect(positions.get('second')?.currentTime).toBe(250);
+    expect(positions.get('expired')?.currentTime).toBe(125);
+    expect(closed).toEqual(['session-a', 'session-b']);
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => fixture.close(() => resolve()));
+  }
 });

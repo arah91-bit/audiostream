@@ -34,7 +34,7 @@ export interface CatalogBook {
   publisher?: string | null;
   genres?: string[];
   rating?: number | null;
-  /** True if at least one edition / part is available in Audiobookshelf. */
+  /** True if at least one edition has a playable start in Audiobookshelf. */
   inLibrary: boolean;
   libraryItemId: string | null;
   /** Default ranked edition (GraphicAudio > Unabridged > USA > Newest). */
@@ -43,6 +43,29 @@ export interface CatalogBook {
   editions: Edition[];
   /** Optional ABS user listening progress / completion state when inLibrary. */
   progress?: LibraryItem['progress'];
+}
+
+export function getEditionLibraryItemId(book: CatalogBook, edition: Edition): string | null {
+  if (edition.isGraphicAudio && edition.partCount > 1) {
+    return edition.libraryItemId;
+  }
+  return edition.libraryItemId ?? book.libraryItemId;
+}
+
+export function applyReadyGrabToBook(book: CatalogBook, job: GrabJob | null): CatalogBook {
+  if (job?.status !== 'ready' || !job.libraryItemId) return book;
+
+  const libraryItemId = job.libraryItemId;
+  const markEditionReady = (edition: Edition): Edition =>
+    edition.primaryAsin === job.asins[0] ? { ...edition, libraryItemId } : edition;
+
+  return {
+    ...book,
+    inLibrary: true,
+    libraryItemId: book.libraryItemId ?? libraryItemId,
+    defaultEdition: markEditionReady(book.defaultEdition),
+    editions: book.editions.map(markEditionReady),
+  };
 }
 
 export interface AuthorCatalogResponse {
@@ -284,6 +307,7 @@ export interface AudioTrack {
 
 export interface PlaybackSession {
   sessionId: string;
+  playbackMethod?: 'hls';
   libraryItemId: string;
   title: string;
   authorName: string;
@@ -294,6 +318,8 @@ export interface PlaybackSession {
   coverUrl: string;
   duration: number;
   currentTime: number;
+  positionChangedAt?: number;
+  positionLastUpdate?: number;
   chapters: Chapter[];
   tracks: AudioTrack[];
 }
@@ -320,6 +346,7 @@ export interface SavedBook {
   book: CatalogBook;
   isBookmarked: boolean;
   unstartedGrab: GrabJob | null;
+  bookmarkUpdatedAt?: number;
   savedAt: number;
   updatedAt: number;
 }
@@ -428,3 +455,5 @@ export function parseSeriesLabel(raw: string): {
   }
   return { title: trimmed, seq: null };
 }
+
+export type { ConfigurationDiagnostic, ConfigurationView, InstallationConnectionStatus } from './installation.js';

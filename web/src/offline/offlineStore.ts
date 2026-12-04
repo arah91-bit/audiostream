@@ -1,3 +1,4 @@
+import { fetchForListener, iosListener } from '../androidListener';
 import type {
   AuthUser,
   CatalogBook,
@@ -9,6 +10,14 @@ import type {
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
+import { offlineStorage } from './storageContract';
+
+export interface DeferredPlaybackClose {
+  sessionId: string;
+  libraryItemId: string;
+  timestamp: number;
+  checkpoint?: { currentTime: number; timeListened: number; duration: number };
+}
 
 export type OfflineMutation =
   | {
@@ -53,6 +62,7 @@ export type OfflineMutation =
       duration: number;
       timestamp: number;
     }
+  | (DeferredPlaybackClose & { id: string; type: 'playback_close' })
   | {
       id: string;
       type: 'mark_finished';
@@ -66,21 +76,22 @@ export type OfflineMutation =
       timestamp: number;
     };
 
+export type StoredOfflineDownloadRecord = OfflineDownloadRecord & { mediaCacheVersion?: 2 };
+
 export interface OfflineSnapshot {
   user: AuthUser | null;
   home: HomeFeed | null;
   saved: SavedBook[];
   queue: PlayQueueState;
   preferences: UserPreferences | null;
-  downloads: OfflineDownloadRecord[];
+  downloads: StoredOfflineDownloadRecord[];
   lastPlayedItemId?: string | null;
+  playbackPositions?: Record<string, { currentTime: number; changedAt: number; lastUpdate: number }>;
 }
 
-const SNAPSHOT_KEY_PREFIX = 'audiostream:offline:snapshot:';
+const { IDB_NAME, IDB_STORE, SNAPSHOT_KEY_PREFIX } = offlineStorage;
+export const { LAST_USER_KEY } = offlineStorage;
 const MUTATIONS_KEY_PREFIX = 'audiostream:offline:mutations:';
-const LAST_USER_KEY = 'audiostream:offline:last-user';
-const IDB_NAME = 'audiostream-offline-v1';
-const IDB_STORE = 'kv';
 
 function emptySnapshot(): OfflineSnapshot {
   return {
@@ -94,8 +105,17 @@ function emptySnapshot(): OfflineSnapshot {
   };
 }
 
+function readValue(key: string): string | null {
+  return iosListener ? iosListener.readOfflineValue(key) : localStorage.getItem(key);
+}
+
+function writeValue(key: string, value: string): void {
+  if (iosListener) iosListener.writeOfflineValue(key, value);
+  else localStorage.setItem(key, value);
+}
+
 function openIdb(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (iosListener || typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
       const req = indexedDB.open(IDB_NAME, 1);
@@ -119,6 +139,7 @@ async function idbGet<T>(key: string): Promise<T | null> {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readonly');
+      db.close();
       const req = tx.objectStore(IDB_STORE).get(key);
       req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
       req.onerror = () => resolve(null);
@@ -128,45 +149,59 @@ async function idbGet<T>(key: string): Promise<T | null> {
   });
 }
 
-async function idbSet(key: string, value: unknown): Promise<void> {
+async function idbSet(key: string, value: unknown): Promise<boolean> {
   const db = await openIdb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
+  if (!db) return false;
+  return new Promise<boolean>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
+      db.close();
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
       tx.objectStore(IDB_STORE).put(value, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
     } catch {
-      resolve();
+      resolve(false);
     }
   });
 }
 
 export function getLastKnownUser(): AuthUser | null {
   try {
-    const raw = localStorage.getItem(LAST_USER_KEY);
+    const raw = readValue(LAST_USER_KEY);
     return raw ? (JSON.parse(raw) as AuthUser) : null;
   } catch {
     return null;
   }
 }
 
-export function setLastKnownUser(user: AuthUser | null): void {
+export function wasExplicitlySignedOut(): boolean {
+  try {
+    return readValue(LAST_USER_KEY) === 'null';
+  } catch {
+    return false;
+  }
+}
+
+export async function setLastKnownUser(user: AuthUser | null): Promise<void> {
+  // A newly signed-in listener renders only after the service worker can see
+  // their identity. Sign-out clears the relaunch identity immediately.
+  if (user) await idbSet(LAST_USER_KEY, user);
   try {
     if (user) {
-      localStorage.setItem(LAST_USER_KEY, JSON.stringify(user));
+      writeValue(LAST_USER_KEY, JSON.stringify(user));
     } else {
-      localStorage.removeItem(LAST_USER_KEY);
+      writeValue(LAST_USER_KEY, 'null');
     }
   } catch {
     // Ignore storage errors
   }
+  if (!user) await idbSet(LAST_USER_KEY, null);
 }
 
 export function readOfflineSnapshot(userId: string): OfflineSnapshot {
   try {
-    const raw = localStorage.getItem(`${SNAPSHOT_KEY_PREFIX}${userId}`);
+    const raw = readValue(`${SNAPSHOT_KEY_PREFIX}${userId}`);
     if (!raw) return emptySnapshot();
     const parsed = JSON.parse(raw) as Partial<OfflineSnapshot>;
     return { ...emptySnapshot(), ...parsed };
@@ -175,22 +210,76 @@ export function readOfflineSnapshot(userId: string): OfflineSnapshot {
   }
 }
 
+const pendingSnapshotWrites = new Map<string, Promise<OfflineSnapshot>>();
+
 export function writeOfflineSnapshot(
   userId: string,
   patch: Partial<OfflineSnapshot>
-): OfflineSnapshot {
-  const next: OfflineSnapshot = {
-    ...readOfflineSnapshot(userId),
-    ...patch,
-  };
+): Promise<OfflineSnapshot> {
+  return updateOfflineSnapshot(userId, () => patch);
+}
+
+export function writeOfflinePlaybackPosition(
+  userId: string,
+  itemId: string,
+  position: { currentTime: number; changedAt: number; lastUpdate: number }
+): Promise<OfflineSnapshot> {
+  return updateOfflineSnapshot(userId, ({ playbackPositions }) => {
+    if ((playbackPositions?.[itemId]?.changedAt ?? 0) > position.changedAt) return {};
+    return { playbackPositions: { ...playbackPositions, [itemId]: position } };
+  });
+}
+
+export function writeOfflineDownloads(
+  userId: string,
+  update: (downloads: StoredOfflineDownloadRecord[]) => StoredOfflineDownloadRecord[]
+): Promise<OfflineSnapshot> {
+  return updateOfflineSnapshot(userId, ({ downloads }) => ({ downloads: update(downloads) }), true);
+}
+
+async function updateOfflineSnapshot(
+  userId: string,
+  patch: (previous: OfflineSnapshot) => Partial<OfflineSnapshot>,
+  durable = false
+): Promise<OfflineSnapshot> {
   const key = `${SNAPSHOT_KEY_PREFIX}${userId}`;
-  try {
-    localStorage.setItem(key, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota errors on mirror
+  async function write() {
+    const previous = readOfflineSnapshot(userId);
+    const next = { ...previous, ...patch(previous) };
+    if (iosListener && durable) {
+      const value = JSON.stringify(next);
+      const response = await fetchForListener('/ios/offline/save', {
+        method: 'POST', body: JSON.stringify({ key, value }),
+      });
+      if (!response.ok) throw new Error('Could not save the download in offline storage');
+      iosListener.rememberOfflineValue(key, value);
+      return next;
+    }
+    if (durable && !await idbSet(key, next)) {
+      throw new Error('Could not save the download in offline storage');
+    }
+    try {
+      writeValue(key, JSON.stringify(next));
+    } catch {
+      if (durable) {
+        await idbSet(key, previous);
+        throw new Error('Could not save the download in offline storage');
+      }
+    }
+    if (!durable) await idbSet(key, next);
+    return next;
   }
-  void idbSet(key, next);
-  return next;
+
+  // Ordinary snapshot writes also preserve the latest durable download list.
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return await navigator.locks.request(key, write);
+  }
+  const previous = pendingSnapshotWrites.get(key);
+  const next = previous ? previous.catch(() => {}).then(write) : write();
+  pendingSnapshotWrites.set(key, next);
+  return next.finally(() => {
+    if (pendingSnapshotWrites.get(key) === next) pendingSnapshotWrites.delete(key);
+  });
 }
 
 export async function hydrateOfflineSnapshot(
@@ -206,7 +295,7 @@ export async function hydrateOfflineSnapshot(
 
 export function readOfflineMutations(userId: string): OfflineMutation[] {
   try {
-    const raw = localStorage.getItem(`${MUTATIONS_KEY_PREFIX}${userId}`);
+    const raw = readValue(`${MUTATIONS_KEY_PREFIX}${userId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as OfflineMutation[]) : [];
@@ -221,7 +310,7 @@ export function writeOfflineMutations(
 ): void {
   const key = `${MUTATIONS_KEY_PREFIX}${userId}`;
   try {
-    localStorage.setItem(key, JSON.stringify(mutations));
+    writeValue(key, JSON.stringify(mutations));
   } catch {
     // Ignore storage errors
   }
@@ -233,6 +322,10 @@ export function enqueueOfflineMutation(
   mutation: OfflineMutation
 ): OfflineMutation[] {
   const existing = readOfflineMutations(userId);
+  if (mutation.type === 'playback_progress' && existing.some(
+    (previous) => previous.type === 'playback_progress' &&
+      previous.libraryItemId === mutation.libraryItemId && previous.timestamp > mutation.timestamp
+  )) return existing;
   // Coalesce repeated playback_progress for the same libraryItemId
   const filtered =
     mutation.type === 'playback_progress'

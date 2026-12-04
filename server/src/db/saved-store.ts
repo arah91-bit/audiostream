@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CatalogBook, GrabJob, SavedBook } from '@audiostream/shared';
+import { applyReadyGrabToBook, type CatalogBook, type GrabJob, type SavedBook } from '@audiostream/shared';
+import { upgradeCatalogBookId } from '../services/grouping.js';
+import { resolveLegacyCatalogId } from './catalog-identity.js';
 
 interface SavedBookRow {
   user_id: string;
@@ -11,6 +13,7 @@ interface SavedBookRow {
   grab_library_item_id: string | null;
   saved_at: number;
   updated_at: number;
+  bookmark_updated_at: number | null;
 }
 
 function rowToSavedBook(row: SavedBookRow): SavedBook {
@@ -20,11 +23,12 @@ function rowToSavedBook(row: SavedBookRow): SavedBook {
     : null;
   return {
     id: row.book_id,
-    book,
+    book: applyReadyGrabToBook(book, unstartedGrab),
     isBookmarked: row.is_bookmarked === 1,
     unstartedGrab,
     savedAt: row.saved_at,
     updatedAt: row.updated_at,
+    ...(row.bookmark_updated_at === null ? {} : { bookmarkUpdatedAt: row.bookmark_updated_at }),
   };
 }
 
@@ -36,8 +40,8 @@ export class SavedStore {
 
   list(userId: string): SavedBook[] {
     const stmt = this.db.prepare(
-      `SELECT user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
-       FROM saved_books
+      `SELECT saved_books.*, bookmark_updated_at
+       FROM saved_books LEFT JOIN saved_bookmark_actions USING (user_id, book_id)
        WHERE user_id = ?
        ORDER BY updated_at DESC, saved_at DESC`
     );
@@ -47,8 +51,8 @@ export class SavedStore {
 
   get(userId: string, bookId: string): SavedBook | null {
     const stmt = this.db.prepare(
-      `SELECT user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
-       FROM saved_books
+      `SELECT saved_books.*, bookmark_updated_at
+       FROM saved_books LEFT JOIN saved_bookmark_actions USING (user_id, book_id)
        WHERE user_id = ? AND book_id = ?`
     );
     const row = stmt.get(userId, bookId) as unknown as SavedBookRow | undefined;
@@ -57,8 +61,8 @@ export class SavedStore {
 
   getByJobId(userId: string, jobId: string): SavedBook | null {
     const stmt = this.db.prepare(
-      `SELECT user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
-       FROM saved_books
+      `SELECT saved_books.*, bookmark_updated_at
+       FROM saved_books LEFT JOIN saved_bookmark_actions USING (user_id, book_id)
        WHERE user_id = ? AND grab_job_id = ?
        LIMIT 1`
     );
@@ -68,32 +72,64 @@ export class SavedStore {
 
   bookmark(
     userId: string,
-    book: CatalogBook,
+    incomingBook: CatalogBook,
     now = Date.now()
   ): SavedBook {
-    const stmt = this.db.prepare(
-      `INSERT INTO saved_books (
-         user_id, book_id, book_json, is_bookmarked, saved_at, updated_at
-       ) VALUES (?, ?, ?, 1, ?, ?)
-       ON CONFLICT(user_id, book_id) DO UPDATE SET
-         book_json = excluded.book_json,
-         is_bookmarked = 1,
-         updated_at = excluded.updated_at`
-    );
-    stmt.run(userId, book.id, JSON.stringify(book), now, now);
-    return this.get(userId, book.id)!;
+    const book = upgradeCatalogBookId(incomingBook);
+    return this.transaction(() => {
+      const lastActionAt = this.bookmarkUpdatedAt(userId, book.id);
+      const bookmarkAt = lastActionAt === null ? now : Math.max(now, lastActionAt + 1);
+      this.recordBookmarkAction(userId, book.id, bookmarkAt);
+      this.db.prepare(
+        `INSERT INTO saved_books (
+           user_id, book_id, book_json, is_bookmarked, saved_at, updated_at
+         ) VALUES (?, ?, ?, 1, ?, ?)
+         ON CONFLICT(user_id, book_id) DO UPDATE SET
+           book_json = excluded.book_json,
+           is_bookmarked = 1,
+           updated_at = MAX(saved_books.updated_at, excluded.updated_at)`
+      ).run(userId, book.id, JSON.stringify(book), bookmarkAt, bookmarkAt);
+      return this.get(userId, book.id)!;
+    });
   }
 
   reconcileUpsert(userId: string, item: SavedBook): void {
+    const book = upgradeCatalogBookId(item.book);
+    const snapshot = book === item.book ? item : { ...item, id: book.id, book };
+    this.transaction(() => {
+      // An orphaned tombstone can predate the identity migration and have no alias.
+      let tombstoneId = snapshot.id;
+      if (book !== item.book && item.id === item.book.id) {
+        const resolved = resolveLegacyCatalogId(this.db, 'saved_books', userId, item.id);
+        if (resolved === item.id || resolved === snapshot.id) tombstoneId = item.id;
+      }
+      this.applySnapshot(userId, snapshot, tombstoneId);
+    });
+  }
+
+  private applySnapshot(userId: string, item: SavedBook, tombstoneId: string): void {
     const existing = this.get(userId, item.id);
+    const lastActionAt = Math.max(
+      existing?.bookmarkUpdatedAt ?? this.bookmarkUpdatedAt(userId, item.id) ?? -Infinity,
+      tombstoneId === item.id ? -Infinity : this.bookmarkUpdatedAt(userId, tombstoneId) ?? -Infinity
+    );
+    // Older clients used the SavedBook timestamp for bookmark edits.
+    const bookmarkAt = item.bookmarkUpdatedAt ?? item.updatedAt;
+    const acceptsBookmark = item.isBookmarked && Number.isFinite(bookmarkAt) &&
+      bookmarkAt > lastActionAt;
+    const acceptsSnapshot = Number.isFinite(item.updatedAt) &&
+      (!existing || item.updatedAt > existing.updatedAt);
+    if (!acceptsBookmark && !acceptsSnapshot) return;
+
+    const isBookmarked = acceptsBookmark || existing?.isBookmarked === true;
     const existingGrab = existing?.unstartedGrab ?? null;
-    let incomingGrab = item.unstartedGrab;
+    let incomingGrab = acceptsSnapshot ? item.unstartedGrab : null;
     if (incomingGrab) {
       const dismissed = this.db.prepare(
-        'SELECT 1 FROM dismissed_grabs WHERE user_id = ? AND book_id = ? AND job_id = ?'
-      ).get(userId, item.id, incomingGrab.id);
+        'SELECT 1 FROM dismissed_grabs WHERE user_id = ? AND book_id IN (?, ?) AND job_id = ?'
+      ).get(userId, item.id, tombstoneId, incomingGrab.id);
       if (dismissed) {
-        if (!item.isBookmarked) return;
+        if (!isBookmarked) return;
         incomingGrab = null;
       }
     }
@@ -108,14 +144,9 @@ export class SavedStore {
     const effectiveGrab = preserveReadyGrab
       ? existingGrab
       : (incomingGrab ?? existingGrab);
-    const effectiveBook: CatalogBook =
-      effectiveGrab?.libraryItemId && !item.book.libraryItemId
-        ? {
-            ...item.book,
-            inLibrary: true,
-            libraryItemId: effectiveGrab.libraryItemId,
-          }
-        : item.book;
+    if (!isBookmarked && !effectiveGrab) return;
+    const book = acceptsSnapshot || !existing ? item.book : existing.book;
+    const effectiveBook = applyReadyGrabToBook(book, effectiveGrab);
 
     this.db
       .prepare(
@@ -134,46 +165,73 @@ export class SavedStore {
         userId,
         item.id,
         JSON.stringify(effectiveBook),
-        item.isBookmarked ? 1 : 0,
+        isBookmarked ? 1 : 0,
         effectiveGrab?.id ?? null,
         effectiveGrab ? JSON.stringify(effectiveGrab) : null,
         effectiveGrab?.libraryItemId ?? null,
         item.savedAt,
-        item.updatedAt
+        acceptsSnapshot ? item.updatedAt : existing?.updatedAt ?? bookmarkAt
       );
+    if (acceptsBookmark) this.recordBookmarkAction(userId, item.id, bookmarkAt);
   }
 
   unbookmark(
     userId: string,
-    bookId: string,
-    now = Date.now()
+    incomingId: string,
+    now?: number
   ): SavedBook | null {
-    const existing = this.get(userId, bookId);
-    if (!existing) return null;
+    return this.transaction(() => {
+      const bookId = resolveLegacyCatalogId(this.db, 'saved_books', userId, incomingId);
+      const lastActionAt = this.bookmarkUpdatedAt(userId, bookId);
+      const removedAt = now ?? Math.max(Date.now(), lastActionAt ?? 0);
+      if (!Number.isFinite(removedAt) || (lastActionAt !== null && removedAt < lastActionAt)) {
+        return this.get(userId, bookId);
+      }
 
-    if (existing.unstartedGrab) {
-      this.db
-        .prepare(
-          `UPDATE saved_books
-           SET is_bookmarked = 0, updated_at = ?
-           WHERE user_id = ? AND book_id = ?`
-        )
-        .run(now, userId, bookId);
+      this.recordBookmarkAction(userId, bookId, removedAt);
+      this.db.prepare(
+        `UPDATE saved_books SET is_bookmarked = 0, updated_at = MAX(updated_at, ?)
+         WHERE user_id = ? AND book_id = ? AND grab_job_id IS NOT NULL`
+      ).run(removedAt, userId, bookId);
+      this.db.prepare(
+        'DELETE FROM saved_books WHERE user_id = ? AND book_id = ? AND grab_job_id IS NULL'
+      ).run(userId, bookId);
       return this.get(userId, bookId);
-    }
-
-    this.db
-      .prepare(`DELETE FROM saved_books WHERE user_id = ? AND book_id = ?`)
-      .run(userId, bookId);
-    return null;
+    });
   }
 
-  upsertGrab(userId: string, book: CatalogBook, job: GrabJob): SavedBook {
+  private bookmarkUpdatedAt(userId: string, bookId: string): number | null {
+    const action = this.db.prepare(
+      'SELECT bookmark_updated_at FROM saved_bookmark_actions WHERE user_id = ? AND book_id = ?'
+    ).get(userId, bookId);
+    return action ? Number(action.bookmark_updated_at) : null;
+  }
+
+  private recordBookmarkAction(userId: string, bookId: string, timestamp: number): void {
+    this.db.prepare(
+      `INSERT INTO saved_bookmark_actions (user_id, book_id, bookmark_updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id, book_id) DO UPDATE SET
+         bookmark_updated_at = excluded.bookmark_updated_at`
+    ).run(userId, bookId, timestamp);
+  }
+
+  private transaction<T>(operation: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  upsertGrab(userId: string, incomingBook: CatalogBook, job: GrabJob): SavedBook {
+    const book = upgradeCatalogBookId(incomingBook);
     const now = Date.now();
-    const nextBook: CatalogBook =
-      job.libraryItemId && !book.libraryItemId
-        ? { ...book, inLibrary: true, libraryItemId: job.libraryItemId }
-        : book;
+    const nextBook = applyReadyGrabToBook(book, job);
 
     this.db
       .prepare(
@@ -202,21 +260,22 @@ export class SavedStore {
   }
 
   startGrab(userId: string, book: CatalogBook, job: GrabJob): void {
-    this.upsertGrab(userId, book, job);
+    const saved = this.upsertGrab(userId, book, job);
     this.db.prepare(
       'DELETE FROM dismissed_grabs WHERE user_id = ? AND book_id = ? AND job_id = ?'
-    ).run(userId, book.id, job.id);
+    ).run(userId, saved.id, job.id);
   }
 
   updateGrab(userId: string, book: CatalogBook, job: GrabJob): boolean {
-    if (this.get(userId, book.id)?.unstartedGrab?.id !== job.id) return false;
-    this.upsertGrab(userId, book, job);
+    const currentBook = upgradeCatalogBookId(book);
+    if (this.get(userId, currentBook.id)?.unstartedGrab?.id !== job.id) return false;
+    this.upsertGrab(userId, currentBook, job);
     return true;
   }
 
-  dismissGrab(userId: string, bookId: string, jobId: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+  dismissGrab(userId: string, incomingId: string, jobId: string): void {
+    this.transaction(() => {
+      const bookId = resolveLegacyCatalogId(this.db, 'saved_books', userId, incomingId);
       const existing = this.get(userId, bookId);
       if (existing?.unstartedGrab?.id === jobId) {
         this.db.prepare(
@@ -224,11 +283,7 @@ export class SavedStore {
         ).run(userId, bookId, jobId);
         this.clearUnstartedGrab(userId, bookId, existing.isBookmarked);
       }
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
   }
 
   private clearUnstartedGrab(userId: string, bookId: string, bookmarked: boolean): void {

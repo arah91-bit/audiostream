@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRef } from 'react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type {
@@ -7,7 +8,7 @@ import type {
   PlayQueueItem,
   UserPreferences,
 } from '@audiostream/shared';
-import { AudioPlayer } from './AudioPlayer';
+import { AudioPlayer, type AudioPlayerControls } from './AudioPlayer';
 
 function makeSession(overrides?: Partial<PlaybackSession>): PlaybackSession {
   return {
@@ -50,6 +51,271 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
 }
 
 describe('AudioPlayer Now Playing sheet', () => {
+  it.each([
+    ['unmetered Wi-Fi', { type: 'wifi' }, 15],
+    ['metered cellular', { type: 'cellular' }, 30],
+    ['missing connection information', undefined, 15],
+  ] as const)('checkpoints continuous playback on %s', async (_name, info, cadence) => {
+    vi.useFakeTimers();
+    const original = Object.getOwnPropertyDescriptor(navigator, 'connection');
+    Object.defineProperty(navigator, 'connection', { configurable: true, value: info });
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { container, unmount } = render(
+      <AudioPlayer session={makeSession()} autoPlay={false} onClose={vi.fn()} />
+    );
+    const audio = container.querySelector('audio')!;
+    try {
+      fireEvent.loadedMetadata(audio);
+      fireEvent.play(audio);
+      for (let step = 1; step <= cadence * 2; step++) {
+        audio.currentTime = 1300 + step;
+        fireEvent.timeUpdate(audio);
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        expect(fetchMock).toHaveBeenCalledTimes(Math.floor(step / cadence));
+      }
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).currentTime))
+        .toEqual([1300 + cadence, 1300 + cadence * 2]);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+      if (original) Object.defineProperty(navigator, 'connection', original);
+      else Reflect.deleteProperty(navigator, 'connection');
+    }
+  });
+
+  it.each(['pause', 'hidden', 'pagehide', 'close'] as const)(
+    'checkpoints early listening on %s without stamping an idle position',
+    async (event) => {
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+      vi.stubGlobal('fetch', fetchMock);
+      const onOfflineProgress = vi.fn();
+      const { container, unmount } = render(
+        <AudioPlayer session={makeSession()} autoPlay={false} onClose={vi.fn()} onOfflineProgress={onOfflineProgress} />
+      );
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      fireEvent(window, new Event('pagehide'));
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      fireEvent.play(audio);
+      audio.currentTime = 1303;
+      if (event === 'pause') fireEvent.pause(audio);
+      else if (event === 'hidden') {
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+        fireEvent(document, new Event('visibilitychange'));
+      } else if (event === 'pagehide') fireEvent(window, new Event('pagehide'));
+      else unmount();
+
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('/api/player/session/sess-1/sync');
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        libraryItemId: 'item-1', currentTime: 1303, changedAt: expect.any(Number),
+      });
+      if (event !== 'pause') {
+        expect(init?.keepalive).toBe(true);
+        expect(onOfflineProgress).toHaveBeenCalledWith(expect.objectContaining({ currentTime: 1303 }));
+      }
+    }
+  );
+
+  it.each(['pause', 'close'] as const)('reports time listened on %s after seeking back to the last checkpoint', async (action) => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const controls = createRef<AudioPlayerControls>();
+    const { container, unmount } = render(
+      <AudioPlayer ref={controls} session={makeSession()} autoPlay={false} expanded onClose={vi.fn()} />
+    );
+    const audio = container.querySelector('audio')!;
+
+    try {
+      fireEvent.loadedMetadata(audio);
+      fireEvent.play(audio);
+      fireEvent.playing(audio);
+      clock.mockReturnValue(5000);
+      audio.currentTime = 1305;
+      fireEvent.timeUpdate(audio);
+      fireEvent.seeking(audio);
+      audio.currentTime = 1300;
+      fireEvent.seeked(audio);
+      fireEvent.timeUpdate(audio);
+      if (action === 'pause') fireEvent.pause(audio);
+      else await act(() => controls.current!.close());
+
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe(`/api/player/session/sess-1/${action === 'pause' ? 'sync' : 'close'}`);
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        currentTime: 1300, timeListened: 5, changedAt: expect.any(Number),
+      });
+    } finally {
+      unmount();
+      clock.mockRestore();
+    }
+  });
+
+  it.each([false, true])('journals an interrupted session close (online: %s)', async (online) => {
+    const connectivity = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online);
+    const fetchMock = vi.fn(async (_url: string) => Response.json({}, { status: 502 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const controls = createRef<AudioPlayerControls>();
+    const onOfflineClose = vi.fn();
+    const { container, unmount } = render(
+      <AudioPlayer ref={controls} session={makeSession()} autoPlay={false}
+        onClose={vi.fn()} onOfflineClose={onOfflineClose} />
+    );
+    const audio = container.querySelector('audio')!;
+
+    try {
+      fireEvent.loadedMetadata(audio);
+      fireEvent.play(audio);
+      audio.currentTime = 1325;
+      await act(() => controls.current!.close());
+
+      expect(fetchMock).toHaveBeenCalledTimes(online ? 1 : 0);
+      expect(onOfflineClose).toHaveBeenCalledWith({
+        sessionId: 'sess-1', libraryItemId: 'item-1', timestamp: expect.any(Number),
+        checkpoint: { currentTime: 1325, duration: 3600, timeListened: 0 },
+      });
+    } finally {
+      unmount();
+      connectivity.mockRestore();
+    }
+  });
+
+  it('reports five seconds of listening after a minute of buffering', () => {
+    const clock = vi.spyOn(performance, 'now');
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      clock.mockReturnValue(0);
+      const { container, unmount } = render(
+        <AudioPlayer session={makeSession()} autoPlay={false} onClose={vi.fn()} />
+      );
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      fireEvent.play(audio);
+      fireEvent.waiting(audio);
+
+      clock.mockReturnValue(60_000);
+      fireEvent.playing(audio);
+      clock.mockReturnValue(65_000);
+      audio.currentTime = 1305;
+      fireEvent.pause(audio);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+        currentTime: 1305,
+        timeListened: 5,
+      });
+      unmount();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('reports elapsed listening across speed and track changes, with no time for paused jumps', () => {
+    const clock = vi.spyOn(performance, 'now');
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const session = makeSession();
+    const [firstTrack] = session.tracks;
+    session.tracks = [
+      { ...firstTrack, duration: 1810 },
+      { ...firstTrack, index: 1, ino: 'ino-2', startOffset: 1810, duration: 1790, streamUrl: '/second.mp3' },
+    ];
+    const onBookEnded = vi.fn();
+
+    try {
+      clock.mockReturnValue(0);
+      const { container, unmount } = render(
+        <AudioPlayer session={session} autoPlay={false} expanded onClose={vi.fn()} onBookEnded={onBookEnded} />
+      );
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      clock.mockReturnValue(20_000);
+      fireEvent.click(screen.getByRole('button', { name: /previous chapter/i }));
+      clock.mockReturnValue(40_000);
+      fireEvent.change(screen.getByLabelText(/book progress/i), { target: { value: '1800' } });
+
+      fireEvent.play(audio);
+      fireEvent.playing(audio);
+      clock.mockReturnValue(42_000);
+      audio.currentTime = 1802;
+      fireEvent.timeUpdate(audio);
+      fireEvent.click(screen.getByRole('button', { name: /1x Speed/i }));
+      fireEvent.click(screen.getByRole('button', { name: '2x' }));
+      expect(audio.playbackRate).toBe(2);
+      clock.mockReturnValue(46_000);
+      audio.currentTime = 1810;
+      fireEvent.timeUpdate(audio);
+      fireEvent.ended(audio);
+
+      expect(onBookEnded).not.toHaveBeenCalled();
+      expect(audio.getAttribute('src')).toBe('/second.mp3');
+      clock.mockReturnValue(76_000);
+      fireEvent.loadedMetadata(audio);
+      fireEvent.play(audio);
+      fireEvent.playing(audio);
+      clock.mockReturnValue(79_000);
+      audio.currentTime = 6;
+      fireEvent.pause(audio);
+      const reports = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+
+      expect(reports).toEqual([
+        expect.objectContaining({ currentTime: 1200, timeListened: 0 }),
+        expect.objectContaining({ currentTime: 1800, timeListened: 0 }),
+        expect.objectContaining({ currentTime: 1816, timeListened: 9 }),
+      ]);
+      unmount();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('excludes time spent seeking during playback from consecutive progress reports', () => {
+    const clock = vi.spyOn(performance, 'now');
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      clock.mockReturnValue(0);
+      const { container, unmount } = render(
+        <AudioPlayer session={makeSession()} autoPlay={false} expanded onClose={vi.fn()} />
+      );
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      vi.spyOn(audio, 'paused', 'get').mockReturnValue(false);
+      vi.spyOn(audio, 'readyState', 'get').mockReturnValue(HTMLMediaElement.HAVE_FUTURE_DATA);
+      fireEvent.play(audio);
+      fireEvent.playing(audio);
+
+      clock.mockReturnValue(4_000);
+      fireEvent.change(screen.getByLabelText(/book progress/i), { target: { value: '1500' } });
+      fireEvent.seeking(audio);
+
+      clock.mockReturnValue(14_000);
+      fireEvent.seeked(audio);
+      clock.mockReturnValue(17_000);
+      audio.currentTime = 1503;
+      fireEvent(window, new Event('pagehide'));
+
+      clock.mockReturnValue(19_000);
+      audio.currentTime = 1505;
+      fireEvent.pause(audio);
+
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+        expect.objectContaining({ currentTime: 1500, timeListened: 4 }),
+        expect.objectContaining({ currentTime: 1503, timeListened: 3 }),
+        expect.objectContaining({ currentTime: 1505, timeListened: 2 }),
+      ]);
+      unmount();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('applies cover-art ambient accents and supports chapter + book scrubbing, configured skips, and chapter stepping', async () => {
     vi.stubGlobal(
       'fetch',

@@ -61,34 +61,42 @@ export class SpokarrHttpError extends Error {
   }
 }
 
-export class SpokarrClient {
+class SpokarrSession {
   private sessionCookie: string | null = null;
   private loginPromise: Promise<void> | null = null;
 
   constructor(
     private readonly baseUrl: string,
     private readonly adminUser: string,
-    private readonly adminPass: string
+    private readonly adminPass: string,
+    private readonly timeoutMs: number
   ) {}
 
-  private async ensureSession(force = false): Promise<void> {
-    if (this.sessionCookie && !force) return;
+  matches(baseUrl: string, adminUser: string, adminPass: string): boolean {
+    return this.baseUrl === baseUrl && this.adminUser === adminUser && this.adminPass === adminPass;
+  }
+
+  private async ensureSession(signal: AbortSignal): Promise<void> {
+    if (this.sessionCookie) return;
     if (this.loginPromise) return this.loginPromise;
 
     this.loginPromise = (async () => {
-      if (!this.adminUser || !this.adminPass) {
-        throw new Error('SPOKARR_ADMIN_USER / SPOKARR_ADMIN_PASS not configured');
+      if (!this.baseUrl || !this.adminUser || !this.adminPass) {
+        throw new Error('The Spokarr connection is not configured.');
       }
       const res = await fetch(`${this.baseUrl}/api/auth/login`, {
         method: 'POST',
+        redirect: 'manual',
+        signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: this.adminUser,
           password: this.adminPass,
         }),
       });
+      void res.body?.cancel().catch(() => {});
       if (!res.ok) {
-        throw new Error(`Spokarr admin login failed (${res.status})`);
+        throw new SpokarrHttpError(res.status, `Spokarr service login failed (${res.status})`);
       }
       const setCookie = res.headers.getSetCookie?.() ?? [];
       const rawCookie =
@@ -107,12 +115,13 @@ export class SpokarrClient {
     return this.loginPromise;
   }
 
-  private async request<T>(
+  async request<T>(
     path: string,
     init: RequestInit = {},
+    signal = AbortSignal.timeout(this.timeoutMs),
     retried = false
   ): Promise<T> {
-    await this.ensureSession(false);
+    await this.ensureSession(signal);
     const headers: Record<string, string> = {
       Cookie: this.sessionCookie ?? '',
       ...(init.headers as Record<string, string> | undefined),
@@ -123,22 +132,46 @@ export class SpokarrClient {
 
     const res = await fetch(`${this.baseUrl}${path}`, {
       ...init,
+      redirect: 'manual',
+      signal,
       headers,
     });
 
-    if (res.status === 401 && !retried) {
-      await this.ensureSession(true);
-      return this.request<T>(path, init, true);
-    }
+    if (res.ok) return (await res.json()) as T;
 
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new SpokarrHttpError(
-        res.status,
-        `Spokarr ${path} failed (${res.status}): ${body}`
-      );
+    void res.body?.cancel().catch(() => {});
+    if (res.status === 401 && !retried) {
+      if (this.sessionCookie === headers.Cookie) this.sessionCookie = null;
+      return this.request<T>(path, init, signal, true);
     }
-    return (await res.json()) as T;
+    throw new SpokarrHttpError(res.status, `Spokarr API request failed (${res.status})`);
+  }
+
+  getBook(asin: string): Promise<SpokarrBook & { request?: SpokarrRequest | null }> {
+    return this.request(`/api/book/${encodeURIComponent(asin)}`);
+  }
+
+  getRequests(): Promise<SpokarrRequest[]> {
+    return this.request('/api/requests');
+  }
+}
+
+export class SpokarrClient {
+  private session: SpokarrSession;
+
+  constructor(
+    baseUrl: string,
+    adminUser: string,
+    adminPass: string,
+    private readonly timeoutMs = 15_000,
+  ) {
+    this.session = new SpokarrSession(baseUrl, adminUser, adminPass, timeoutMs);
+  }
+
+  setConnection(baseUrl: string, adminUser: string, adminPass: string): void {
+    if (!this.session.matches(baseUrl, adminUser, adminPass)) {
+      this.session = new SpokarrSession(baseUrl, adminUser, adminPass, this.timeoutMs);
+    }
   }
 
   async search(
@@ -155,23 +188,22 @@ export class SpokarrClient {
     if (options?.genre) {
       params.set('genre', options.genre);
     }
-    return this.request<SpokarrBook[]>(`/api/search?${params.toString()}`);
+    return this.session.request<SpokarrBook[]>(`/api/search?${params.toString()}`);
   }
 
   async discover(): Promise<SpokarrDiscoverRow[]> {
-    return this.request<SpokarrDiscoverRow[]>('/api/discover');
+    return this.session.request<SpokarrDiscoverRow[]>('/api/discover');
   }
 
   async getBook(asin: string): Promise<SpokarrBook & { request?: SpokarrRequest | null }> {
-    return this.request<SpokarrBook & { request?: SpokarrRequest | null }>(
-      `/api/book/${encodeURIComponent(asin)}`
-    );
+    return this.session.getBook(asin);
   }
 
   async createAndApproveRequest(asin: string): Promise<SpokarrRequest> {
+    const session = this.session;
     let req: SpokarrRequest | undefined;
     try {
-      req = await this.request<SpokarrRequest>('/api/requests', {
+      req = await session.request<SpokarrRequest>('/api/requests', {
         method: 'POST',
         body: JSON.stringify({ asin }),
       });
@@ -179,7 +211,7 @@ export class SpokarrClient {
       if (!(err instanceof SpokarrHttpError && err.status === 409)) {
         throw err;
       }
-      const bookInfo = await this.getBook(asin);
+      const bookInfo = await session.getBook(asin);
       if (bookInfo.request) {
         req = bookInfo.request;
       } else if (bookInfo.status?.state === 'available') {
@@ -191,7 +223,7 @@ export class SpokarrClient {
           absId: bookInfo.status.absId ?? null,
         };
       } else {
-        const existing = (await this.getRequests()).find(
+        const existing = (await session.getRequests()).find(
           (r) => r.asin === asin
         );
         if (!existing) {
@@ -202,7 +234,7 @@ export class SpokarrClient {
     }
 
     if (req.status === 'pending') {
-      return this.request<SpokarrRequest>(
+      return session.request<SpokarrRequest>(
         `/api/requests/${encodeURIComponent(req.id)}/approve`,
         {
           method: 'POST',
@@ -214,6 +246,6 @@ export class SpokarrClient {
   }
 
   async getRequests(): Promise<SpokarrRequest[]> {
-    return this.request<SpokarrRequest[]>('/api/requests');
+    return this.session.getRequests();
   }
 }

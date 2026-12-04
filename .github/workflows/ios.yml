@@ -1,0 +1,103 @@
+name: iPhone build
+
+on:
+  push:
+    paths:
+      - 'ios/**'
+      - 'shared/**'
+      - 'web/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.base.json'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'shared/**'
+      - 'web/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.base.json'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Verify native offline downloads and progress reconciliation
+        run: |
+          swiftc ios/AudioStream/Pairing.swift ios/AudioStream/Downloads.swift \
+            ios/AudioStream/ProgressJournal.swift ios/tests/OfflineSupportTests.swift \
+            -o "$RUNNER_TEMP/audiostream-offline-tests"
+          "$RUNNER_TEMP/audiostream-offline-tests"
+      - name: Verify native listening time
+        run: |
+          swiftc ios/AudioStream/ListeningTime.swift ios/tests/ListeningTimeTests.swift \
+            -o "$RUNNER_TEMP/audiostream-listening-tests"
+          "$RUNNER_TEMP/audiostream-listening-tests"
+      - name: Build unsigned iPhone simulator app
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/AudioStream.xcodeproj -scheme AudioStream \
+            -sdk iphonesimulator -configuration Debug -derivedDataPath "$RUNNER_TEMP/audiostream" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Package simulator app
+        run: |
+          app="$RUNNER_TEMP/audiostream/Build/Products/Debug-iphonesimulator/AudioStream.app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/AudioStream-iPhone-Simulator.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AudioStream-iPhone-Simulator
+          path: ${{ runner.temp }}/AudioStream-iPhone-Simulator.zip
+          if-no-files-found: error
+      - name: Build unsigned iPhone device app
+        run: |
+          xcodebuild -project ios/AudioStream.xcodeproj -scheme AudioStream \
+            -sdk iphoneos -configuration Release -derivedDataPath "$RUNNER_TEMP/audiostream" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Package unsigned IPA for sideload signing
+        run: |
+          app="$RUNNER_TEMP/audiostream/Build/Products/Release-iphoneos/AudioStream.app"
+          package="$RUNNER_TEMP/audiostream-ipa"
+          mkdir -p "$package/Payload"
+          ditto "$app" "$package/Payload/AudioStream.app"
+          cd "$package"
+          /usr/bin/zip -qry "$RUNNER_TEMP/AudioStream-iPhone-Unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AudioStream-iPhone-Unsigned
+          path: ${{ runner.temp }}/AudioStream-iPhone-Unsigned.ipa
+          if-no-files-found: error
+      - name: Verify the app launches in the iPhone simulator
+        timeout-minutes: 8
+        run: |
+          device=$(xcrun simctl list devices available --json | jq -er '
+            [.devices[][] | select(.name | startswith("iPhone"))] | first | .udid')
+          xcrun simctl boot "$device"
+          booted=false
+          for attempt in {1..45}; do
+            if xcrun simctl spawn "$device" launchctl print system >/dev/null 2>&1; then
+              booted=true
+              break
+            fi
+            sleep 2
+          done
+          test "$booted" = true
+          app="$RUNNER_TEMP/audiostream/Build/Products/Debug-iphonesimulator/AudioStream.app"
+          xcrun simctl install "$device" "$app"
+          xcrun simctl launch "$device" app.audiostream.listener
+          sleep 2
+          xcrun simctl spawn "$device" launchctl list | awk '
+            /UIKitApplication:app[.]audiostream[.]listener/ && $1 ~ /^[0-9]+$/ { running=1 }
+            END { exit !running }'

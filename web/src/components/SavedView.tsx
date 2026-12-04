@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Bookmark,
@@ -24,11 +25,11 @@ interface SavedViewProps {
   items: SavedBook[];
   queue?: PlayQueueItem[];
   downloads?: OfflineDownloadRecord[];
-  onSelectBook: (book: CatalogBook) => void;
-  onPlayLibraryItem: (itemId: string) => void;
+  onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
+  onPlayLibraryItem: (itemId: string, preferDownload?: boolean) => void;
   onToggleSave: (book: CatalogBook) => void;
   onDismissGrab: (item: SavedBook, job: GrabJob) => void;
-  onSelectQueueItem?: (item: PlayQueueItem) => void;
+  onSelectQueueItem?: (item: PlayQueueItem, launcher: HTMLButtonElement) => void;
   onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
   onRemoveFromQueue?: (bookId: string) => void;
   onClearQueue?: () => void;
@@ -87,6 +88,35 @@ export function SavedView({
   onClearQueue,
   onRemoveDownload,
 }: SavedViewProps) {
+  const [shellReady, setShellReady] = useState(false);
+
+  useEffect(() => {
+    const worker = navigator.serviceWorker;
+    if (!worker) return;
+
+    let replyPort: MessagePort | undefined;
+    function checkShell() {
+      replyPort?.close();
+      setShellReady(false);
+      if (!worker.controller) return;
+
+      const channel = new MessageChannel();
+      replyPort = channel.port1;
+      channel.port1.onmessage = (event) => {
+        setShellReady(event.data === true);
+        channel.port1.close();
+      };
+      worker.controller.postMessage('audiostream:shell-ready', [channel.port2]);
+    }
+
+    worker.addEventListener('controllerchange', checkShell);
+    checkShell();
+    return () => {
+      worker.removeEventListener('controllerchange', checkShell);
+      replyPort?.close();
+    };
+  }, []);
+
   const grabItems = items.filter((item) => item.unstartedGrab !== null);
   const bookmarkedItems = items.filter((item) => item.isBookmarked);
 
@@ -117,7 +147,7 @@ export function SavedView({
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => onSelectBook(item.book)}
+                      onClick={(event) => onSelectBook(item.book, event.currentTarget)}
                       className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                     >
                       <img
@@ -249,7 +279,7 @@ export function SavedView({
               >
                 <button
                   type="button"
-                  onClick={() => onSelectBook(item.book)}
+                  onClick={(event) => onSelectBook(item.book, event.currentTarget)}
                   className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                 >
                   <img
@@ -316,7 +346,7 @@ export function SavedView({
               >
                 <button
                   type="button"
-                  onClick={() => onSelectBook(dl.book)}
+                  onClick={(event) => onSelectBook(dl.book, event.currentTarget)}
                   className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                 >
                   <img
@@ -336,15 +366,15 @@ export function SavedView({
                     <p className="text-xs text-[var(--text-secondary)] truncate">
                       {dl.book.authors.join(', ') || dl.session.authorName}
                     </p>
-                    <p className="text-[11px] text-emerald-500 font-medium mt-0.5">
-                      Offline ready · {formatBytes(dl.totalBytes)}
+                    <p className={`text-[11px] font-medium mt-0.5 ${shellReady ? 'text-emerald-500' : 'text-[var(--text-secondary)]'}`}>
+                      {shellReady ? 'Offline ready' : 'Downloaded'} · {formatBytes(dl.totalBytes)}
                     </p>
                   </div>
                 </button>
                 <button
                   type="button"
-                  onClick={() => onPlayLibraryItem(dl.libraryItemId)}
-                  aria-label={`Play ${dl.book.title} offline`}
+                  onClick={() => onPlayLibraryItem(dl.libraryItemId, true)}
+                  aria-label={`Play ${dl.book.title}${shellReady ? ' offline' : ''}`}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-contrast)] px-3 py-2 text-xs font-bold shadow cursor-pointer shrink-0 hover:opacity-90"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />

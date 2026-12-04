@@ -6,6 +6,7 @@ import { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
+import { PushbulletAlerts } from '../services/pushbullet.js';
 
 function makeTestConfig(): AppConfig {
   return {
@@ -194,6 +195,64 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     expect(sseRes.body).toContain('"libraryItemId":"abs-holly-1"');
   });
 
+  it('keeps polling Part 1 when a later part cannot be submitted', async () => {
+    const config = makeTestConfig();
+    const primaryAsin = 'B000000001';
+    const secondaryAsin = 'B000000002';
+    const primaryRequest = {
+      id: 'req-part-1',
+      asin: primaryAsin,
+      status: 'available' as const,
+      progress: 100,
+      absId: 'abs-part-1',
+    };
+    const createAndApproveRequest = vi.fn(async (asin: string) => {
+      if (asin === secondaryAsin) throw new Error('Spokarr unavailable for Part 2');
+      return primaryRequest;
+    });
+    const getBook = vi.fn(async () => ({
+      title: 'Multipart Audiobook',
+      request: primaryRequest,
+    }));
+    const sendAlert = vi.spyOn(PushbulletAlerts.prototype, 'send').mockResolvedValue();
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      spokarr: { createAndApproveRequest, getBook } as unknown as SpokarrClient,
+      abs: {} as AbsClient,
+      grabPollIntervalMs: 10,
+    });
+    apps.push(app);
+
+    const cookie = authCookie(config);
+    const grabRes = await app.inject({
+      method: 'POST',
+      url: '/api/jobs/grab',
+      headers: { cookie },
+      payload: { title: 'Multipart Audiobook', asins: [primaryAsin, secondaryAsin] },
+    });
+    expect(grabRes.statusCode).toBe(200);
+    const { job } = grabRes.json();
+
+    await vi.waitFor(async () => {
+      const status = await app.inject({
+        method: 'GET',
+        url: `/api/jobs/${job.id}`,
+        headers: { cookie },
+      });
+      expect(status.json().job).toMatchObject({
+        status: 'ready',
+        libraryItemId: 'abs-part-1',
+      });
+    });
+    expect(createAndApproveRequest.mock.calls).toEqual([[primaryAsin], [secondaryAsin]]);
+    expect(getBook.mock.calls).toEqual([[primaryAsin]]);
+    expect(sendAlert).toHaveBeenCalledExactlyOnceWith(
+      'AudioStream Grab Error: Multipart Audiobook',
+      expect.stringContaining(`(ASIN: ${secondaryAsin})`)
+    );
+  });
+
   it('rehydrates grab state on a fresh server instance via GET /api/jobs/:id and SSE when BFF restarts mid-import', async () => {
     const config = makeTestConfig();
 
@@ -373,7 +432,8 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       'token-alice-id',
       'B003C26RG4',
       "Sheepfarmer's Daughter",
-      ['Elizabeth Moon']
+      ['Elizabeth Moon'],
+      false
     );
   });
 

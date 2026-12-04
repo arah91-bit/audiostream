@@ -1,0 +1,31 @@
+name: Publish Docker image
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  publish:
+    if: github.repository == 'arah91-bit/audiostream'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build pinned image
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          image="ghcr.io/arah91-bit/audiostream:$GITHUB_REF_NAME"
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$(docker compose config --images)" = "$image"
+          docker build --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" .
+      - name: Verify fresh Compose installation
+        run: scripts/smoke-compose.sh
+      - name: Publish verified image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "ghcr.io/arah91-bit/audiostream:$GITHUB_REF_NAME"

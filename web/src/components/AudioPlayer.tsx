@@ -1,3 +1,4 @@
+import type HlsClient from 'hls.js';
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import {
   Bookmark,
@@ -36,7 +37,9 @@ import {
   getFallbackAmbientAccent,
   type AmbientAccent,
 } from '../ambientColor';
+import { writeOfflinePlaybackPosition, type DeferredPlaybackClose } from '../offline/offlineStore';
 import { api, formatTimestamp } from '../api';
+import { nativeListener, iosListener, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from '../androidListener';
 import { PlayQueueList } from './PlayQueueList';
 
 export interface ActivePlaybackState {
@@ -47,6 +50,17 @@ export interface ActivePlaybackState {
 
 export interface AudioPlayerControls {
   resume: () => void;
+  close: () => Promise<void>;
+  applyPosition: (libraryItemId: string, currentTime: number, rejectedAt: number) => void;
+}
+
+interface PlaybackCheckpoint {
+  libraryItemId: string;
+  sessionId: string;
+  currentTime: number;
+  timeListened: number;
+  duration: number;
+  timestamp: number;
 }
 
 interface Props {
@@ -64,7 +78,7 @@ interface Props {
   onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
   onRemoveFromQueue?: (bookId: string) => void;
   onClearQueue?: () => void;
-  onSelectQueueItem?: (item: PlayQueueItem) => void;
+  onSelectQueueItem?: (item: PlayQueueItem, launcher: HTMLButtonElement) => void;
   onNearEnd?: (info: { globalTime: number; duration: number }) => void;
   onBookEnded?: () => void;
   onSelectAuthor?: (author: string) => void;
@@ -73,13 +87,8 @@ interface Props {
   downloading?: boolean;
   downloadProgress?: number;
   onDownload?: (libraryItemId: string) => void;
-  onOfflineProgress?: (info: {
-    libraryItemId: string;
-    sessionId: string;
-    currentTime: number;
-    timeListened: number;
-    duration: number;
-  }) => void;
+  onOfflineProgress?: (info: PlaybackCheckpoint) => void;
+  onOfflineClose?: (info: DeferredPlaybackClose) => void;
 }
 
 const MAX_PLAYBACK_SPEED = 3.5;
@@ -142,6 +151,11 @@ function PlayerSheet({
   );
 }
 
+function trackIndexAt(tracks: AudioTrack[], time: number) {
+  const index = tracks.findIndex((track) => time >= track.startOffset && time < track.startOffset + track.duration);
+  return index >= 0 ? index : Math.max(0, tracks.length - 1);
+}
+
 export function AudioPlayer({
   ref,
   listenerId,
@@ -167,8 +181,12 @@ export function AudioPlayer({
   downloadProgress = 0,
   onDownload,
   onOfflineProgress,
+  onOfflineClose,
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const native = nativeListener;
+  const nativeFinished = useRef(false);
+  const updateNative = useRef<(state: AndroidPlayback) => void>(() => {});
   const minimizeButton = useRef<HTMLButtonElement>(null);
   const miniLauncher = useRef<HTMLButtonElement>(null);
   const wasExpanded = useRef(false);
@@ -202,7 +220,11 @@ export function AudioPlayer({
   const [showSleepPicker, setShowSleepPicker] = useState(false);
   const [controlsLocked, setControlsLocked] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
+  const [activeTrackIndex, setActiveTrackIndex] = useState(() =>
+    trackIndexAt(session.tracks, session.currentTime)
+  );
   const [globalTime, setGlobalTime] = useState(session.currentTime);
   const defaultSpeed = preferences?.defaultSpeed ?? 1;
   const speedKey = listenerId
@@ -223,10 +245,18 @@ export function AudioPlayer({
     getFallbackAmbientAccent(session.coverUrl)
   );
 
-  const lastSyncTimeRef = useRef(Date.now());
+  const listeningStartedAt = useRef<number | null>(null);
+  const unreportedListeningMs = useRef(0);
   const pendingSeekRef = useRef<number | null>(null);
+  const lastReportedPosition = useRef(session.currentTime);
+  const latestChangeAt = useRef(0);
   const currentChapterButton = useRef<HTMLButtonElement>(null);
-  const syncLatestRef = useRef<() => void>(() => {});
+  const syncLatestRef = useRef<(keepalive?: boolean, audio?: HTMLAudioElement | null) => void>(() => {});
+  const observedPosition = useRef({ time: session.currentTime, timestamp: 0 });
+  const isPlaying = useRef(false);
+  const pendingUpload = useRef<PlaybackCheckpoint | null>(null);
+  const lastUpload = useRef<Promise<void> | null>(null);
+  const closing = useRef<Promise<void> | null>(null);
 
   function saveBookSpeed(value: number | null) {
     if (!speedKey) return;
@@ -347,15 +377,6 @@ export function AudioPlayer({
     }
   };
 
-  const activeTrackIndex = useMemo(() => {
-    const idx = session.tracks.findIndex(
-      (t) =>
-        globalTime >= t.startOffset &&
-        globalTime < t.startOffset + t.duration
-    );
-    return idx >= 0 ? idx : Math.max(0, session.tracks.length - 1);
-  }, [globalTime, session.tracks]);
-
   const activeTrack: AudioTrack | undefined = session.tracks[activeTrackIndex];
 
   const activeChapterIndex = useMemo(() => {
@@ -399,58 +420,160 @@ export function AudioPlayer({
     return [];
   }, [session.series, session.seriesName]);
 
-  function syncProgress(time: number) {
-    const now = Date.now();
-    const listened = Math.max(0, (now - lastSyncTimeRef.current) / 1000);
-    lastSyncTimeRef.current = now;
-    const isOffline =
-      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-      session.sessionId.startsWith('offline-');
-
-    if (isOffline) {
-      onOfflineProgress?.({
-        libraryItemId: session.libraryItemId,
-        sessionId: session.sessionId,
-        currentTime: time,
-        timeListened: listened,
-        duration: session.duration,
-      });
-      return;
-    }
-
-    void api
-      .syncSession(session.sessionId, time, listened, session.duration)
-      .catch(() => {
-        onOfflineProgress?.({
-          libraryItemId: session.libraryItemId,
-          sessionId: session.sessionId,
-          currentTime: time,
-          timeListened: listened,
-          duration: session.duration,
-        });
-      });
+  function observePosition(time: number) {
+    if (time === observedPosition.current.time) return;
+    const timestamp = Math.max(Date.now(), observedPosition.current.timestamp + 1, latestChangeAt.current + 1);
+    observedPosition.current = { time, timestamp };
   }
 
-  function seekToGlobal(targetTime: number) {
-    const clamped = Math.max(0, Math.min(session.duration, targetTime));
-    const targetIdx = session.tracks.findIndex(
-      (t) => clamped >= t.startOffset && clamped < t.startOffset + t.duration
-    );
-    const track =
-      session.tracks[targetIdx >= 0 ? targetIdx : session.tracks.length - 1];
-    setGlobalTime(clamped);
-    if (audioRef.current && track) {
-      const localTime = Math.max(0, clamped - track.startOffset);
-      if (track.ino === activeTrack?.ino) {
-        audioRef.current.currentTime = localTime;
+  function startListening() {
+    listeningStartedAt.current ??= performance.now();
+  }
+
+  function stopListening() {
+    if (listeningStartedAt.current === null) return;
+    unreportedListeningMs.current += performance.now() - listeningStartedAt.current;
+    listeningStartedAt.current = null;
+  }
+
+  function takeListeningSeconds() {
+    if (listeningStartedAt.current !== null) {
+      const now = performance.now();
+      unreportedListeningMs.current += now - listeningStartedAt.current;
+      listeningStartedAt.current = now;
+    }
+    const seconds = unreportedListeningMs.current / 1000;
+    unreportedListeningMs.current = 0;
+    return seconds;
+  }
+
+  function takeCheckpoint(time: number): PlaybackCheckpoint | undefined {
+    const timeListened = takeListeningSeconds();
+    if (time === lastReportedPosition.current && timeListened <= 0) return undefined;
+
+    const timestamp = observedPosition.current.timestamp > latestChangeAt.current
+      ? observedPosition.current.timestamp
+      : Math.max(Date.now(), latestChangeAt.current + 1);
+    observedPosition.current = { time, timestamp };
+    lastReportedPosition.current = time;
+    latestChangeAt.current = timestamp;
+    return {
+      libraryItemId: session.libraryItemId,
+      sessionId: session.sessionId,
+      currentTime: time,
+      timeListened,
+      duration: session.duration,
+      timestamp,
+    };
+  }
+
+  function syncProgress(time: number, keepalive = false) {
+    if (native || closing.current) return;
+    const info = takeCheckpoint(time);
+    if (!info) {
+      if (keepalive && pendingUpload.current) onOfflineProgress?.(pendingUpload.current);
+      return;
+    }
+    const { timestamp } = info;
+    if (keepalive || navigator.onLine === false) onOfflineProgress?.(info);
+    if (navigator.onLine === false) return;
+
+    pendingUpload.current = info;
+    const upload = session.sessionId.startsWith('offline-')
+      ? api.syncItemProgress(session.libraryItemId, time, session.duration, timestamp, listenerId, keepalive)
+      : api.syncSession(session.sessionId, time, info.timeListened, session.duration, {
+        libraryItemId: session.libraryItemId, changedAt: timestamp, listenerId, keepalive,
+      });
+    lastUpload.current = upload.then((result) => {
+      if (!result.position || result.changedAt === undefined) return;
+      const { currentTime, lastUpdate } = result.position;
+      if (listenerId && isDownloaded) {
+        void writeOfflinePlaybackPosition(listenerId, session.libraryItemId, {
+          currentTime, lastUpdate, changedAt: result.changedAt,
+        });
+      }
+      if (!closing.current && result.applied === false && observedPosition.current.timestamp === timestamp) {
+        lastReportedPosition.current = currentTime;
+        seekToGlobal(currentTime, false);
+      }
+    }).catch(() => { if (!keepalive) onOfflineProgress?.(info); }).finally(() => {
+      if (pendingUpload.current === info) pendingUpload.current = null;
+    });
+  }
+
+  function captureLatestPosition(audio = audioRef.current) {
+    if (isPlaying.current && audio && activeTrack && pendingSeekRef.current === null) {
+      observePosition(activeTrack.startOffset + audio.currentTime);
+    }
+    return observedPosition.current;
+  }
+
+  function closePlayback() {
+    if (closing.current) return closing.current;
+    if (native) return Promise.resolve();
+    const { time } = captureLatestPosition();
+    stopListening();
+    if (session.sessionId.startsWith('offline-')) {
+      syncProgress(time, true);
+      closing.current = Promise.resolve();
+    } else {
+      const latest = takeCheckpoint(time);
+      const { sessionId, libraryItemId } = session;
+      const checkpoint = latest && {
+        currentTime: latest.currentTime, timeListened: latest.timeListened, duration: latest.duration,
+      };
+      const timestamp = latest?.timestamp ?? Date.now();
+      const deferClose = () => onOfflineClose?.({ sessionId, libraryItemId, timestamp, checkpoint });
+      if (navigator.onLine === false) {
+        deferClose();
+        closing.current = Promise.resolve();
       } else {
-        pendingSeekRef.current = localTime;
+        closing.current = Promise.resolve(lastUpload.current).then(async () => {
+          try {
+            await api.closeSession(sessionId, listenerId, checkpoint && {
+              ...checkpoint, libraryItemId, changedAt: timestamp,
+            });
+          } catch {
+            deferClose();
+          }
+        });
       }
     }
-    syncProgress(clamped);
+    isPlaying.current = false;
+    audioRef.current?.pause();
+    return closing.current;
+  }
+
+  function seekToGlobal(targetTime: number, report = true) {
+    const clamped = Math.max(0, Math.min(session.duration, targetTime));
+    const targetIdx = trackIndexAt(session.tracks, clamped);
+    const track = session.tracks[targetIdx];
+    setActiveTrackIndex(targetIdx);
+    setGlobalTime(clamped);
+    native?.control(session.libraryItemId, 'seek', clamped);
+    if (audioRef.current && track) {
+      const localTime = Math.max(0, clamped - track.startOffset);
+      if (track.ino !== activeTrack?.ino || (session.playbackMethod === 'hls' && audioRef.current.readyState === 0)) {
+        stopListening();
+        pendingSeekRef.current = localTime;
+      } else if (audioRef.current.currentTime !== localTime) {
+        stopListening();
+        audioRef.current.currentTime = localTime;
+      }
+    }
+    if (report) {
+      observePosition(clamped);
+      syncProgress(clamped);
+    } else {
+      observedPosition.current = { time: clamped, timestamp: latestChangeAt.current };
+    }
   }
 
   async function resume() {
+    if (native) {
+      native.control(session.libraryItemId, 'play', 0);
+      return;
+    }
     if (!audioRef.current?.paused) return;
     try {
       await audioRef.current.play();
@@ -460,54 +583,143 @@ export function AudioPlayer({
     }
   }
 
-  useImperativeHandle(ref, () => ({ resume: () => void resume() }), []);
+  useImperativeHandle(ref, () => ({
+    resume: () => void resume(),
+    close: closePlayback,
+    applyPosition: (libraryItemId, currentTime, rejectedAt) => {
+      if (libraryItemId !== session.libraryItemId || observedPosition.current.timestamp > rejectedAt) return;
+      lastReportedPosition.current = currentTime;
+      seekToGlobal(currentTime, false);
+    },
+  }));
 
   async function togglePlay() {
+    if (native) {
+      native.control(session.libraryItemId, playing ? 'pause' : 'play', 0);
+      return;
+    }
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
       await resume();
     } else {
       audio.pause();
-      syncProgress(globalTime);
     }
   }
 
   // Initialize playback when session changes
   useEffect(() => {
     setGlobalTime(session.currentTime);
+    const initialTrackIndex = trackIndexAt(session.tracks, session.currentTime);
+    setActiveTrackIndex(initialTrackIndex);
+    lastReportedPosition.current = session.currentTime;
+    observedPosition.current = { time: session.currentTime, timestamp: 0 };
+    latestChangeAt.current = 0;
+    pendingUpload.current = null;
+    lastUpload.current = null;
+    closing.current = null;
+    isPlaying.current = false;
     setControlsLocked(false);
-    lastSyncTimeRef.current = Date.now();
+    listeningStartedAt.current = null;
+    unreportedListeningMs.current = 0;
+    setPlaybackError(null);
+    if (native) {
+      nativeFinished.current = false;
+      if (iosListener) iosListener.openSession(session, autoPlay);
+      else native.openBook(session.libraryItemId, session.title, autoPlay, !session.sessionId.startsWith('offline-'));
+      native.control(session.libraryItemId, 'speed', speed);
+      return;
+    }
     const audio = audioRef.current;
-    if (!audio || !activeTrack) return;
+    const track = session.tracks[initialTrackIndex];
+    if (!audio || !track) return;
 
-    const initialLocal = Math.max(
-      0,
-      session.currentTime - activeTrack.startOffset
-    );
+    const initialLocal = Math.max(0, session.currentTime - track.startOffset);
     pendingSeekRef.current = initialLocal;
     audio.playbackRate = speed;
 
-    if (autoPlay) {
-      audio
-        .play()
-        .then(() => setNeedsTapToPlay(false))
-        .catch(() => setNeedsTapToPlay(true));
-    } else {
-      audio.pause();
-      setPlaying(false);
-      setNeedsTapToPlay(false);
+    let cancelled = false;
+    const startPlayback = () => {
+      if (autoPlay) {
+        audio.play()
+          .then(() => { if (!cancelled) setNeedsTapToPlay(false); })
+          .catch(() => { if (!cancelled) setNeedsTapToPlay(true); });
+      } else {
+        audio.pause();
+        setPlaying(false);
+        setNeedsTapToPlay(false);
+      }
+    };
+    if (session.playbackMethod !== 'hls') {
+      startPlayback();
+      return () => { cancelled = true; };
     }
+
+    let hls: HlsClient | undefined;
+    let nativeHls = false;
+    const startNativeHls = () => {
+      if (!audio.canPlayType('application/vnd.apple.mpegurl')) return false;
+      nativeHls = true;
+      audio.src = track.streamUrl;
+      startPlayback();
+      return true;
+    };
+    const failStream = () => {
+      if (cancelled) return;
+      stopListening();
+      setPlaybackError('Audiobookshelf streaming could not start or was interrupted.');
+    };
+    void import('hls.js').then(({ default: Hls }) => {
+      if (cancelled) return;
+      if (!Hls.isSupported()) {
+        if (!startNativeHls()) setPlaybackError('This browser cannot play Audiobookshelf HLS streams.');
+        return;
+      }
+      // Browsers may advertise native HLS but abort when an ABS segment needs a retry.
+      hls = new Hls({
+        startPosition: pendingSeekRef.current ?? initialLocal,
+        fragLoadPolicy: {
+          default: {
+            ...Hls.DefaultConfig.fragLoadPolicy.default,
+            // ABS can return 404 while FFmpeg generates or restarts at a sought segment.
+            errorRetry: {
+              maxNumRetry: 8,
+              retryDelayMs: 500,
+              maxRetryDelayMs: 3000,
+              shouldRetry: (config, count, _isTimeout, response, retry) =>
+                retry || (response?.code === 404 && count < (config?.maxNumRetry ?? 0)),
+            },
+          },
+        },
+      });
+      hls.on(Hls.Events.ERROR, (_event, error) => {
+        if (error.fatal) failStream();
+      });
+      hls.on(Hls.Events.MEDIA_ATTACHED, startPlayback);
+      hls.loadSource(track.streamUrl);
+      hls.attachMedia(audio);
+    }).catch(() => {
+      if (!cancelled && !startNativeHls()) failStream();
+    });
+    return () => {
+      cancelled = true;
+      hls?.destroy();
+      if (nativeHls) {
+        audio.removeAttribute('src');
+        audio.load();
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.sessionId]);
 
   // Apply playback speed
   useEffect(() => {
+    native?.control(session.libraryItemId, 'speed', speed);
     if (audioRef.current) {
       audioRef.current.preservesPitch = true;
       audioRef.current.playbackRate = speed;
     }
-  }, [speed]);
+  }, [speed, native, session.libraryItemId]);
 
   useEffect(() => {
     onPlaybackStateChange?.({
@@ -518,17 +730,49 @@ export function AudioPlayer({
   }, [playing, globalTime, speed, onPlaybackStateChange]);
 
   useEffect(() => {
-    syncLatestRef.current = () => syncProgress(globalTime);
+    syncLatestRef.current = (keepalive, audio = audioRef.current) => {
+      syncProgress(captureLatestPosition(audio).time, keepalive);
+    };
   });
 
-  // Periodic sync every 15s while playing
   useEffect(() => {
-    if (!playing) return;
-    const id = setInterval(() => {
-      syncLatestRef.current();
-    }, 15000);
-    return () => clearInterval(id);
-  }, [playing, session.sessionId]);
+    const audio = audioRef.current;
+    const checkpoint = () => syncLatestRef.current(true, audio);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') checkpoint();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', checkpoint);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', checkpoint);
+      checkpoint();
+    };
+  }, [session.sessionId]);
+
+  useEffect(() => {
+    if (!playing || native) return;
+    const { connection } = navigator as Navigator & {
+      connection?: EventTarget & { type?: string; effectiveType?: string; saveData?: boolean };
+    };
+    let timer: ReturnType<typeof setInterval>;
+    let interval: number;
+    function scheduleCheckpoint() {
+      const metered = connection?.saveData || connection?.type === 'cellular' ||
+        ['slow-2g', '2g', '3g'].includes(connection?.effectiveType ?? '');
+      const nextInterval = metered ? 30_000 : 15_000;
+      if (nextInterval === interval) return;
+      clearInterval(timer);
+      interval = nextInterval;
+      timer = setInterval(() => syncLatestRef.current(), interval);
+    }
+    scheduleCheckpoint();
+    connection?.addEventListener?.('change', scheduleCheckpoint);
+    return () => {
+      clearInterval(timer);
+      connection?.removeEventListener?.('change', scheduleCheckpoint);
+    };
+  }, [playing, native, session.sessionId]);
 
   useEffect(() => {
     if (sleepUntilMs === null) return;
@@ -538,13 +782,49 @@ export function AudioPlayer({
       setSleepRemaining(remaining);
       if (remaining === 0) {
         audioRef.current?.pause();
+        native?.control(session.libraryItemId, 'pause', 0);
         setSleepUntilMs(null);
       }
     }
     updateCountdown();
     const id = setInterval(updateCountdown, 1000);
     return () => clearInterval(id);
-  }, [sleepUntilMs]);
+  }, [sleepUntilMs, native, session.libraryItemId]);
+
+  updateNative.current = (state) => {
+      if (!native) return;
+      if (state.itemId !== session.libraryItemId) return;
+      setPlaybackError(state.error);
+      setGlobalTime(state.position);
+      setPlaying(state.playing);
+      setNeedsTapToPlay(false);
+      if (sleepChapter && state.position >= sleepChapter.end - 0.5) {
+        native.control(session.libraryItemId, 'pause', 0);
+        setSleepChapter(null);
+      }
+      const remaining = session.duration - state.position;
+      if (!state.finished && session.duration > 0 && (
+        state.position / session.duration >= 0.9 || (session.duration > 900 && remaining <= 900)
+      )) onNearEnd?.({ globalTime: state.position, duration: session.duration });
+      if (state.finished && !nativeFinished.current) {
+        nativeFinished.current = true;
+        onBookEnded?.();
+      } else if (!state.finished) nativeFinished.current = false;
+    };
+  useEffect(() => {
+    if (!native) return;
+    const current = readAndroidPlayback();
+    if (current) updateNative.current(current);
+    return subscribeAndroidPlayback((state) => updateNative.current(state));
+  }, [native, session.libraryItemId]);
+
+  useEffect(() => {
+    native?.control(session.libraryItemId, 'sleep', sleepUntilMs ?? 0);
+  }, [native, session.libraryItemId, sleepUntilMs]);
+
+  useEffect(() => {
+    native?.control(session.libraryItemId, 'chapterSleep', sleepChapter?.end ?? -1);
+  }, [native, session.libraryItemId, sleepChapter]);
 
   function startSleepCountdown(minutes: number) {
     setSleepChapter(null);
@@ -561,6 +841,7 @@ export function AudioPlayer({
 
   // Lock-screen mediaSession controls
   useEffect(() => {
+    if (native) return;
     const ms = navigator.mediaSession;
     if (!ms) return;
 
@@ -608,7 +889,6 @@ export function AudioPlayer({
     });
     safeSetHandler('pause', () => {
       audioRef.current?.pause();
-      syncProgress(globalTime);
     });
     safeSetHandler('seekbackward', (details) => {
       seekToGlobal(globalTime - (details?.seekOffset ?? skipBackSeconds));
@@ -673,9 +953,10 @@ export function AudioPlayer({
 
   return (
     <>
-      <audio
+      {!native && <audio
+        key={session.playbackMethod === 'hls' ? session.sessionId : 'direct'}
         ref={audioRef}
-        src={activeTrack?.streamUrl}
+        src={session.playbackMethod === 'hls' ? undefined : activeTrack?.streamUrl}
         preload="metadata"
         onLoadedMetadata={() => {
           if (pendingSeekRef.current !== null && audioRef.current) {
@@ -691,13 +972,14 @@ export function AudioPlayer({
           if (pendingSeekRef.current !== null && audioRef.current.readyState === 0 && audioRef.current.currentTime === 0) return;
           const nextGlobal =
             activeTrack.startOffset + audioRef.current.currentTime;
+          if (isPlaying.current && pendingSeekRef.current === null) observePosition(nextGlobal);
           if (
             sleepChapter &&
             nextGlobal >= sleepChapter.end - 0.5
           ) {
             audioRef.current.pause();
             setSleepChapter(null);
-            syncProgress(nextGlobal);
+            syncLatestRef.current();
           }
           setGlobalTime(nextGlobal);
 
@@ -713,26 +995,49 @@ export function AudioPlayer({
           }
         }}
         onPlay={() => {
+          isPlaying.current = true;
           setPlaying(true);
           setNeedsTapToPlay(false);
-          lastSyncTimeRef.current = Date.now();
+        }}
+        onPlaying={startListening}
+        onWaiting={stopListening}
+        onSeeking={stopListening}
+        onSeeked={({ currentTarget: audio }) => {
+          // A seek within buffered audio can resume without another playing event.
+          if (!audio.paused && !audio.seeking && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+            startListening();
+          }
+        }}
+        onEmptied={stopListening}
+        onError={() => {
+          stopListening();
+          if (session.playbackMethod === 'hls') {
+            setPlaybackError('Audiobookshelf streaming could not start or was interrupted.');
+          }
         }}
         onPause={() => {
+          stopListening();
+          syncLatestRef.current();
+          isPlaying.current = false;
           setPlaying(false);
         }}
         onEnded={() => {
+          stopListening();
+          isPlaying.current = false;
           const next = session.tracks[activeTrackIndex + 1];
           if (next) {
             pendingSeekRef.current = 0;
+            setActiveTrackIndex(activeTrackIndex + 1);
             setGlobalTime(next.startOffset);
             setTimeout(() => void audioRef.current?.play(), 50);
           } else {
             setPlaying(false);
+            observePosition(session.duration);
             syncProgress(session.duration);
             onBookEnded?.();
           }
         }}
-      />
+      />}
 
       {!expanded && (
         <section
@@ -812,6 +1117,14 @@ export function AudioPlayer({
               Now Playing
             </span>
             <div className="-mr-1 flex shrink-0 items-center">
+              <button
+                type="button"
+                onClick={onClose}
+                className="grid size-12 place-items-center rounded-xl"
+                aria-label="Close player"
+              >
+                <X aria-hidden="true" className="size-5" />
+              </button>
               {onDownload && (
                 <button
                   type="button"
@@ -825,8 +1138,10 @@ export function AudioPlayer({
                     downloading
                       ? `Downloading ${downloadProgress}%`
                       : isDownloaded
-                        ? 'Downloaded'
-                        : 'Download for offline'
+                        ? 'Available offline'
+                        : downloadProgress > 0
+                          ? `Resume download (${downloadProgress}%)`
+                          : 'Download for offline'
                   }
                 >
                   {downloading ? (
@@ -993,10 +1308,7 @@ export function AudioPlayer({
                 ) : (
                   <PlayQueueList
                     queue={queue}
-                    onSelectQueueItem={(item) => {
-                      setShowQueue(false);
-                      onSelectQueueItem?.(item);
-                    }}
+                    onSelectQueueItem={onSelectQueueItem}
                     onReorderQueue={onReorderQueue}
                     onRemoveFromQueue={onRemoveFromQueue}
                   />
@@ -1471,6 +1783,7 @@ export function AudioPlayer({
                 </PlayerSheet>
               )}
 
+              {playbackError && <p role="alert" className="text-sm text-[var(--text-secondary)]">{playbackError}</p>}
               {needsTapToPlay && (
                 <p role="status" className="mb-2 text-center text-xs text-[var(--text-secondary)]">Tap Play to start listening.</p>
               )}
