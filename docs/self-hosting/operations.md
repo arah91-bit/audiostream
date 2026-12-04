@@ -1,0 +1,70 @@
+# Configure, back up, and troubleshoot AudioStream
+
+## Manage configuration from the host
+
+The dashboard writes ordinary settings to `/app/data/config.json` and credentials to `/app/data/secrets.json`. To edit a named volume from the host, open a shell with `docker compose exec audiostream sh`. With a bind mount, edit those files from the mapped host directory instead. Preserve existing keys and keep `secrets.json` at permission mode `0600`.
+
+| File | Keys |
+| --- | --- |
+| `config.json` | `listenerUrl`, `absUrl`, `absLibraryId`, `spokarrUrl` |
+| `secrets.json` | `absApiKey`, `spokarrAdminUser`, `spokarrAdminPass`, optional `pushbulletApiKey`, and generated `sessionSecret` |
+
+For the shared-network setup, merge values like these into `config.json`, using your own listener address and library ID.
+
+```json
+{
+  "listenerUrl": "https://listen.example.com/",
+  "absUrl": "http://audiobookshelf:80",
+  "absLibraryId": "replace-with-your-library-id",
+  "spokarrUrl": "http://spokarr:5057"
+}
+```
+
+Merge the credentials into `secrets.json`, preserving the generated session secret.
+
+```json
+{
+  "absApiKey": "replace-with-your-api-key",
+  "spokarrAdminUser": "replace-with-your-service-username",
+  "spokarrAdminPass": "replace-with-your-service-password"
+}
+```
+
+To find `absLibraryId`, use the chosen library's `id` from Audiobookshelf's authenticated [list libraries endpoint](https://api.audiobookshelf.org/#get-all-libraries). Replace credentials together with their associated backend settings when moving a service. AudioStream validates edits and retains the last working settings when a candidate fails. Replacing the session secret takes effect after restart and requires listeners to sign in again.
+
+To recover the owner dashboard, run the [one-time code command](README.md#install-and-play-your-first-book) again. Redeeming the new code replaces previous owner access. For scripted access and legacy environment migration, see the [versioned operator reference](https://github.com/arah91-bit/audiostream/blob/v0.1.1/README.md#manage-the-installation-from-files).
+
+## Back up and restore
+
+The AudioStream volume contains the database, credentials, installation settings, and hidden configuration checkpoints. Back up Audiobookshelf and Spokarr separately. Run the following from the AudioStream Compose directory.
+
+```sh
+docker compose stop audiostream
+(umask 077 && docker compose run --rm --no-deps -T --entrypoint tar audiostream \
+  -czf - -C /app/data . > audiostream-data.tar.gz)
+docker compose start audiostream
+```
+
+Keep the archive private. On the destination, use the matching image version and networking settings. Restore into an empty mount before starting AudioStream.
+
+```sh
+docker compose pull
+docker compose run --rm --no-deps -T --entrypoint tar audiostream \
+  -xzpf - -C /app/data < audiostream-data.tar.gz
+docker compose up -d
+```
+
+Open the setup dashboard to verify both backends, then sign in as a listener and confirm playback. For updates, back up first, select a versioned image from [Releases](https://github.com/arah91-bit/audiostream/releases), edit the Compose image tag, and run `docker compose pull` and `docker compose up -d`.
+
+## Troubleshoot a setup
+
+| Symptom | What to check |
+| --- | --- |
+| Dashboard doesn't open | Run `docker compose ps` and `docker compose logs --tail=100 audiostream`. Verify the published port and try `/api/health`. |
+| Audiobookshelf connection fails | Check the container-facing URL, verify the API key can list libraries, and select an audiobook library. |
+| Spokarr connection fails | Confirm the service account can sign in and has request permissions. Existing Audiobookshelf books can still play during a Spokarr outage after setup. |
+| Shared link works only on the host | Replace localhost in **Listener URL** with the domain or address your other devices can reach. |
+| Offline download is unavailable | Open the player in a regular browser profile over HTTPS, check available browser storage, and finish downloading before disconnecting. |
+| Owner code is rejected | Generate a fresh code from the correct Compose project and redeem it within 10 minutes. |
+
+If you [file an issue](https://github.com/arah91-bit/audiostream/issues), include the image version, expected and actual behavior, and relevant log lines with credentials removed.

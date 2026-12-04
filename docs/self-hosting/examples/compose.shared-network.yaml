@@ -1,0 +1,18 @@
+services:
+  audiostream:
+    image: ghcr.io/arah91-bit/audiostream:v0.1.1
+    ports:
+      - "127.0.0.1:5058:5058"
+    volumes:
+      - audiostream-data:/app/data
+    networks:
+      - backends
+    restart: unless-stopped
+
+networks:
+  backends:
+    external: true
+    name: audiostream-backends
+
+volumes:
+  audiostream-data:
