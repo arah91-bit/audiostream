@@ -5,7 +5,7 @@ import { SwipeToRemove } from './SwipeToRemove';
 
 interface PlayQueueListProps {
   queue: PlayQueueItem[];
-  onSelectQueueItem?: (item: PlayQueueItem) => void;
+  onSelectQueueItem?: (item: PlayQueueItem, launcher: HTMLButtonElement) => void;
   onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
   onRemoveFromQueue?: (bookId: string) => void;
   itemSurfaceClassName?: string;
@@ -152,7 +152,7 @@ export function PlayQueueList({
                 )}
                 <button
                   type="button"
-                  onClick={() => onSelectQueueItem?.(item)}
+                  onClick={(event) => onSelectQueueItem?.(item, event.currentTarget)}
                   className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
                 >
                   <img
