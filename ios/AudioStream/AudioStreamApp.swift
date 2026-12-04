@@ -36,6 +36,7 @@ final class ListenerModel: ObservableObject {
     @Published var scanner = false
 
     private var client: ServerClient?
+    private var signingIn: ServerClient?
     private var restored = false
     private let defaults = UserDefaults.standard
     private let savedServer = "audiostream.paired-server"
@@ -90,20 +91,28 @@ final class ListenerModel: ObservableObject {
     }
 
     func signIn(username: String, password: String) async {
-        guard let pairing = selected else { return }
-        closeCurrent()
+        guard let pairing = selected, !busy else { return }
         let next = ServerClient(pairing: pairing)
-        client = next
+        signingIn = next
         error = nil
         busy = true
-        defer { if client === next { busy = false } }
+        defer {
+            if signingIn === next {
+                signingIn = nil
+                busy = false
+            }
+        }
         do {
             let identity = try await next.identity(method: "POST", credentials: ["username": username, "password": password])
-            guard client === next else { return }
+            guard signingIn === next else { return }
+            // Keep the current listener available until new credentials have been verified.
             try activate(identity, client: next)
+            client?.invalidate()
+            client = next
             showLogin = false
         } catch {
-            guard client === next else { return }
+            guard signingIn === next else { return }
+            next.invalidate()
             self.error = error.localizedDescription
         }
     }
@@ -136,6 +145,7 @@ final class ListenerModel: ObservableObject {
     }
 
     func signOut() {
+        cancelSignIn()
         listener?.close()
         listener = nil
         if let client {
@@ -147,7 +157,16 @@ final class ListenerModel: ObservableObject {
         showLogin = true
     }
 
+    private func cancelSignIn() {
+        if let signingIn {
+            signingIn.invalidate()
+            self.signingIn = nil
+            busy = false
+        }
+    }
+
     private func closeCurrent() {
+        cancelSignIn()
         listener?.close()
         listener = nil
         client?.invalidate()

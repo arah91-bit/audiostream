@@ -62,12 +62,23 @@ final class ServerClient {
         return (data, try inspect(response))
     }
 
-    func download(_ path: String, listener: String, headers: [String: String] = [:],
-                  write: (URL, HTTPURLResponse) throws -> Void) async throws {
-        let request = try request("GET", path, listener: listener, headers: headers)
-        let (file, response) = try await session.download(for: request)
-        defer { try? FileManager.default.removeItem(at: file) }
-        try write(file, inspect(response))
+    func transfer(_ path: String, listener: String, headers: [String: String] = [:],
+                  response: (HTTPURLResponse) throws -> Void, chunk: (Data) throws -> Void) async throws {
+        let (bytes, result) = try await bytes(path, listener: listener, headers: headers)
+        defer { bytes.task.cancel() }
+        try response(result)
+        let blockSize = 256 * 1024
+        var block = Data(capacity: blockSize)
+        for try await byte in bytes {
+            block.append(byte)
+            if block.count == blockSize {
+                try Task.checkCancellation()
+                try chunk(block)
+                block.removeAll(keepingCapacity: true)
+            }
+        }
+        try Task.checkCancellation()
+        if !block.isEmpty { try chunk(block) }
     }
 
     func bytes(_ path: String, listener: String, headers: [String: String] = [:]) async throws
