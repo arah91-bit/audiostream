@@ -12,6 +12,7 @@ final class Downloads {
 
     private struct RestartFromZero: Error {}
 
+    private static let maximumCoverBytes = 8 * 1024 * 1024
     private static let chunkBytes: Int64 = 4 * 1024 * 1024
     let client: ServerClient
     let listener: String
@@ -32,6 +33,32 @@ final class Downloads {
     func localTrack(_ id: String, index: Int, pathExtension: String) -> URL? {
         let file = trackURL(id, index: index, pathExtension: pathExtension)
         return manifest(id) != nil && files.fileExists(atPath: file.path) ? file : nil
+    }
+
+    func artwork(_ id: String, path: String, connected: Bool) async -> Data? {
+        guard path.hasPrefix("/api/covers/") else { return nil }
+        if connected, let remote = try? await fetchArtwork(path) { return remote }
+        return try? Data(contentsOf: coverFile(id, path: path))
+    }
+
+    private func coverFile(_ id: String, path: String) -> URL {
+        folder(id).appendingPathComponent("cover-" + Pairing.digest(path))
+    }
+
+    private func fetchArtwork(_ path: String) async throws -> Data? {
+        var data = Data()
+        try await client.transfer(path, listener: listener, response: { response in
+            guard response.statusCode == 200, response.mimeType?.hasPrefix("image/") == true,
+                  response.expectedContentLength <= Int64(Self.maximumCoverBytes) else {
+                throw ListenerError("Invalid cover image response")
+            }
+        }, chunk: { chunk in
+            guard data.count + chunk.count <= Self.maximumCoverBytes else {
+                throw ListenerError("The cover image is too large")
+            }
+            data.append(chunk)
+        })
+        return data.isEmpty ? nil : data
     }
 
     private func trackURL(_ id: String, index: Int, pathExtension: String) -> URL {
@@ -91,6 +118,10 @@ final class Downloads {
             }
             bytes += try fileSize(target)
             active[id] = min(99, max(1, (index + 1) * 100 / tracks.count))
+        }
+        if let path = session["coverUrl"] as? String, path.hasPrefix("/api/covers/"),
+           let artwork = try? await fetchArtwork(path) {
+            try? artwork.write(to: coverFile(id, path: path), options: .atomic)
         }
         try Task.checkCancellation()
         let record: [String: Any] = [

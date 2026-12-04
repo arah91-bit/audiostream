@@ -11,6 +11,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -35,6 +36,7 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public final class PlaybackService extends Service {
     static final String SHOW_PLAYER = "app.audiostream.listener.SHOW_PLAYER";
@@ -52,6 +54,8 @@ public final class PlaybackService extends Service {
 
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final ExecutorService requests = Executors.newSingleThreadExecutor();
+    private final ExecutorService artworkRequests = Executors.newSingleThreadExecutor();
+    private Future<?> artworkRequest;
     private final Connection binder = new Connection();
     private final Runnable leaveForeground = () -> stopForeground(STOP_FOREGROUND_DETACH);
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
@@ -82,6 +86,7 @@ public final class PlaybackService extends Service {
     private String item;
     private String title;
     private JSONObject session;
+    private Bitmap artwork;
     private boolean online;
     private boolean local;
     private int opening;
@@ -240,11 +245,18 @@ public final class PlaybackService extends Service {
                     session = opened;
                     local = offline;
                     this.title = opened.optString("title", title);
-                    media.setMetadata(new MediaMetadata.Builder()
-                            .putString(MediaMetadata.METADATA_KEY_TITLE, this.title)
-                            .putString(MediaMetadata.METADATA_KEY_ARTIST, opened.optString("authorName"))
-                            .putLong(MediaMetadata.METADATA_KEY_DURATION, Math.round(opened.optDouble("duration", 0) * 1000))
-                            .build());
+                    updateMetadata();
+                    String coverPath = opened.optString("coverUrl", "");
+                    artworkRequest = artworkRequests.submit(() -> {
+                        Bitmap cover = selected.artwork(item, coverPath, connected && !offline);
+                        if (cover == null) return;
+                        clock.post(() -> {
+                            if (request != opening || error != null) return;
+                            artwork = cover;
+                            updateMetadata();
+                            publish();
+                        });
+                    });
                     double position = opened.optDouble("currentTime", 0);
                     try {
                         // A reconnect or seek can change the journal before the opening reaches the player.
@@ -533,8 +545,20 @@ public final class PlaybackService extends Service {
         notifyListener();
     }
 
+    private void updateMetadata() {
+        MediaMetadata.Builder metadata = new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, session.optString("authorName"))
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, Math.round(session.optDouble("duration", 0) * 1000));
+        if (artwork != null) metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, artwork);
+        media.setMetadata(metadata.build());
+    }
+
     private void clearPlayback() {
         opening++;
+        if (artworkRequest != null) artworkRequest.cancel(true);
+        artworkRequest = null;
+        artwork = null;
         clock.removeCallbacks(sleep);
         sleepChapterEnd = -1;
         checkpoint(false);
@@ -568,7 +592,7 @@ public final class PlaybackService extends Service {
         PendingIntent toggle = PendingIntent.getService(this, 0, new Intent(this, PlaybackService.class)
                 .setAction(TOGGLE), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.app_icon).setContentTitle(title)
+                .setSmallIcon(R.drawable.app_icon).setLargeIcon(artwork).setContentTitle(title)
                 .setContentText(session == null ? "AudioStream" : session.optString("authorName"))
                 .setContentIntent(openPlayer).setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOnlyAlertOnce(true).setShowWhen(false)
@@ -608,6 +632,7 @@ public final class PlaybackService extends Service {
         unregisterReceiver(noisy);
         media.release();
         clock.removeCallbacksAndMessages(null);
+        artworkRequests.shutdownNow();
         requests.shutdown();
         super.onDestroy();
     }
