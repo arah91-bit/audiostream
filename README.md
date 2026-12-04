@@ -30,9 +30,20 @@ AudioStream is a lightweight web app you run alongside Audiobookshelf and Spokar
 
 **[Install with Docker](docs/self-hosting/README.md)** · [GitHub Wiki](https://github.com/arah91-bit/audiostream/wiki) · [Releases](https://github.com/arah91-bit/audiostream/releases/latest)
 
+## Download the mobile apps
+
+The [mobile preview release](https://github.com/arah91-bit/audiostream/releases/tag/mobile-preview-0.1.0) includes Android and iPhone builds, checksums, and the matching source archive. The apps connect to the AudioStream server you host.
+
+| Platform | Download | Source and build instructions |
+| --- | --- | --- |
+| Android | [APK for sideloading](https://github.com/arah91-bit/audiostream/releases/download/mobile-preview-0.1.0/AudioStream-Android-Debug.apk) (debug-signed, Android 8.0+) | [Android source](android/) · [Build instructions](android/README.md) |
+| iPhone | [Unsigned IPA](https://github.com/arah91-bit/audiostream/releases/download/mobile-preview-0.1.0/AudioStream-iPhone-Unsigned.ipa) (sign before installing, iOS 17+) · [Xcode Simulator ZIP](https://github.com/arah91-bit/audiostream/releases/download/mobile-preview-0.1.0/AudioStream-iPhone-Simulator.zip) | [iPhone source](ios/) · [Build and signing instructions](ios/README.md) |
+
+[Download the full source ZIP](https://github.com/arah91-bit/audiostream/archive/refs/tags/mobile-preview-0.1.0.zip)
+
 ## Development
 
-See the source-build instructions for [Android](android/README.md) and [iPhone](ios/README.md). For the server and web app, use Node.js 22 and run `npm ci`, `npm run build`, `npm run typecheck`, and `npm test`. Maintainers can follow the [image publishing instructions](https://github.com/arah91-bit/audiostream/blob/v0.1.1/README.md#publish-a-release).
+For the server and web app, use Node.js 22 and run `npm ci`, `npm run build`, `npm run typecheck`, and `npm test`. Maintainers can follow the [image publishing instructions](https://github.com/arah91-bit/audiostream/blob/v0.1.1/README.md#publish-a-release).
 
 
 [Report an issue](https://github.com/arah91-bit/audiostream/issues)

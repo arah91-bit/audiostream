@@ -15,4 +15,4 @@ Open the owner's listener link and sign in with your Audiobookshelf account.
 3. Open **Saved** and start the downloaded book. Before traveling, disconnect and verify you can reopen the player and seek chapters using that same browser profile.
 4. Go online again on the same profile and account to sync pending changes. Browser downloads are local to the device and can be lost if its site data is cleared.
 
-The published Docker release provides the web player. For public installable releases, check [GitHub Releases](https://github.com/arah91-bit/audiostream/releases).
+For Android and iPhone builds, see [Download the mobile apps](../../README.md#download-the-mobile-apps).
