@@ -1,4 +1,4 @@
-import { androidListener, fetchForListener } from '../androidListener';
+import { androidListener, fetchForListener, iosListener } from '../androidListener';
 import type {
   CatalogBook,
   OfflineDownloadRecord,
@@ -94,6 +94,10 @@ async function storeLibraryItem(
   const tracks = session.tracks ?? [];
   if (tracks.length === 0) throw new Error('No audio tracks to download');
   if (!Array.isArray(session.chapters)) throw new Error('Chapter information is unavailable');
+  if (iosListener) {
+    const { totalBytes, downloadedAt } = await saveOnIOS(userId, session, reportProgress);
+    return storeDownloadRecord({ book, session, totalBytes, downloadedAt, userId, reportProgress });
+  }
   if (typeof caches === 'undefined') throw new Error('Cache Storage is unavailable');
 
   const cache = await caches.open(audioCacheName(userId));
@@ -145,22 +149,61 @@ async function storeLibraryItem(
 
   requireActiveListener(userId);
   if (androidListener) await transferToAndroid(cache, userId, session);
+  const record = await storeDownloadRecord({
+    book, session, totalBytes, downloadedAt: Date.now(), userId, reportProgress,
+  });
+  if (androidListener) await Promise.allSettled(trackUrls.map((url) => cache.delete(url)));
+  return record;
+}
+
+async function storeDownloadRecord({ book, session, totalBytes, downloadedAt, userId, reportProgress }: {
+  book: CatalogBook;
+  session: PlaybackSession;
+  totalBytes: number;
+  downloadedAt: number;
+  userId: string;
+  reportProgress: (percent: number) => void;
+}): Promise<StoredOfflineDownloadRecord> {
+  const libraryItemId = session.libraryItemId;
   const record: StoredOfflineDownloadRecord = {
     mediaCacheVersion: 2,
     libraryItemId,
     book: { ...book, inLibrary: true, libraryItemId },
     session,
-    trackUrls,
+    trackUrls: session.tracks.map((track) => track.streamUrl),
     totalBytes,
-    downloadedAt: Date.now(),
+    downloadedAt,
   };
   await writeOfflineDownloads(userId, (downloads) => {
     requireActiveListener(userId);
     return [record, ...downloads.filter((download) => download.libraryItemId !== libraryItemId)];
   });
-  if (androidListener) await Promise.allSettled(trackUrls.map((url) => cache.delete(url)));
   reportProgress(100);
   return record;
+}
+
+async function saveOnIOS(userId: string, session: PlaybackSession, reportProgress: (percent: number) => void) {
+  const params = JSON.stringify({ item: session.libraryItemId });
+  let settled = false;
+  const progress = setInterval(() => {
+    void fetchForListener('/android/download/progress', { method: 'POST', body: params })
+      .then((response) => response.ok ? response.json() as Promise<{ percent: number }> : null)
+      .then((update) => {
+        requireActiveListener(userId);
+        if (!settled && update?.percent) reportProgress(update.percent);
+      }).catch(() => {});
+  }, 750);
+  try {
+    const response = await fetchForListener('/android/download/save', {
+      method: 'POST',
+      body: JSON.stringify({ session }),
+    });
+    if (!response.ok) throw new Error('Could not download the audiobook');
+    return await response.json() as { totalBytes: number; downloadedAt: number };
+  } finally {
+    settled = true;
+    clearInterval(progress);
+  }
 }
 
 async function transferToAndroid(
@@ -241,7 +284,7 @@ async function deleteStoredLibraryItem(
       method: 'POST',
       body: JSON.stringify({ item: libraryItemId }),
     });
-    if (!response.ok) throw new Error('Could not remove the Android download');
+    if (!response.ok) throw new Error('Could not remove the download');
   }
 
   const next = await writeOfflineDownloads(

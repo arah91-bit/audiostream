@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 afterEach(() => {
   delete window.AudioStreamAndroid;
+  delete window.AudioStreamIOS;
   delete window.completeAndroidRequest;
   delete window.updateAndroidPlayback;
   vi.restoreAllMocks();
@@ -42,5 +43,42 @@ describe('Android listener transport', () => {
     expect(response.ok).toBe(true);
     expect(signOut).toHaveBeenCalledOnce();
     expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe('iPhone listener transport', () => {
+  it('routes requests to the native session and cancels them on abort', async () => {
+    const request = vi.fn();
+    const abort = vi.fn();
+    const fetch = vi.spyOn(window, 'fetch');
+    window.AudioStreamIOS = {
+      request,
+      abort,
+      signOut: vi.fn(),
+      signIn: vi.fn(),
+      changeServer: vi.fn(),
+      playback: () => '',
+      identity: () => '{"id":"listener-a"}',
+      openBook: vi.fn(),
+      openSession: vi.fn(),
+      control: vi.fn(),
+      readOfflineValue: vi.fn(),
+      rememberOfflineValue: vi.fn(),
+      writeOfflineValue: vi.fn(),
+    };
+    const { fetchForListener } = await import('./androidListener');
+
+    const pending = fetchForListener('/api/auth/me', {});
+    const [id] = request.mock.calls[0];
+    expect(request).toHaveBeenCalledWith(id, 'GET', '/api/auth/me', '');
+    window.completeAndroidRequest?.(id, 401, '{"error":"Sign in again to reconnect"}');
+    expect((await pending).status).toBe(401);
+    expect(fetch).not.toHaveBeenCalled();
+
+    const controller = new AbortController();
+    const cancelled = fetchForListener('/api/library', { signal: controller.signal });
+    controller.abort();
+    await expect(cancelled).rejects.toHaveProperty('name', 'AbortError');
+    expect(abort).toHaveBeenCalledWith(request.mock.calls[1][0]);
   });
 });

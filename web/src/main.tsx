@@ -6,7 +6,7 @@ import { App } from './App';
 import { OwnerSetup } from './components/OwnerSetup';
 import './index.css';
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+if (import.meta.env.PROD && !window.AudioStreamIOS && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/sw.js').catch(() => {
     // Online use remains available if installation fails.
   });
