@@ -96,16 +96,27 @@ export class SavedStore {
   reconcileUpsert(userId: string, item: SavedBook): void {
     const book = upgradeCatalogBookId(item.book);
     const snapshot = book === item.book ? item : { ...item, id: book.id, book };
-    this.transaction(() => this.applySnapshot(userId, snapshot));
+    this.transaction(() => {
+      // An orphaned tombstone can predate the identity migration and have no alias.
+      let tombstoneId = snapshot.id;
+      if (book !== item.book && item.id === item.book.id) {
+        const resolved = resolveLegacyCatalogId(this.db, 'saved_books', userId, item.id);
+        if (resolved === item.id || resolved === snapshot.id) tombstoneId = item.id;
+      }
+      this.applySnapshot(userId, snapshot, tombstoneId);
+    });
   }
 
-  private applySnapshot(userId: string, item: SavedBook): void {
+  private applySnapshot(userId: string, item: SavedBook, tombstoneId: string): void {
     const existing = this.get(userId, item.id);
-    const lastActionAt = existing?.bookmarkUpdatedAt ?? this.bookmarkUpdatedAt(userId, item.id);
+    const lastActionAt = Math.max(
+      existing?.bookmarkUpdatedAt ?? this.bookmarkUpdatedAt(userId, item.id) ?? -Infinity,
+      tombstoneId === item.id ? -Infinity : this.bookmarkUpdatedAt(userId, tombstoneId) ?? -Infinity
+    );
     // Older clients used the SavedBook timestamp for bookmark edits.
     const bookmarkAt = item.bookmarkUpdatedAt ?? item.updatedAt;
     const acceptsBookmark = item.isBookmarked && Number.isFinite(bookmarkAt) &&
-      (lastActionAt === null || bookmarkAt > lastActionAt);
+      bookmarkAt > lastActionAt;
     const acceptsSnapshot = Number.isFinite(item.updatedAt) &&
       (!existing || item.updatedAt > existing.updatedAt);
     if (!acceptsBookmark && !acceptsSnapshot) return;
@@ -115,8 +126,8 @@ export class SavedStore {
     let incomingGrab = acceptsSnapshot ? item.unstartedGrab : null;
     if (incomingGrab) {
       const dismissed = this.db.prepare(
-        'SELECT 1 FROM dismissed_grabs WHERE user_id = ? AND book_id = ? AND job_id = ?'
-      ).get(userId, item.id, incomingGrab.id);
+        'SELECT 1 FROM dismissed_grabs WHERE user_id = ? AND book_id IN (?, ?) AND job_id = ?'
+      ).get(userId, item.id, tombstoneId, incomingGrab.id);
       if (dismissed) {
         if (!isBookmarked) return;
         incomingGrab = null;

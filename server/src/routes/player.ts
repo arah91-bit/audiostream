@@ -171,12 +171,15 @@ export function registerPlayerRoutes(
             changedAt <= 0 || currentTime === undefined || !Number.isFinite(currentTime)) {
           return reply.code(400).send({ error: 'Invalid playback change' });
         }
-        let wroteCheckpoint = false;
+        let finalized = false;
         const result = await reconcile(session, libraryItemId, changedAt, { currentTime }, async () => {
-          await abs.closeSession(session.absToken, sessionId, { currentTime, timeListened, duration });
-          wroteCheckpoint = true;
+          const wasOpen = await abs.closeSession(session.absToken, sessionId, { currentTime, timeListened, duration });
+          if (!wasOpen) {
+            await abs.updateProgress(session.absToken, libraryItemId, { currentTime, duration, lastUpdate: changedAt });
+          }
+          finalized = true;
         });
-        if (!wroteCheckpoint) await abs.closeSession(session.absToken, sessionId);
+        if (!finalized) await abs.closeSession(session.absToken, sessionId);
         return { ok: true, ...result };
       } catch (err) {
         request.log.error(err, 'Failed to close ABS playback session');

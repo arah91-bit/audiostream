@@ -100,6 +100,37 @@ describe('offline playback progress sync', () => {
     expect(readOfflineMutations(userId)).toEqual([]);
   });
 
+  it.each([false, true])('retries a deferred session close (checkpoint: %s)', async (hasCheckpoint) => {
+    const checkpoint = hasCheckpoint ? { currentTime: 155, duration: 300, timeListened: 7 } : undefined;
+    // The stored close must survive subsequent progress for the same item.
+    const close = {
+      type: 'playback_close' as const, id: 'close-session-1', libraryItemId: 'item-1',
+      sessionId: 'session-1', timestamp: 100, checkpoint,
+    };
+    enqueueOfflineMutation(userId, close);
+    enqueue('item-1', 170, 200);
+    let available = false;
+    const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (url === '/api/sync') return syncResponse();
+      if (url === '/api/player/session/session-1/close' && !available) {
+        return Response.json({}, { status: 502 });
+      }
+      return Response.json({ ok: true });
+    });
+
+    await flushOfflineSync(params);
+    expect(readOfflineMutations(userId)).toEqual([JSON.parse(JSON.stringify(close))]);
+    available = true;
+    await flushOfflineSync(params);
+
+    const closes = requests.mock.calls.filter(([url]) => url === '/api/player/session/session-1/close');
+    expect(closes).toHaveLength(2);
+    expect(JSON.parse(String(closes[1][1]?.body))).toEqual(
+      checkpoint ? { libraryItemId: 'item-1', changedAt: 100, ...checkpoint } : {}
+    );
+    expect(readOfflineMutations(userId)).toEqual([]);
+  });
+
   it('retries failed progress without resending successful updates after reconciliation fails', async () => {
     enqueue('item-1', 150, 100);
     enqueue('item-2', 200, 100);

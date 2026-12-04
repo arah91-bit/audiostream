@@ -37,7 +37,7 @@ import {
   getFallbackAmbientAccent,
   type AmbientAccent,
 } from '../ambientColor';
-import { writeOfflinePlaybackPosition } from '../offline/offlineStore';
+import { writeOfflinePlaybackPosition, type DeferredPlaybackClose } from '../offline/offlineStore';
 import { api, formatTimestamp } from '../api';
 import { nativeListener, iosListener, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from '../androidListener';
 import { PlayQueueList } from './PlayQueueList';
@@ -88,6 +88,7 @@ interface Props {
   downloadProgress?: number;
   onDownload?: (libraryItemId: string) => void;
   onOfflineProgress?: (info: PlaybackCheckpoint) => void;
+  onOfflineClose?: (info: DeferredPlaybackClose) => void;
 }
 
 const MAX_PLAYBACK_SPEED = 3.5;
@@ -180,6 +181,7 @@ export function AudioPlayer({
   downloadProgress = 0,
   onDownload,
   onOfflineProgress,
+  onOfflineClose,
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const native = nativeListener;
@@ -445,23 +447,34 @@ export function AudioPlayer({
     return seconds;
   }
 
-  function syncProgress(time: number, keepalive = false) {
-    if (native || closing.current) return;
-    if (time === lastReportedPosition.current) {
-      if (keepalive && pendingUpload.current) onOfflineProgress?.(pendingUpload.current);
-      return;
-    }
-    const { timestamp } = observedPosition.current;
-    const info = {
+  function takeCheckpoint(time: number): PlaybackCheckpoint | undefined {
+    const timeListened = takeListeningSeconds();
+    if (time === lastReportedPosition.current && timeListened <= 0) return undefined;
+
+    const timestamp = observedPosition.current.timestamp > latestChangeAt.current
+      ? observedPosition.current.timestamp
+      : Math.max(Date.now(), latestChangeAt.current + 1);
+    observedPosition.current = { time, timestamp };
+    lastReportedPosition.current = time;
+    latestChangeAt.current = timestamp;
+    return {
       libraryItemId: session.libraryItemId,
       sessionId: session.sessionId,
       currentTime: time,
-      timeListened: takeListeningSeconds(),
+      timeListened,
       duration: session.duration,
       timestamp,
     };
-    lastReportedPosition.current = time;
-    latestChangeAt.current = timestamp;
+  }
+
+  function syncProgress(time: number, keepalive = false) {
+    if (native || closing.current) return;
+    const info = takeCheckpoint(time);
+    if (!info) {
+      if (keepalive && pendingUpload.current) onOfflineProgress?.(pendingUpload.current);
+      return;
+    }
+    const { timestamp } = info;
     if (keepalive || navigator.onLine === false) onOfflineProgress?.(info);
     if (navigator.onLine === false) return;
 
@@ -498,33 +511,33 @@ export function AudioPlayer({
   function closePlayback() {
     if (closing.current) return closing.current;
     if (native) return Promise.resolve();
-    const { time, timestamp } = captureLatestPosition();
+    const { time } = captureLatestPosition();
     stopListening();
-    if (session.sessionId.startsWith('offline-') || navigator.onLine === false) {
+    if (session.sessionId.startsWith('offline-')) {
       syncProgress(time, true);
       closing.current = Promise.resolve();
     } else {
-      const checkpoint = time === lastReportedPosition.current ? undefined : {
-        libraryItemId: session.libraryItemId,
-        sessionId: session.sessionId,
-        currentTime: time,
-        duration: session.duration,
-        timeListened: takeListeningSeconds(),
-        timestamp,
+      const latest = takeCheckpoint(time);
+      const { sessionId, libraryItemId } = session;
+      const checkpoint = latest && {
+        currentTime: latest.currentTime, timeListened: latest.timeListened, duration: latest.duration,
       };
-      closing.current = Promise.resolve(lastUpload.current).then(async () => {
-        try {
-          await api.closeSession(session.sessionId, listenerId, checkpoint && {
-            libraryItemId: checkpoint.libraryItemId,
-            currentTime: checkpoint.currentTime,
-            duration: checkpoint.duration,
-            timeListened: checkpoint.timeListened,
-            changedAt: checkpoint.timestamp,
-          });
-        } catch {
-          if (checkpoint) onOfflineProgress?.(checkpoint);
-        }
-      });
+      const timestamp = latest?.timestamp ?? Date.now();
+      const deferClose = () => onOfflineClose?.({ sessionId, libraryItemId, timestamp, checkpoint });
+      if (navigator.onLine === false) {
+        deferClose();
+        closing.current = Promise.resolve();
+      } else {
+        closing.current = Promise.resolve(lastUpload.current).then(async () => {
+          try {
+            await api.closeSession(sessionId, listenerId, checkpoint && {
+              ...checkpoint, libraryItemId, changedAt: timestamp,
+            });
+          } catch {
+            deferClose();
+          }
+        });
+      }
     }
     isPlaying.current = false;
     audioRef.current?.pause();
