@@ -148,6 +148,11 @@ function PlayerSheet({
   );
 }
 
+function trackIndexAt(tracks: AudioTrack[], time: number) {
+  const index = tracks.findIndex((track) => time >= track.startOffset && time < track.startOffset + track.duration);
+  return index >= 0 ? index : Math.max(0, tracks.length - 1);
+}
+
 export function AudioPlayer({
   ref,
   listenerId,
@@ -213,6 +218,9 @@ export function AudioPlayer({
   const [playing, setPlaying] = useState(false);
   const [nativeError, setNativeError] = useState<string | null>(null);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
+  const [activeTrackIndex, setActiveTrackIndex] = useState(() =>
+    trackIndexAt(session.tracks, session.currentTime)
+  );
   const [globalTime, setGlobalTime] = useState(session.currentTime);
   const defaultSpeed = preferences?.defaultSpeed ?? 1;
   const speedKey = listenerId
@@ -233,7 +241,8 @@ export function AudioPlayer({
     getFallbackAmbientAccent(session.coverUrl)
   );
 
-  const lastSyncTimeRef = useRef(Date.now());
+  const listeningStartedAt = useRef<number | null>(null);
+  const unreportedListeningMs = useRef(0);
   const pendingSeekRef = useRef<number | null>(null);
   const lastReportedPosition = useRef(session.currentTime);
   const latestChangeAt = useRef(0);
@@ -362,15 +371,6 @@ export function AudioPlayer({
     }
   };
 
-  const activeTrackIndex = useMemo(() => {
-    const idx = session.tracks.findIndex(
-      (t) =>
-        globalTime >= t.startOffset &&
-        globalTime < t.startOffset + t.duration
-    );
-    return idx >= 0 ? idx : Math.max(0, session.tracks.length - 1);
-  }, [globalTime, session.tracks]);
-
   const activeTrack: AudioTrack | undefined = session.tracks[activeTrackIndex];
 
   const activeChapterIndex = useMemo(() => {
@@ -420,23 +420,42 @@ export function AudioPlayer({
     observedPosition.current = { time, timestamp };
   }
 
+  function startListening() {
+    listeningStartedAt.current ??= performance.now();
+  }
+
+  function stopListening() {
+    if (listeningStartedAt.current === null) return;
+    unreportedListeningMs.current += performance.now() - listeningStartedAt.current;
+    listeningStartedAt.current = null;
+  }
+
+  function takeListeningSeconds() {
+    if (listeningStartedAt.current !== null) {
+      const now = performance.now();
+      unreportedListeningMs.current += now - listeningStartedAt.current;
+      listeningStartedAt.current = now;
+    }
+    const seconds = unreportedListeningMs.current / 1000;
+    unreportedListeningMs.current = 0;
+    return seconds;
+  }
+
   function syncProgress(time: number, keepalive = false) {
     if (native) return;
     if (time === lastReportedPosition.current) {
       if (keepalive && pendingUpload.current) onOfflineProgress?.(pendingUpload.current);
       return;
     }
-    const now = Date.now();
     const { timestamp } = observedPosition.current;
     const info = {
       libraryItemId: session.libraryItemId,
       sessionId: session.sessionId,
       currentTime: time,
-      timeListened: Math.max(0, (now - lastSyncTimeRef.current) / 1000),
+      timeListened: takeListeningSeconds(),
       duration: session.duration,
       timestamp,
     };
-    lastSyncTimeRef.current = now;
     lastReportedPosition.current = time;
     latestChangeAt.current = timestamp;
     if (keepalive || navigator.onLine === false) onOfflineProgress?.(info);
@@ -467,19 +486,19 @@ export function AudioPlayer({
 
   function seekToGlobal(targetTime: number, report = true) {
     const clamped = Math.max(0, Math.min(session.duration, targetTime));
-    const targetIdx = session.tracks.findIndex(
-      (t) => clamped >= t.startOffset && clamped < t.startOffset + t.duration
-    );
-    const track =
-      session.tracks[targetIdx >= 0 ? targetIdx : session.tracks.length - 1];
+    const targetIdx = trackIndexAt(session.tracks, clamped);
+    const track = session.tracks[targetIdx];
+    setActiveTrackIndex(targetIdx);
     setGlobalTime(clamped);
     native?.control(session.libraryItemId, 'seek', clamped);
     if (audioRef.current && track) {
       const localTime = Math.max(0, clamped - track.startOffset);
-      if (track.ino === activeTrack?.ino) {
-        audioRef.current.currentTime = localTime;
-      } else {
+      if (track.ino !== activeTrack?.ino) {
+        stopListening();
         pendingSeekRef.current = localTime;
+      } else if (audioRef.current.currentTime !== localTime) {
+        stopListening();
+        audioRef.current.currentTime = localTime;
       }
     }
     if (report) {
@@ -530,13 +549,16 @@ export function AudioPlayer({
   // Initialize playback when session changes
   useEffect(() => {
     setGlobalTime(session.currentTime);
+    const initialTrackIndex = trackIndexAt(session.tracks, session.currentTime);
+    setActiveTrackIndex(initialTrackIndex);
     lastReportedPosition.current = session.currentTime;
     observedPosition.current = { time: session.currentTime, timestamp: 0 };
     latestChangeAt.current = 0;
     pendingUpload.current = null;
     isPlaying.current = false;
     setControlsLocked(false);
-    lastSyncTimeRef.current = Date.now();
+    listeningStartedAt.current = null;
+    unreportedListeningMs.current = 0;
     if (native) {
       nativeFinished.current = false;
       setNativeError(null);
@@ -546,12 +568,10 @@ export function AudioPlayer({
       return;
     }
     const audio = audioRef.current;
-    if (!audio || !activeTrack) return;
+    const track = session.tracks[initialTrackIndex];
+    if (!audio || !track) return;
 
-    const initialLocal = Math.max(
-      0,
-      session.currentTime - activeTrack.startOffset
-    );
+    const initialLocal = Math.max(0, session.currentTime - track.startOffset);
     pendingSeekRef.current = initialLocal;
     audio.playbackRate = speed;
 
@@ -836,17 +856,31 @@ export function AudioPlayer({
           isPlaying.current = true;
           setPlaying(true);
           setNeedsTapToPlay(false);
-          lastSyncTimeRef.current = Date.now();
         }}
+        onPlaying={startListening}
+        onWaiting={stopListening}
+        onSeeking={stopListening}
+        onSeeked={({ currentTarget: audio }) => {
+          // A seek within buffered audio can resume without another playing event.
+          if (!audio.paused && !audio.seeking && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+            startListening();
+          }
+        }}
+        onEmptied={stopListening}
+        onError={stopListening}
         onPause={() => {
+          stopListening();
           syncLatestRef.current();
           isPlaying.current = false;
           setPlaying(false);
         }}
         onEnded={() => {
+          stopListening();
+          isPlaying.current = false;
           const next = session.tracks[activeTrackIndex + 1];
           if (next) {
             pendingSeekRef.current = 0;
+            setActiveTrackIndex(activeTrackIndex + 1);
             setGlobalTime(next.startOffset);
             setTimeout(() => void audioRef.current?.play(), 50);
           } else {

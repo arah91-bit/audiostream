@@ -83,6 +83,137 @@ describe('AudioPlayer Now Playing sheet', () => {
     }
   );
 
+  it('reports five seconds of listening after a minute of buffering', () => {
+    const clock = vi.spyOn(performance, 'now');
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      clock.mockReturnValue(0);
+      const { container, unmount } = render(
+        <AudioPlayer session={makeSession()} autoPlay={false} onClose={vi.fn()} />
+      );
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      fireEvent.play(audio);
+      fireEvent.waiting(audio);
+
+      clock.mockReturnValue(60_000);
+      fireEvent.playing(audio);
+      clock.mockReturnValue(65_000);
+      audio.currentTime = 1305;
+      fireEvent.pause(audio);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+        currentTime: 1305,
+        timeListened: 5,
+      });
+      unmount();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('reports elapsed listening across speed and track changes, with no time for paused jumps', () => {
+    const clock = vi.spyOn(performance, 'now');
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const session = makeSession();
+    const [firstTrack] = session.tracks;
+    session.tracks = [
+      { ...firstTrack, duration: 1810 },
+      { ...firstTrack, index: 1, ino: 'ino-2', startOffset: 1810, duration: 1790, streamUrl: '/second.mp3' },
+    ];
+    const onBookEnded = vi.fn();
+
+    try {
+      clock.mockReturnValue(0);
+      const { container, unmount } = render(
+        <AudioPlayer session={session} autoPlay={false} expanded onClose={vi.fn()} onBookEnded={onBookEnded} />
+      );
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      clock.mockReturnValue(20_000);
+      fireEvent.click(screen.getByRole('button', { name: /previous chapter/i }));
+      clock.mockReturnValue(40_000);
+      fireEvent.change(screen.getByLabelText(/book progress/i), { target: { value: '1800' } });
+
+      fireEvent.play(audio);
+      fireEvent.playing(audio);
+      clock.mockReturnValue(42_000);
+      audio.currentTime = 1802;
+      fireEvent.timeUpdate(audio);
+      fireEvent.click(screen.getByRole('button', { name: /1x Speed/i }));
+      fireEvent.click(screen.getByRole('button', { name: '2x' }));
+      expect(audio.playbackRate).toBe(2);
+      clock.mockReturnValue(46_000);
+      audio.currentTime = 1810;
+      fireEvent.timeUpdate(audio);
+      fireEvent.ended(audio);
+
+      expect(onBookEnded).not.toHaveBeenCalled();
+      expect(audio.getAttribute('src')).toBe('/second.mp3');
+      clock.mockReturnValue(76_000);
+      fireEvent.loadedMetadata(audio);
+      fireEvent.play(audio);
+      fireEvent.playing(audio);
+      clock.mockReturnValue(79_000);
+      audio.currentTime = 6;
+      fireEvent.pause(audio);
+      const reports = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+
+      expect(reports).toEqual([
+        expect.objectContaining({ currentTime: 1200, timeListened: 0 }),
+        expect.objectContaining({ currentTime: 1800, timeListened: 0 }),
+        expect.objectContaining({ currentTime: 1816, timeListened: 9 }),
+      ]);
+      unmount();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('excludes time spent seeking during playback from consecutive progress reports', () => {
+    const clock = vi.spyOn(performance, 'now');
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      clock.mockReturnValue(0);
+      const { container, unmount } = render(
+        <AudioPlayer session={makeSession()} autoPlay={false} expanded onClose={vi.fn()} />
+      );
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      vi.spyOn(audio, 'paused', 'get').mockReturnValue(false);
+      vi.spyOn(audio, 'readyState', 'get').mockReturnValue(HTMLMediaElement.HAVE_FUTURE_DATA);
+      fireEvent.play(audio);
+      fireEvent.playing(audio);
+
+      clock.mockReturnValue(4_000);
+      fireEvent.change(screen.getByLabelText(/book progress/i), { target: { value: '1500' } });
+      fireEvent.seeking(audio);
+
+      clock.mockReturnValue(14_000);
+      fireEvent.seeked(audio);
+      clock.mockReturnValue(17_000);
+      audio.currentTime = 1503;
+      fireEvent(window, new Event('pagehide'));
+
+      clock.mockReturnValue(19_000);
+      audio.currentTime = 1505;
+      fireEvent.pause(audio);
+
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+        expect.objectContaining({ currentTime: 1500, timeListened: 4 }),
+        expect.objectContaining({ currentTime: 1503, timeListened: 3 }),
+        expect.objectContaining({ currentTime: 1505, timeListened: 2 }),
+      ]);
+      unmount();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('applies cover-art ambient accents and supports chapter + book scrubbing, configured skips, and chapter stepping', async () => {
     vi.stubGlobal(
       'fetch',
