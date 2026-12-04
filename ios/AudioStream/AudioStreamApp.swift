@@ -13,7 +13,11 @@ struct AudioStreamApp: App {
                 .onOpenURL { model.propose($0.absoluteString) }
                 .task { await model.restore() }
                 .onChange(of: phase) { _, value in
-                    if value != .active { model.listener?.player.checkpoint() }
+                    if value == .active {
+                        model.listener?.player.refresh()
+                    } else {
+                        model.listener?.player.checkpointPosition()
+                    }
                 }
         }
     }
@@ -159,7 +163,6 @@ private struct ListenerRoot: View {
         Group {
             if let listener = model.listener {
                 PackagedListener(listener: listener).id(ObjectIdentifier(listener))
-                    .ignoresSafeArea(.container, edges: .bottom)
             } else {
                 ZStack {
                     Color(red: 9 / 255, green: 11 / 255, blue: 16 / 255).ignoresSafeArea()
