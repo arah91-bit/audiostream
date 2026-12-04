@@ -41,6 +41,11 @@ jobs:
             ios/AudioStream/ProgressJournal.swift ios/tests/OfflineSupportTests.swift \
             -o "$RUNNER_TEMP/audiostream-offline-tests"
           "$RUNNER_TEMP/audiostream-offline-tests"
+      - name: Verify native listening time
+        run: |
+          swiftc ios/AudioStream/ListeningTime.swift ios/tests/ListeningTimeTests.swift \
+            -o "$RUNNER_TEMP/audiostream-listening-tests"
+          "$RUNNER_TEMP/audiostream-listening-tests"
       - name: Build unsigned iPhone simulator app
         run: |
           xcodebuild -version
