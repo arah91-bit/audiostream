@@ -62,7 +62,7 @@
    outputPaths = ();
    runOnlyForDeploymentPostprocessing = 0;
    shellPath = /bin/sh;
-   shellScript = ""$SRCROOT/build-listener-assets.sh"";
+   shellScript = "/bin/sh $SRCROOT/build-listener-assets.sh";
   };
   A11111111111111111111108 = {
    isa = XCConfigurationList;
