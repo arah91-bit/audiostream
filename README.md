@@ -1,12 +1,10 @@
 # AudioStream
 
-**See a book you want? Click once and it plays.**
+**See a book you want? Click and play.**
 
-Search beyond your Audiobookshelf library. When you find a book you want, click **Import & Play**. AudioStream uses your Spokarr setup to get the book into Audiobookshelf and starts playback as soon as it’s ready, without leaving AudioStream. Books already in your library play immediately.
+Search beyond your Audiobookshelf library. When you find a book you want, click **Import & Play**. AudioStream uses your Spokarr setup to get the book into Audiobookshelf and starts playback as soon as it’s ready, without leaving AudioStream. The goal here is that on demand see -> click -> play feeling you already have with things in your audiobookshelf library expanded to everything.  
 
-On the maintainer’s setup, new books typically started playing **20–30 seconds after the click** across a handful of titles. The wait depends on how quickly your setup finds, downloads, and imports the book.
-
-Connect Audiobookshelf and Spokarr once. Then anyone with an Audiobookshelf account on your server can browse the wider catalog and go from finding a book to hearing it with a single click.
+On my setup, new books typically started playing **20–30 seconds after the click** across a handful of titles. The wait depends on how quickly your setup finds, downloads, and imports the book. Regardless of lag there are load animations letting users know stuff is happening and its still one click.
 
 ## From Browse to Now Playing
 
