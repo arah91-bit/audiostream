@@ -1,0 +1,52 @@
+name: iPhone simulator build
+
+on:
+  push:
+    paths:
+      - 'ios/**'
+      - 'shared/**'
+      - 'web/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.base.json'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'shared/**'
+      - 'web/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.base.json'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Build unsigned iPhone simulator app
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/AudioStream.xcodeproj -scheme AudioStream \
+            -sdk iphonesimulator -configuration Debug -derivedDataPath "$RUNNER_TEMP/audiostream" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Package simulator app
+        run: |
+          app="$RUNNER_TEMP/audiostream/Build/Products/Debug-iphonesimulator/AudioStream.app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/AudioStream-iPhone-Simulator.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AudioStream-iPhone-Simulator
+          path: ${{ runner.temp }}/AudioStream-iPhone-Simulator.zip
+          if-no-files-found: error
