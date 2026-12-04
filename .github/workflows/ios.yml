@@ -1,0 +1,70 @@
+name: iPhone build
+
+on:
+  push:
+    paths:
+      - 'ios/**'
+      - 'shared/**'
+      - 'web/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.base.json'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'shared/**'
+      - 'web/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.base.json'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Build unsigned iPhone simulator app
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/AudioStream.xcodeproj -scheme AudioStream \
+            -sdk iphonesimulator -configuration Debug -derivedDataPath "$RUNNER_TEMP/audiostream" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Package simulator app
+        run: |
+          app="$RUNNER_TEMP/audiostream/Build/Products/Debug-iphonesimulator/AudioStream.app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/AudioStream-iPhone-Simulator.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AudioStream-iPhone-Simulator
+          path: ${{ runner.temp }}/AudioStream-iPhone-Simulator.zip
+          if-no-files-found: error
+      - name: Build unsigned iPhone device app
+        run: |
+          xcodebuild -project ios/AudioStream.xcodeproj -scheme AudioStream \
+            -sdk iphoneos -configuration Release -derivedDataPath "$RUNNER_TEMP/audiostream" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Package unsigned IPA for sideload signing
+        run: |
+          app="$RUNNER_TEMP/audiostream/Build/Products/Release-iphoneos/AudioStream.app"
+          package="$RUNNER_TEMP/audiostream-ipa"
+          mkdir -p "$package/Payload"
+          ditto "$app" "$package/Payload/AudioStream.app"
+          cd "$package"
+          /usr/bin/zip -qry "$RUNNER_TEMP/AudioStream-iPhone-Unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AudioStream-iPhone-Unsigned
+          path: ${{ runner.temp }}/AudioStream-iPhone-Unsigned.ipa
+          if-no-files-found: error
