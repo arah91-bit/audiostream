@@ -408,16 +408,23 @@ export class AbsClient {
     return null;
   }
 
-  async getLibraryItems(token: string, limit = 500): Promise<AbsRawItem[]> {
-    const res = await fetch(
-      `${this.baseUrl}/api/libraries/${this.libraryId}/items?limit=${limit}`,
-      { headers: this.headers(token) }
-    );
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      results?: AbsRawItem[];
-    };
-    return data.results ?? [];
+  async getLibraryItems(token: string, pageSize = 500): Promise<AbsRawItem[]> {
+    const items: AbsRawItem[] = [];
+    for (let page = 0; ; page += 1) {
+      const res = await fetch(
+        `${this.baseUrl}/api/libraries/${this.libraryId}/items?limit=${pageSize}&page=${page}`,
+        { headers: this.headers(token) }
+      );
+      if (!res.ok) return items;
+      const { results = [], total } = (await res.json()) as {
+        results?: AbsRawItem[];
+        total?: number;
+      };
+      items.push(...results);
+      if (!pageSize || !results.length || total === undefined || items.length >= total) {
+        return items;
+      }
+    }
   }
 
   async getItem(token: string, itemId: string): Promise<LibraryItem | null> {
