@@ -7,6 +7,9 @@ import type {
   PlayQueueState,
 } from '@audiostream/shared';
 
+import { upgradeCatalogBookId } from '../services/grouping.js';
+import { resolveLegacyCatalogId } from './catalog-identity.js';
+
 interface PlayQueueRow {
   book_id: string;
   position: number;
@@ -75,10 +78,11 @@ export class QueueStore {
 
   append(
     userId: string,
-    book: CatalogBook,
-    edition: Edition = book.defaultEdition,
+    incomingBook: CatalogBook,
+    edition: Edition = incomingBook.defaultEdition,
     source: PlayQueueSource = 'manual'
   ): PlayQueueState {
+    const book = upgradeCatalogBookId(incomingBook);
     const existing = this.db
       .prepare(
         `SELECT book_id FROM play_queue WHERE user_id = ? AND book_id = ?`
@@ -131,9 +135,10 @@ export class QueueStore {
     const seen = new Set<string>();
     const deduped: PlayQueueItem[] = [];
     for (const item of items) {
-      if (seen.has(item.book.id)) continue;
-      seen.add(item.book.id);
-      deduped.push(item);
+      const book = upgradeCatalogBookId(item.book);
+      if (seen.has(book.id)) continue;
+      seen.add(book.id);
+      deduped.push({ ...item, book });
     }
 
     this.db.exec('BEGIN');
@@ -172,10 +177,11 @@ export class QueueStore {
 
   remove(
     userId: string,
-    bookId: string,
+    incomingId: string,
     markOverridden = true
   ): PlayQueueState {
     const now = Date.now();
+    const bookId = resolveLegacyCatalogId(this.db, 'play_queue', userId, incomingId);
     this.db
       .prepare(`DELETE FROM play_queue WHERE user_id = ? AND book_id = ?`)
       .run(userId, bookId);

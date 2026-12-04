@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { applyReadyGrabToBook, type CatalogBook, type GrabJob, type SavedBook } from '@audiostream/shared';
+import { upgradeCatalogBookId } from '../services/grouping.js';
+import { resolveLegacyCatalogId } from './catalog-identity.js';
 
 interface SavedBookRow {
   user_id: string;
@@ -70,9 +72,10 @@ export class SavedStore {
 
   bookmark(
     userId: string,
-    book: CatalogBook,
+    incomingBook: CatalogBook,
     now = Date.now()
   ): SavedBook {
+    const book = upgradeCatalogBookId(incomingBook);
     return this.transaction(() => {
       const lastActionAt = this.bookmarkUpdatedAt(userId, book.id);
       const bookmarkAt = lastActionAt === null ? now : Math.max(now, lastActionAt + 1);
@@ -91,7 +94,9 @@ export class SavedStore {
   }
 
   reconcileUpsert(userId: string, item: SavedBook): void {
-    this.transaction(() => this.applySnapshot(userId, item));
+    const book = upgradeCatalogBookId(item.book);
+    const snapshot = book === item.book ? item : { ...item, id: book.id, book };
+    this.transaction(() => this.applySnapshot(userId, snapshot));
   }
 
   private applySnapshot(userId: string, item: SavedBook): void {
@@ -161,10 +166,11 @@ export class SavedStore {
 
   unbookmark(
     userId: string,
-    bookId: string,
+    incomingId: string,
     now?: number
   ): SavedBook | null {
     return this.transaction(() => {
+      const bookId = resolveLegacyCatalogId(this.db, 'saved_books', userId, incomingId);
       const lastActionAt = this.bookmarkUpdatedAt(userId, bookId);
       const removedAt = now ?? Math.max(Date.now(), lastActionAt ?? 0);
       if (!Number.isFinite(removedAt) || (lastActionAt !== null && removedAt < lastActionAt)) {
@@ -211,7 +217,8 @@ export class SavedStore {
     }
   }
 
-  upsertGrab(userId: string, book: CatalogBook, job: GrabJob): SavedBook {
+  upsertGrab(userId: string, incomingBook: CatalogBook, job: GrabJob): SavedBook {
+    const book = upgradeCatalogBookId(incomingBook);
     const now = Date.now();
     const nextBook = applyReadyGrabToBook(book, job);
 
@@ -242,20 +249,22 @@ export class SavedStore {
   }
 
   startGrab(userId: string, book: CatalogBook, job: GrabJob): void {
-    this.upsertGrab(userId, book, job);
+    const saved = this.upsertGrab(userId, book, job);
     this.db.prepare(
       'DELETE FROM dismissed_grabs WHERE user_id = ? AND book_id = ? AND job_id = ?'
-    ).run(userId, book.id, job.id);
+    ).run(userId, saved.id, job.id);
   }
 
   updateGrab(userId: string, book: CatalogBook, job: GrabJob): boolean {
-    if (this.get(userId, book.id)?.unstartedGrab?.id !== job.id) return false;
-    this.upsertGrab(userId, book, job);
+    const currentBook = upgradeCatalogBookId(book);
+    if (this.get(userId, currentBook.id)?.unstartedGrab?.id !== job.id) return false;
+    this.upsertGrab(userId, currentBook, job);
     return true;
   }
 
-  dismissGrab(userId: string, bookId: string, jobId: string): void {
+  dismissGrab(userId: string, incomingId: string, jobId: string): void {
     this.transaction(() => {
+      const bookId = resolveLegacyCatalogId(this.db, 'saved_books', userId, incomingId);
       const existing = this.get(userId, bookId);
       if (existing?.unstartedGrab?.id === jobId) {
         this.db.prepare(

@@ -20,8 +20,34 @@ export function normalizeKey(text: string): string {
   return text
     .toLowerCase()
     .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '');
+    .replace(/([a-z])[\u0300-\u036f]+/g, '$1')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, '')
+    .normalize('NFC');
+}
+
+export function catalogBookId(title: string, primaryAuthor: string): string {
+  return `${normalizeKey(primaryAuthor)}::${normalizeKey(title)}`;
+}
+
+function legacyNormalizeKey(text: string): string {
+  return text.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
+}
+
+export function upgradeCatalogBookId(book: CatalogBook): CatalogBook {
+  const author = book.authors?.[0];
+  if (typeof book.title !== 'string' || (author !== undefined && typeof author !== 'string')) {
+    return book;
+  }
+  const legacyAuthor = legacyNormalizeKey(author ?? '');
+  // The catalog stores the title after stripping release noise, unless stripping
+  // left it empty. Keep IDs that originated elsewhere (e.g. abs:: and grab::).
+  const title = book.id === `${legacyAuthor}::${legacyNormalizeKey(book.title)}`
+    ? book.title
+    : stripReleaseNoise(book.title);
+  if (book.id !== `${legacyAuthor}::${legacyNormalizeKey(title)}`) return book;
+
+  const id = catalogBookId(title, author ?? '');
+  return id === book.id ? book : { ...book, id };
 }
 
 export function extractPartInfo(title: string): {
@@ -91,7 +117,7 @@ export function groupCatalogBooks(
   const absByAsin = new Map<string, string>();
   for (const item of absMatches) {
     const part = extractPartInfo(item.title);
-    const groupKey = `${normalizeKey(item.authorName)}::${normalizeKey(stripReleaseNoise(item.title))}`;
+    const groupKey = catalogBookId(stripReleaseNoise(item.title), item.authorName);
     const key = partMatchKey(groupKey, part);
     if (!absByKey.has(key)) {
       absByKey.set(key, item.id);
@@ -106,7 +132,7 @@ export function groupCatalogBooks(
   for (const b of spokarrBooks) {
     const baseTitle = stripReleaseNoise(b.title);
     const primaryAuthor = b.authors?.[0] ?? '';
-    const key = `${normalizeKey(primaryAuthor)}::${normalizeKey(baseTitle)}`;
+    const key = catalogBookId(baseTitle, primaryAuthor);
     const list = bookGroups.get(key) ?? [];
     list.push(b);
     bookGroups.set(key, list);
