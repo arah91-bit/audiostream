@@ -10,6 +10,26 @@ describe('grouping', () => {
     expect(stripReleaseNoise('Fourth Wing (Unabridged)')).toBe('Fourth Wing');
   });
 
+  it('keeps unrelated Japanese works distinct while grouping alternate editions', () => {
+    const grouped = groupCatalogBooks([
+      { asin: 'SNOW000001', title: '雪国', authors: ['川端康成'] },
+      { asin: 'GATE000001', title: '羅生門', authors: ['芥川龍之介'] },
+      { asin: 'SNOW000002', title: '雪国 (Unabridged)', authors: ['川端康成'] },
+    ], [
+      { id: 'abs-gate', title: '羅生門', authorName: '芥川龍之介' },
+    ]);
+
+    expect(grouped.map((book) => ({
+      title: book.title,
+      libraryItemId: book.libraryItemId,
+      editions: book.editions.map((edition) => edition.primaryAsin),
+    }))).toEqual([
+      { title: '雪国', libraryItemId: null, editions: ['SNOW000001', 'SNOW000002'] },
+      { title: '羅生門', libraryItemId: 'abs-gate', editions: ['GATE000001'] },
+    ]);
+    expect(new Set(grouped.map((book) => book.id)).size).toBe(2);
+  });
+
   it('groups multi-part GraphicAudio splits and ranks GA > Unabridged > Newest', () => {
     const books: SpokarrBook[] = [
       {
