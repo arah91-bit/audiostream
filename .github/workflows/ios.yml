@@ -41,6 +41,19 @@ jobs:
           xcodebuild -project ios/AudioStream.xcodeproj -scheme AudioStream \
             -sdk iphonesimulator -configuration Debug -derivedDataPath "$RUNNER_TEMP/audiostream" \
             CODE_SIGNING_ALLOWED=NO build
+      - name: Verify the app launches in the iPhone simulator
+        run: |
+          device=$(xcrun simctl list devices available --json | jq -er '
+            [.devices[][] | select(.name | startswith("iPhone"))] | first | .udid')
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          app="$RUNNER_TEMP/audiostream/Build/Products/Debug-iphonesimulator/AudioStream.app"
+          xcrun simctl install "$device" "$app"
+          xcrun simctl launch "$device" app.audiostream.listener
+          sleep 2
+          xcrun simctl spawn "$device" launchctl list | awk '
+            /UIKitApplication:app[.]audiostream[.]listener/ && $1 ~ /^[0-9]+$/ { running=1 }
+            END { exit !running }'
       - name: Package simulator app
         run: |
           app="$RUNNER_TEMP/audiostream/Build/Products/Debug-iphonesimulator/AudioStream.app"
