@@ -20,16 +20,25 @@ interface AndroidListener {
   control: (itemId: string, command: string, value: number) => void;
 }
 
+interface IOSListener extends AndroidListener {
+  openSession: (session: PlaybackSession, autoPlay: boolean) => void;
+  abort: (id: number) => void;
+}
+
 declare global {
   interface Window {
     AudioStreamAndroid?: AndroidListener;
+    AudioStreamIOS?: IOSListener;
     completeAndroidRequest?: (id: number, status: number, body: string) => void;
     handleAndroidBack?: () => boolean;
     updateAndroidPlayback?: (state: AndroidPlayback) => void;
   }
 }
 
-export const androidListener = typeof window === 'undefined' ? undefined : window.AudioStreamAndroid;
+export const iosListener = typeof window === 'undefined' ? undefined : window.AudioStreamIOS;
+
+// The existing packaged-listener interface is shared by both native apps.
+export const androidListener = typeof window === 'undefined' ? undefined : iosListener ?? window.AudioStreamAndroid;
 
 export function readAndroidIdentity(): AuthUser | null {
   const stored = androidListener?.identity();
@@ -62,7 +71,7 @@ if (androidListener) {
 
 export function fetchForListener(path: string, options: RequestInit): Promise<Response> {
   const method = options.method ?? 'GET';
-  if (!androidListener || method === 'GET') return fetch(path, options);
+  if (!androidListener || (!iosListener && method === 'GET')) return fetch(path, options);
   if (path === '/api/auth/logout') {
     androidListener.signOut();
     return Promise.resolve(new Response('{"ok":true}'));
@@ -76,6 +85,7 @@ export function fetchForListener(path: string, options: RequestInit): Promise<Re
     }
     const abort = () => {
       pending.delete(id);
+      iosListener?.abort(id);
       reject(signal?.reason);
     };
     signal?.addEventListener('abort', abort, { once: true });

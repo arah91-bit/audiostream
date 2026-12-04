@@ -1,0 +1,125 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 77;
+ objects = {
+  A11111111111111111111101 = {
+   isa = PBXProject;
+   attributes = { LastSwiftUpdateCheck = 2600; LastUpgradeCheck = 2600; };
+   buildConfigurationList = A11111111111111111111108;
+   compatibilityVersion = "Xcode 16.0";
+   developmentRegion = en;
+   knownRegions = (en, Base);
+   mainGroup = A11111111111111111111103;
+   productRefGroup = A11111111111111111111105;
+   projectDirPath = "";
+   projectRoot = "";
+   targets = (A11111111111111111111102);
+  };
+  A11111111111111111111102 = {
+   isa = PBXNativeTarget;
+   buildConfigurationList = A11111111111111111111109;
+   buildPhases = (A11111111111111111111106, A11111111111111111111107);
+   buildRules = ();
+   dependencies = ();
+   fileSystemSynchronizedGroups = (A11111111111111111111104);
+   name = AudioStream;
+   productName = AudioStream;
+   productReference = A1111111111111111111110A;
+   productType = "com.apple.product-type.application";
+  };
+  A11111111111111111111103 = {
+   isa = PBXGroup;
+   children = (A11111111111111111111104, A11111111111111111111105);
+   sourceTree = "<group>";
+  };
+  A11111111111111111111104 = {
+   isa = PBXFileSystemSynchronizedRootGroup;
+   exceptions = (A1111111111111111111110F);
+   path = AudioStream;
+   sourceTree = "<group>";
+  };
+  A11111111111111111111105 = {
+   isa = PBXGroup;
+   children = (A1111111111111111111110A);
+   name = Products;
+   sourceTree = "<group>";
+  };
+  A11111111111111111111106 = {
+   isa = PBXSourcesBuildPhase;
+   buildActionMask = 2147483647;
+   files = ();
+   runOnlyForDeploymentPostprocessing = 0;
+  };
+  A11111111111111111111107 = {
+   isa = PBXShellScriptBuildPhase;
+   alwaysOutOfDate = 1;
+   buildActionMask = 2147483647;
+   files = ();
+   inputPaths = ();
+   name = "Build listener web assets";
+   outputPaths = ();
+   runOnlyForDeploymentPostprocessing = 0;
+   shellPath = /bin/sh;
+   shellScript = ""$SRCROOT/build-listener-assets.sh"";
+  };
+  A11111111111111111111108 = {
+   isa = XCConfigurationList;
+   buildConfigurations = (A1111111111111111111110B, A1111111111111111111110C);
+   defaultConfigurationIsVisible = 0;
+   defaultConfigurationName = Release;
+  };
+  A11111111111111111111109 = {
+   isa = XCConfigurationList;
+   buildConfigurations = (A1111111111111111111110D, A1111111111111111111110E);
+   defaultConfigurationIsVisible = 0;
+   defaultConfigurationName = Release;
+  };
+  A1111111111111111111110A = {
+   isa = PBXFileReference;
+   explicitFileType = wrapper.application;
+   includeInIndex = 0;
+   path = AudioStream.app;
+   sourceTree = BUILT_PRODUCTS_DIR;
+  };
+  A1111111111111111111110B = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = iphoneos; }; };
+  A1111111111111111111110C = { isa = XCBuildConfiguration; name = Release; buildSettings = { SDKROOT = iphoneos; }; };
+  A1111111111111111111110D = {
+   isa = XCBuildConfiguration;
+   name = Debug;
+   buildSettings = {
+    CURRENT_PROJECT_VERSION = 1;
+    ENABLE_USER_SCRIPT_SANDBOXING = NO;
+    INFOPLIST_FILE = AudioStream/Info.plist;
+    IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+    MARKETING_VERSION = 0.1.0;
+    PRODUCT_BUNDLE_IDENTIFIER = app.audiostream.listener;
+    PRODUCT_NAME = "$(TARGET_NAME)";
+    SWIFT_VERSION = 5.0;
+    TARGETED_DEVICE_FAMILY = 1;
+   };
+  };
+  A1111111111111111111110E = {
+   isa = XCBuildConfiguration;
+   name = Release;
+   buildSettings = {
+    CURRENT_PROJECT_VERSION = 1;
+    ENABLE_USER_SCRIPT_SANDBOXING = NO;
+    INFOPLIST_FILE = AudioStream/Info.plist;
+    IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+    MARKETING_VERSION = 0.1.0;
+    PRODUCT_BUNDLE_IDENTIFIER = app.audiostream.listener;
+    PRODUCT_NAME = "$(TARGET_NAME)";
+    SWIFT_VERSION = 5.0;
+    TARGETED_DEVICE_FAMILY = 1;
+   };
+  };
+  A1111111111111111111110F = {
+   isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+   membershipExceptions = (Info.plist);
+   target = A11111111111111111111102;
+  };
+ };
+ rootObject = A11111111111111111111101;
+}

@@ -38,7 +38,7 @@ import {
 } from '../ambientColor';
 import { writeOfflinePlaybackPosition } from '../offline/offlineStore';
 import { api, formatTimestamp } from '../api';
-import { androidListener, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from '../androidListener';
+import { androidListener, iosListener, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from '../androidListener';
 import { PlayQueueList } from './PlayQueueList';
 
 export interface ActivePlaybackState {
@@ -540,7 +540,8 @@ export function AudioPlayer({
     if (native) {
       nativeFinished.current = false;
       setNativeError(null);
-      native.openBook(session.libraryItemId, session.title, autoPlay, !session.sessionId.startsWith('offline-'));
+      if (iosListener) iosListener.openSession(session, autoPlay);
+      else native.openBook(session.libraryItemId, session.title, autoPlay, !session.sessionId.startsWith('offline-'));
       native.control(session.libraryItemId, 'speed', speed);
       return;
     }
