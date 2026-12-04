@@ -18,6 +18,8 @@ import android.media.MediaMetadata;
 import android.media.MediaPlayer;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
@@ -66,6 +68,17 @@ public final class PlaybackService extends Service {
     private PendingIntent openPlayer;
     private Runnable listener;
     private ListenerLibrary account;
+    private ListenerLibrary syncAccount;
+    private ConnectivityManager connectivity;
+    private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network connected) {
+            if (syncAccount != null) refreshProgress(syncAccount);
+        }
+
+        @Override public void onLost(Network disconnected) {
+            if (connectivity.getActiveNetwork() == null) online = false;
+        }
+    };
     private String item;
     private String title;
     private JSONObject session;
@@ -90,6 +103,8 @@ public final class PlaybackService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        connectivity = getSystemService(ConnectivityManager.class);
+        connectivity.registerDefaultNetworkCallback(network, clock);
         notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "Audiobook playback",
                 NotificationManager.IMPORTANCE_LOW));
@@ -177,11 +192,13 @@ public final class PlaybackService extends Service {
 
     void open(ListenerLibrary selected, String item, String title, boolean connected, boolean autoPlay) {
         if (belongsTo(selected) && item.equals(this.item) && error == null && (connected || local)) {
+            if (connected) refreshProgress(selected);
             if (autoPlay) resume();
             return;
         }
         clearPlayback();
         account = selected;
+        syncAccount = selected;
         this.item = item;
         this.title = title;
         online = connected;
@@ -200,7 +217,13 @@ public final class PlaybackService extends Service {
             try {
                 JSONObject downloaded = selected.localSession(item);
                 JSONObject next = downloaded;
+                String winner = null;
                 if (connected) {
+                    try {
+                        winner = selected.progress.flush(item);
+                    } catch (Exception ignored) {
+                        // A later reconnect can retry listening progress independently of opening the book.
+                    }
                     try {
                         next = selected.request("POST", "/api/player/" + Uri.encode(item)
                                 + "/play", null).getJSONObject("session");
@@ -210,9 +233,8 @@ public final class PlaybackService extends Service {
                 }
                 if (next == null) throw new IOException("Download this audiobook to play offline.");
                 boolean offline = next == downloaded;
-                String saved = offline ? selected.localPosition(item) : selected.pendingPosition(item);
-                if (saved != null) next.put("currentTime", new JSONObject(saved).getDouble("currentTime"));
                 JSONObject opened = next;
+                String reconciled = winner;
                 clock.post(() -> {
                     if (request != opening) return;
                     session = opened;
@@ -223,7 +245,17 @@ public final class PlaybackService extends Service {
                             .putString(MediaMetadata.METADATA_KEY_ARTIST, opened.optString("authorName"))
                             .putLong(MediaMetadata.METADATA_KEY_DURATION, Math.round(opened.optDouble("duration", 0) * 1000))
                             .build());
-                    loadTrack(opened.optDouble("currentTime", 0), false);
+                    double position = opened.optDouble("currentTime", 0);
+                    try {
+                        // A reconnect or seek can change the journal before the opening reaches the player.
+                        String saved = offline ? selected.progress.localPosition(item) : selected.progress.pendingPosition(item);
+                        JSONObject latest = saved == null ? selected.progress.currentReconciliation(item, reconciled)
+                                : new JSONObject(saved);
+                        if (latest != null) position = latest.getDouble("currentTime");
+                    } catch (Exception ignored) {
+                        // A damaged journal entry does not prevent using the playback session.
+                    }
+                    loadTrack(position, false);
                 });
             } catch (Exception failure) {
                 clock.post(() -> {
@@ -416,7 +448,7 @@ public final class PlaybackService extends Service {
     private void recordPosition(double position, boolean completed) {
         ListenerLibrary selected = account;
         try {
-            selected.record(item, position, session.getDouble("duration"), completed);
+            selected.progress.record(item, position, session.getDouble("duration"), completed);
             lastCheckpoint = position;
             if (online) flush(selected);
         } catch (Exception failure) {
@@ -424,14 +456,48 @@ public final class PlaybackService extends Service {
         }
     }
 
-    void flush(ListenerLibrary selected) {
+    void connectProgress(ListenerLibrary selected, boolean connected) {
+        syncAccount = selected;
+        if (selected != null && connected) refreshProgress(selected);
+    }
+
+    private void refreshProgress(ListenerLibrary selected) {
+        if (belongsTo(selected)) online = true;
+        flush(selected);
+    }
+
+    private void flush(ListenerLibrary selected) {
         requests.execute(() -> {
             try {
-                selected.flush();
+                selected.progress.flush((book, winner) ->
+                        clock.post(() -> applyReconciledPosition(selected, book, winner)));
             } catch (Exception ignored) {
                 // Failed requests leave the mutation in the listener's journal.
             }
         });
+    }
+
+    private void applyReconciledPosition(ListenerLibrary selected, String book, String winner) {
+        if (!belongsTo(selected) || !book.equals(item) || session == null || error != null) return;
+        try {
+            JSONObject latest = selected.progress.currentReconciliation(book, winner);
+            if (latest == null) return;
+            double position = latest.getDouble("currentTime");
+            if (latest.getBoolean("isFinished")) {
+                releasePlayer();
+                releaseFocus();
+                playWhenReady = false;
+                loading = false;
+                finished = true;
+                requestedPosition = position;
+                lastCheckpoint = position;
+                publish();
+            } else {
+                loadTrack(position, false);
+            }
+        } catch (Exception ignored) {
+            // Malformed positions cannot be applied to playback.
+        }
     }
 
     private void releasePlayer() {
@@ -537,6 +603,7 @@ public final class PlaybackService extends Service {
 
     @Override public void onDestroy() {
         listener = null;
+        connectivity.unregisterNetworkCallback(network);
         stopPlayback();
         unregisterReceiver(noisy);
         media.release();
