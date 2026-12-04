@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 import UniformTypeIdentifiers
 
 @MainActor
@@ -8,9 +9,17 @@ final class Player {
     private let downloads: Downloads
     private let journal: ProgressJournal
     private let player = AVPlayer()
+    private let audio = AVAudioSession.sharedInstance()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var itemObservation: NSKeyValueObservation?
+    private var playbackObservation: NSKeyValueObservation?
+    private var audioObservers: [NSObjectProtocol] = []
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    private var remoteSession: UUID?
+    private var audioActive = false
+    private var interrupted = false
+    private var resumeAfterInterruption = false
     private var source: TrackSource?
     private var session: [String: Any]?
     private var tracks: [[String: Any]] = []
@@ -35,9 +44,13 @@ final class Player {
         self.downloads = downloads
         journal = ProgressJournal(client: client, listener: downloads.listener)
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
-                                                       queue: .main) { [weak self] time in
-            Task { @MainActor in self?.tick(time) }
+                                                       queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
         }
+        playbackObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.updateNowPlaying() }
+        }
+        observeAudioSession()
         journal.onReconciled = { [weak self] item, time, _ in
             guard let self, self.itemID == item, self.position == self.lastJournalPosition else { return }
             self.lastJournalPosition = time
@@ -49,6 +62,8 @@ final class Player {
     deinit {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        for observer in audioObservers { NotificationCenter.default.removeObserver(observer) }
+        for (command, target) in remoteTargets { command.removeTarget(target) }
     }
 
     var state: [String: Any]? {
@@ -73,6 +88,7 @@ final class Player {
         lastJournalPosition = min(duration, max(0, resume))
         lastJournalTime = Date()
         wantsPlay = autoPlay
+        installRemoteCommands()
         seek(lastJournalPosition)
     }
 
@@ -80,14 +96,12 @@ final class Player {
         guard item == itemID else { return }
         switch command {
         case "play":
-            if finished { seek(0) }
-            wantsPlay = true
-            if failure != nil { trackIndex = nil; seek(position) }
-            else if seekTarget == nil { startAudio() }
+            // iOS may omit an interruption-ended notification when another app takes over.
+            interrupted = false
+            resumeAfterInterruption = false
+            play()
         case "pause":
-            wantsPlay = false
-            player.pause()
-            checkpoint()
+            pause()
         case "seek":
             if value.isFinite {
                 seek(value)
@@ -107,10 +121,8 @@ final class Player {
     }
 
     func stop() {
-        checkpoint()
+        pause()
         operation += 1
-        wantsPlay = false
-        player.pause()
         player.replaceCurrentItem(with: nil)
         source?.cancel()
         source = nil
@@ -126,6 +138,7 @@ final class Player {
         sleepChapter = nil
         finished = false
         failure = nil
+        removeRemoteCommands()
     }
 
     private func seek(_ time: Double) {
@@ -167,6 +180,7 @@ final class Player {
                     guard let self, self.player.currentItem === item else { return }
                     self.failure = "Could not play this audio track. Check your connection and try again."
                     self.seekTarget = nil
+                    self.pause()
                     self.publish()
                 }
             }
@@ -194,16 +208,149 @@ final class Player {
         publish()
     }
 
+    private func play() {
+        guard !wantsPlay else { return }
+        lastJournalTime = Date()
+        wantsPlay = true
+        if finished {
+            seek(0)
+        } else if failure != nil {
+            trackIndex = nil
+            seek(position)
+        } else if seekTarget == nil {
+            startAudio()
+        }
+    }
+
+    private func pause() {
+        player.pause()
+        checkpointPosition()
+        wantsPlay = false
+        resumeAfterInterruption = false
+        deactivateAudio()
+    }
+
     private func startAudio() {
+        guard !interrupted else {
+            wantsPlay = false
+            resumeAfterInterruption = true
+            return
+        }
         do {
-            let audio = AVAudioSession.sharedInstance()
-            try audio.setCategory(.playback, mode: .spokenAudio)
-            try audio.setActive(true)
+            if !audioActive {
+                try audio.setCategory(.playback, mode: .spokenAudio)
+                try audio.setActive(true)
+                audioActive = true
+            }
             player.rate = speed
         } catch {
             failure = "Could not activate audio playback."
             wantsPlay = false
         }
+    }
+
+    private func deactivateAudio() {
+        guard audioActive else { return }
+        try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+        audioActive = false
+    }
+
+    private func observeAudioSession() {
+        let notifications = NotificationCenter.default
+        audioObservers = [
+            notifications.addObserver(forName: AVAudioSession.interruptionNotification,
+                                      object: audio, queue: .main) { [weak self] notification in
+                guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let shouldResume = AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
+                Task { @MainActor in self?.handleInterruption(type, shouldResume: shouldResume) }
+            },
+            notifications.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                      object: audio, queue: .main) { [weak self] notification in
+                guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+                Task { @MainActor in
+                    guard let self, self.wantsPlay || self.resumeAfterInterruption else { return }
+                    self.pause()
+                    self.publish()
+                }
+            }
+        ]
+    }
+
+    private func handleInterruption(_ type: AVAudioSession.InterruptionType, shouldResume: Bool) {
+        switch type {
+        case .began:
+            guard !interrupted, audioActive || wantsPlay else { return }
+            interrupted = true
+            audioActive = false
+            resumeAfterInterruption = wantsPlay
+            player.pause()
+            checkpointPosition()
+            wantsPlay = false
+        case .ended:
+            guard interrupted else { return }
+            interrupted = false
+            let resume = resumeAfterInterruption && shouldResume
+            resumeAfterInterruption = false
+            if resume { play() }
+        @unknown default: return
+        }
+        publish()
+    }
+
+    private func installRemoteCommands() {
+        let key = UUID()
+        remoteSession = key
+        let center = MPRemoteCommandCenter.shared()
+        let commands: [(MPRemoteCommand, String)] = [
+            (center.playCommand, "play"),
+            (center.pauseCommand, "pause"),
+            (center.togglePlayPauseCommand, "toggle"),
+            (center.changePlaybackPositionCommand, "seek")
+        ]
+        remoteTargets = commands.map { command, action in
+            command.isEnabled = true
+            let target = command.addTarget { [weak self] event in
+                let value = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
+                if action == "seek", value?.isFinite != true { return .commandFailed }
+                Task { @MainActor in
+                    guard let self, self.remoteSession == key, let item = self.itemID else { return }
+                    let playing = self.wantsPlay || self.resumeAfterInterruption
+                    let resolved = action == "toggle" ? (playing ? "pause" : "play") : action
+                    self.control(item: item, command: resolved, value: value ?? 0)
+                }
+                return .success
+            }
+            return (command, target)
+        }
+    }
+
+    private func removeRemoteCommands() {
+        guard remoteSession != nil else { return }
+        remoteSession = nil
+        for (command, target) in remoteTargets {
+            command.removeTarget(target)
+            command.isEnabled = false
+        }
+        remoteTargets.removeAll()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    private func updateNowPlaying() {
+        guard let session, remoteSession != nil else { return }
+        let playing = wantsPlay && player.timeControlStatus == .playing && seekTarget == nil && failure == nil
+        if playing { readPosition() }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: session["title"] as? String ?? "AudioStream",
+            MPMediaItemPropertyArtist: session["authorName"] as? String ?? "",
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: speed,
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? speed : 0
+        ]
     }
 
     private func advance() {
@@ -214,26 +361,45 @@ final class Player {
             finished = true
             wantsPlay = false
             position = duration
+            player.pause()
             checkpoint(completed: true)
+            deactivateAudio()
             publish()
         }
     }
 
-    private func tick(_ time: CMTime) {
-        guard let trackIndex, seekTarget == nil, !finished, failure == nil,
-              wantsPlay, time.seconds.isFinite else { return }
-        let offset = tracks[trackIndex]["startOffset"] as? Double ?? 0
-        position = min(duration, offset + time.seconds)
+    private func tick() {
+        guard wantsPlay, readPosition() else { return }
         if sleepAt.map({ $0 <= Date() }) == true || sleepChapter.map({ $0 <= position }) == true {
             sleepAt = nil
             sleepChapter = nil
             if let itemID { control(item: itemID, command: "pause", value: 0) }
         }
         if abs(position - lastJournalPosition) >= 5 { checkpoint() }
+        if let state { onChange?(state) }
+    }
+
+    @discardableResult
+    private func readPosition() -> Bool {
+        let time = player.currentTime().seconds
+        guard let trackIndex, seekTarget == nil, !finished, failure == nil,
+              player.currentItem?.status == .readyToPlay, time.isFinite else { return false }
+        let offset = tracks[trackIndex]["startOffset"] as? Double ?? 0
+        position = min(duration, max(0, offset + time))
+        return true
+    }
+
+    func checkpointPosition() {
+        readPosition()
+        checkpoint()
+    }
+
+    func refresh() {
+        readPosition()
         publish()
     }
 
-    func checkpoint(completed: Bool = false) {
+    private func checkpoint(completed: Bool = false) {
         guard let itemID, position != lastJournalPosition || completed,
               let sessionID = session?["sessionId"] as? String else { return }
         let now = Date()
@@ -243,7 +409,10 @@ final class Player {
         lastJournalTime = now
     }
 
-    private func publish() { if let state { onChange?(state) } }
+    private func publish() {
+        updateNowPlaying()
+        if let state { onChange?(state) }
+    }
 }
 
 @MainActor
