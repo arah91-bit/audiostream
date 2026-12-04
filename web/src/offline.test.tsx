@@ -198,7 +198,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     expect(screen.getByText('bob')).toBeInTheDocument();
   });
 
-  it('downloads an owned book from detail sheet, shows it in Saved, and removes it in Settings', async () => {
+  it('downloads an unopened book, seeks across tracks after reopening offline, and removes the download', async () => {
     const user = userEvent.setup();
     const { mockCache } = makeMockCacheStorage();
     setNavigatorOnline(true);
@@ -212,7 +212,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     };
 
     const downloadSession: PlaybackSession = {
-      sessionId: 'sess-dl-99',
+      sessionId: 'offline-item-99',
       libraryItemId: 'item-99',
       title: 'The Way of Kings',
       authorName: 'Brandon Sanderson',
@@ -220,20 +220,31 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       coverUrl: '/api/covers/item-99',
       duration: 3600,
       currentTime: 0,
-      chapters: [{ id: 0, start: 0, end: 3600, title: 'Prologue' }],
+      chapters: [
+        { id: 0, start: 0, end: 1830, title: 'Prologue' },
+        { id: 1, start: 1830, end: 3600, title: 'Stormlight' },
+      ],
       tracks: [
         {
-          index: 0,
+          index: 1,
           ino: 'ino-99',
           startOffset: 0,
-          duration: 3600,
+          duration: 1800,
           mimeType: 'audio/mp4',
           streamUrl: '/api/player/stream/item-99/ino-99',
+        },
+        {
+          index: 2,
+          ino: 'ino-100',
+          startOffset: 1800,
+          duration: 1800,
+          mimeType: 'audio/mp4',
+          streamUrl: '/api/player/stream/item-99/ino-100',
         },
       ],
     };
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === '/api/auth/me') {
         return Response.json({
@@ -259,7 +270,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       if (url === '/api/player/item-99/download-session') {
         return Response.json({ session: downloadSession });
       }
-      if (url === '/api/player/download/item-99/ino-99') {
+      if (url === '/api/player/download/item-99/ino-99' || url === '/api/player/download/item-99/ino-100') {
         return new Response(new Uint8Array(2048), {
           status: 200,
           headers: {
@@ -274,7 +285,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       return Response.json({});
     });
 
-    render(<App />);
+    const { unmount } = render(<App />);
 
     await waitFor(() =>
       expect(screen.getByText('The Way of Kings')).toBeInTheDocument()
@@ -303,6 +314,30 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     expect(screen.queryByText(/Offline ready/i)).not.toBeInTheDocument();
     expect(screen.getByText('The Way of Kings')).toBeInTheDocument();
 
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/player/item-99/play')).toBe(false);
+
+    unmount();
+    setNavigatorOnline(false);
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    const playAudio = vi.spyOn(HTMLMediaElement.prototype, 'play');
+    const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Saved' }));
+    await user.click(await screen.findByRole('button', { name: 'Play The Way of Kings' }));
+    const player = await screen.findByRole('dialog', { name: 'Now Playing' });
+    const audio = container.querySelector('audio')!;
+    expect(audio).toHaveAttribute('src', '/api/player/stream/item-99/ino-99');
+    expect(playAudio).toHaveBeenCalled();
+    playAudio.mockRestore();
+
+    await user.click(within(player).getByRole('button', { name: /^chapters$/i }));
+    const chapters = within(screen.getByRole('dialog', { name: 'Chapters' }));
+    await user.click(chapters.getByRole('button', { name: /Stormlight/i }));
+    expect(audio).toHaveAttribute('src', '/api/player/stream/item-99/ino-100');
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(30);
+    expect(await mockCache.match('/api/player/stream/item-99/ino-100')).toBeInstanceOf(Response);
+
+    await user.click(within(player).getByRole('button', { name: 'Minimize' }));
     // Navigate to Settings -> Offline Storage shows usage and one-tap Remove
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(await screen.findByText('Offline Storage')).toBeInTheDocument();

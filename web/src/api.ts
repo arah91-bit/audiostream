@@ -185,6 +185,15 @@ export const api = {
         keepalive: playback.keepalive,
       }
     ),
+  closeSession: (
+    sessionId: string,
+    listenerId?: string,
+    checkpoint?: { libraryItemId: string; currentTime: number; timeListened: number; duration: number; changedAt: number }
+  ) =>
+    jsonFetch<PlaybackProgressResponse>(
+      `/api/player/session/${encodeURIComponent(sessionId)}/close`,
+      { ...playbackRequest(checkpoint ?? {}, listenerId), keepalive: true }
+    ),
   syncItemProgress: (
     itemId: string,
     currentTime: number,
