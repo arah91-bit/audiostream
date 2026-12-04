@@ -126,6 +126,71 @@ describe('player download proxy routes (app.inject)', () => {
     expect(new Uint8Array(res.rawPayload)).toEqual(audioBytes);
   });
 
+  it('prepares and downloads an unopened book without opening an ABS playback session', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs: new AbsClient(config.absUrl, config.absLibraryId) });
+    apps.push(app);
+    const paths: string[] = [];
+    const fetchStub = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const path = url.pathname + url.search;
+      paths.push(`${init?.method ?? 'GET'} ${path}`);
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer token-user-1');
+      if (path === '/api/items/item-1?expanded=1&include=progress') {
+        return Response.json({
+          id: 'item-1',
+          media: {
+            duration: 270,
+            metadata: { title: 'Book One', authors: [{ name: 'Author' }] },
+            chapters: [{ id: 3, start: 150, end: 270, title: 'Part Two' }],
+            tracks: [
+              { index: 1, startOffset: 0, duration: 120, mimeType: 'audio/mpeg', metadata: { path: '/book/1.mp3' } },
+              { index: 2, startOffset: 120, duration: 150, mimeType: 'audio/mp4', metadata: { path: '/book/2.m4a' } },
+            ],
+            audioFiles: [
+              { index: 2, ino: '649644248522215261', metadata: { path: '/book/2.m4a' } },
+              { index: 1, ino: '649644248522215260', metadata: { path: '/book/1.mp3' } },
+            ],
+          },
+        });
+      }
+      if (path === '/api/items/item-1/file/649644248522215260') return new Response('track one');
+      if (path === '/api/items/item-1/file/649644248522215261') return new Response('track two');
+      return new Response(null, { status: 500 });
+    });
+
+    try {
+      const headers = { cookie: authCookie(config) };
+      const prepared = await app.inject({ url: '/api/player/item-1/download-session', headers });
+      expect(prepared.statusCode).toBe(200);
+      const { session } = prepared.json<{ session: PlaybackSession }>();
+      expect(session).toMatchObject({
+        sessionId: 'offline-item-1',
+        libraryItemId: 'item-1',
+        title: 'Book One',
+        authorName: 'Author',
+        duration: 270,
+        currentTime: 0,
+        chapters: [{ id: 3, start: 150, end: 270, title: 'Part Two' }],
+        tracks: [
+          { index: 1, ino: '649644248522215260', startOffset: 0, duration: 120, mimeType: 'audio/mpeg', streamUrl: '/api/player/stream/item-1/649644248522215260' },
+          { index: 2, ino: '649644248522215261', startOffset: 120, duration: 150, mimeType: 'audio/mp4', streamUrl: '/api/player/stream/item-1/649644248522215261' },
+        ],
+      });
+      for (const [index, track] of session.tracks.entries()) {
+        const downloaded = await app.inject({ url: `/api/player/download/item-1/${track.ino}`, headers });
+        expect(downloaded.body).toBe(index === 0 ? 'track one' : 'track two');
+      }
+      expect(paths).toEqual([
+        'GET /api/items/item-1?expanded=1&include=progress',
+        'GET /api/items/item-1/file/649644248522215260',
+        'GET /api/items/item-1/file/649644248522215261',
+      ]);
+    } finally {
+      fetchStub.mockRestore();
+    }
+  });
+
   it('returns download-session without clearing unstarted grabs', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
@@ -142,7 +207,7 @@ describe('player download proxy routes (app.inject)', () => {
     savedStore.upsertGrab('user-1', makeBook(), grab);
 
     const session: PlaybackSession = {
-      sessionId: 'sess-1',
+      sessionId: 'offline-item-1',
       libraryItemId: 'item-1',
       title: 'Book One',
       authorName: 'Author',
@@ -164,7 +229,7 @@ describe('player download proxy routes (app.inject)', () => {
     };
 
     const abs = {
-      startPlayback: vi.fn().mockResolvedValue(session),
+      getDownloadSession: vi.fn().mockResolvedValue(session),
     } as unknown as AbsClient;
     const app = await buildApp({ config, db, abs });
     apps.push(app);
@@ -188,10 +253,14 @@ describe('player download proxy routes (app.inject)', () => {
     const app = await buildApp({ config, db: openDatabase(':memory:'), abs: new AbsClient(config.absUrl, config.absLibraryId) });
     apps.push(app);
     const playback = { id: 'sess-1', libraryItemId: 'item-1', audioTracks: [], duration: 3600 };
+    const media = {
+      duration: 3600,
+      tracks: [{ index: 1, ino: 'ino-1', startOffset: 0, duration: 3600, mimeType: 'audio/mp4' }],
+    };
     const fetchStub = vi.spyOn(globalThis, 'fetch')
       .mockImplementationOnce(async () => Response.json(playback))
-      .mockImplementationOnce(async () => Response.json(playback))
-      .mockImplementationOnce(async () => Response.json({ ...playback, chapters: [] }));
+      .mockImplementationOnce(async () => Response.json({ media }))
+      .mockImplementationOnce(async () => Response.json({ media: { ...media, chapters: [] }, userMediaProgress: { currentTime: 25 } }));
     const headers = { cookie: authCookie(config) };
 
     try {
@@ -200,7 +269,7 @@ describe('player download proxy routes (app.inject)', () => {
       expect(live.json().session.chapters).toEqual([]);
       const download = () => app.inject({ url: '/api/player/item-1/download-session', headers });
       expect((await download()).statusCode).toBe(502);
-      expect((await download()).json().session.chapters).toEqual([]);
+      expect((await download()).json().session).toMatchObject({ chapters: [], currentTime: 25 });
     } finally {
       fetchStub.mockRestore();
     }

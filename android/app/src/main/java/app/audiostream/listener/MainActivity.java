@@ -165,6 +165,7 @@ public final class MainActivity extends Activity {
                 user -> signedIn(user, true), failure -> {
                     if (remembered != null) {
                         account = new ListenerLibrary(this, target, remembered, selected);
+                        connectPlaybackAccount();
                         showLibrary();
                         publishPlayback();
                     } else {
@@ -226,7 +227,7 @@ public final class MainActivity extends Activity {
     private void connectPlaybackAccount() {
         if (playback == null || account == null) return;
         if (!playback.belongsTo(account)) playback.stopPlayback();
-        if (online) playback.flush(account);
+        playback.connectProgress(account, online);
     }
 
     private void logout() {
@@ -283,8 +284,10 @@ public final class MainActivity extends Activity {
     }
 
     private void stopPlayback() {
-        if (playback != null) playback.stopPlayback();
-        else stopService(new Intent(this, PlaybackService.class));
+        if (playback != null) {
+            playback.stopPlayback();
+            playback.connectProgress(null, false);
+        } else stopService(new Intent(this, PlaybackService.class));
     }
 
     @SuppressWarnings("deprecation")
