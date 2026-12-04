@@ -592,7 +592,7 @@ public final class PlaybackService extends Service {
         PendingIntent toggle = PendingIntent.getService(this, 0, new Intent(this, PlaybackService.class)
                 .setAction(TOGGLE), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.app_icon).setLargeIcon(artwork).setContentTitle(title)
+                .setSmallIcon(R.drawable.playback_notification_icon).setLargeIcon(artwork).setContentTitle(title)
                 .setContentText(session == null ? "AudioStream" : session.optString("authorName"))
                 .setContentIntent(openPlayer).setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOnlyAlertOnce(true).setShowWhen(false)
