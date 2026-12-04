@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { migrateCatalogIdentities } from './catalog-identity.js';
 
 /**
  * Opens a SQLite database at `dbPath` (or `:memory:`) and ensures the schema
@@ -100,5 +101,6 @@ export function openDatabase(dbPath: string): DatabaseSync {
     );
   `);
 
+  migrateCatalogIdentities(db);
   return db;
 }
