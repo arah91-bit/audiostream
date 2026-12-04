@@ -40,7 +40,9 @@ A successful check returns HTTP 204. Use the published port from your Compose co
 
 In the owner dashboard, save the full HTTP or HTTPS URL your listeners can reach on your LAN, VPN, or public domain. Share the pairing link or have a listener scan its QR code. Both open that address. Use HTTPS for offline playback in the web app on other devices.
 
-In the installed Android app, enter that URL or choose **Scan pairing QR** to scan the dashboard code. You can also choose **Open in AudioStream for Android** from the dashboard on the phone. Confirm the displayed address, then sign in with your Audiobookshelf account. **Change server** lets you switch installations. Your downloads and pending listening progress follow the original server and Audiobookshelf account.
+In the installed Android or iPhone app, enter the URL or scan the listener QR code. You can also tap **Open in AudioStream** in the dashboard on your phone. Confirm the address and sign in with your Audiobookshelf account. Use **Change server** to switch installations. Your downloads and pending listening progress follow the original server and Audiobookshelf account.
+
+For development builds, see the [Android build and install instructions](android/README.md) and the [iPhone build and sideload instructions](ios/README.md).
 
 To configure the address from the Docker host, edit `/app/data/config.json` in the mounted data directory. Add or change `listenerUrl` in the JSON object, keeping any other settings.
 
