@@ -1802,7 +1802,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     ).toBeInTheDocument();
   });
 
-  it('opens BookDetailModal when tapping a Continue Listening card and steps back one level on popstate', async () => {
+  it('keeps keyboard focus in book details and restores it after Escape or popstate', async () => {
     const user = userEvent.setup();
     vi.stubGlobal(
       'fetch',
@@ -1870,9 +1870,10 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     expect(screen.getByRole('heading', { name: 'Browse' })).toBeInTheDocument();
     expect(pushStateSpy).toHaveBeenCalled();
 
-    // 2. Return to Home tab and tap Continue Listening card -> opens BookDetailModal
     await user.click(screen.getByRole('button', { name: 'Home' }));
-    await user.click(screen.getByText('Mistborn: The Final Empire'));
+    const card = screen.getByRole('button', { name: 'Mistborn: The Final Empire' });
+    card.focus();
+    await user.keyboard('{Enter}');
 
     const dialog = await screen.findByRole('dialog', {
       name: 'Mistborn: The Final Empire',
@@ -1884,7 +1885,25 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       within(dialog).getByRole('button', { name: 'Mistborn #1' })
     ).toBeInTheDocument();
 
-    // 3. Hardware Back (popstate) closes BookDetailModal instead of exiting
+    const close = within(dialog).getByRole('button', { name: 'Close' });
+    expect(close).toHaveFocus();
+    await user.tab();
+    expect(within(dialog).getByRole('button', { name: 'Brandon Sanderson' })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(close).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(within(dialog).getByRole('button', { name: 'Narrator: Michael Kramer' })).toHaveFocus();
+    await user.tab();
+    expect(close).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(dialog).not.toBeInTheDocument();
+    expect(card).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('dialog', { name: 'Mistborn: The Final Empire' })).toBeInTheDocument();
+
+    // Hardware Back (popstate) also closes book details before navigating away.
     await act(async () => {
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
@@ -1892,7 +1911,9 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       screen.queryByRole('dialog', { name: 'Mistborn: The Final Empire' })
     ).not.toBeInTheDocument();
 
-    // 4. Play from BookDetailModal immediately opens Now Playing, then Back minimizes Now Playing
+    expect(card).toHaveFocus();
+
+    // Play opens Now Playing immediately, then Back minimizes it.
     await user.click(screen.getByText('Mistborn: The Final Empire'));
     const reopenDialog = await screen.findByRole('dialog', {
       name: 'Mistborn: The Final Empire',
@@ -1965,7 +1986,13 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
 
     await user.click(within(player).getByRole('button', { name: /^queue/i }));
     const queueSheet = screen.getByRole('dialog', { name: 'Play Queue' });
-    await user.click(within(queueSheet).getByRole('button', { name: /Words of Radiance.*On Demand/i }));
+    const queuedCard = within(queueSheet).getByRole('button', { name: /Words of Radiance.*On Demand/i });
+    await user.click(queuedCard);
+    expect(within(screen.getByRole('dialog', { name: book.title })).getByRole('button', { name: 'Close' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: book.title })).not.toBeInTheDocument();
+    expect(queuedCard).toHaveFocus();
+    await user.keyboard('{Enter}');
 
     expect(grabCalls).toHaveLength(0);
     expect(getQueueState().items).toHaveLength(1);

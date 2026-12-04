@@ -298,10 +298,11 @@ function ListenerApp({
   const [bookDetail, setBookDetail] = useState<{
     book: CatalogBook;
     queuedEdition?: Edition;
+    launcher?: HTMLButtonElement;
   } | null>(null);
   const selectedBook = bookDetail?.book ?? null;
-  function setSelectedBook(book: CatalogBook | null) {
-    setBookDetail(book ? { book } : null);
+  function setSelectedBook(book: CatalogBook | null, launcher?: HTMLButtonElement) {
+    setBookDetail(book ? { book, launcher } : null);
   }
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
   const [queue, setQueue] = useState<PlayQueueItem[]>([]);
@@ -776,10 +777,10 @@ function ListenerApp({
 
   useEffect(() => {
     const goBack = () => {
-      if (playerExpandedRef.current) {
-        setPlayerExpanded(false);
-      } else if (selectedBookRef.current) {
+      if (selectedBookRef.current) {
         setSelectedBook(null);
+      } else if (playerExpandedRef.current) {
+        setPlayerExpanded(false);
       } else if (catalogViewRef.current) {
         setCatalogView(null);
       } else if (activeTabRef.current === 'browse' && queryRef.current.trim()) {
@@ -1166,9 +1167,8 @@ function ListenerApp({
     }
   }
 
-  function handleSelectQueueItem(item: PlayQueueItem) {
-    setPlayerExpanded(false);
-    setBookDetail({ book: item.book, queuedEdition: item.edition });
+  function handleSelectQueueItem(item: PlayQueueItem, launcher: HTMLButtonElement) {
+    setBookDetail({ book: item.book, queuedEdition: item.edition, launcher });
   }
 
   function handlePlayQueueItem(
@@ -1836,6 +1836,7 @@ function ListenerApp({
     if (!trimmed) return;
     const reqId = ++catalogRequestRef.current;
     setSelectedBook(null);
+    setPlayerExpanded(false);
     setCatalogView({ type, name: trimmed });
     setCatalogItems([]);
     setCatalogLoading(true);
@@ -1930,7 +1931,7 @@ function ListenerApp({
             renderCard={(book) => (
               <CatalogCard
                 book={book}
-                onClick={() => setSelectedBook(book)}
+                onClick={(event) => setSelectedBook(book, event.currentTarget)}
                 onSelectAuthor={handleSelectAuthor}
                 onSelectSeries={handleSelectSeries}
               />
@@ -1975,7 +1976,7 @@ function ListenerApp({
                     <LibraryCard
                       item={resumeItem}
                       playback={session?.libraryItemId === resumeItem.id ? playbackState : undefined}
-                      onClick={() => setSelectedBook(libraryItemToCatalogBook(resumeItem))}
+                      onClick={(event) => setSelectedBook(libraryItemToCatalogBook(resumeItem), event.currentTarget)}
                       onSelectAuthor={handleSelectAuthor}
                       onSelectSeries={handleSelectSeries}
                       onResume={() => void resumeFromHome(resumeItem)}
@@ -1994,8 +1995,8 @@ function ListenerApp({
                         <LibraryCard
                           key={item.id}
                           item={item}
-                          onClick={() =>
-                            setSelectedBook(libraryItemToCatalogBook(item))
+                          onClick={(event) =>
+                            setSelectedBook(libraryItemToCatalogBook(item), event.currentTarget)
                           }
                           onSelectAuthor={handleSelectAuthor}
                           onSelectSeries={handleSelectSeries}
@@ -2118,6 +2119,7 @@ function ListenerApp({
           key={selectedBook.id}
           book={selectedBook}
           initialEdition={bookDetail?.queuedEdition}
+          launcher={bookDetail?.launcher}
           activeGrab={activeGrab}
           onClose={() => setSelectedBook(null)}
           onPlayLibraryItem={(id) => {
@@ -2251,7 +2253,7 @@ function CatalogShelf({
 }: {
   title: string;
   items: CatalogBook[];
-  onSelectBook: (book: CatalogBook) => void;
+  onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
 }) {
@@ -2265,7 +2267,7 @@ function CatalogShelf({
           <div key={book.id} className="w-36 sm:w-40 shrink-0">
             <CatalogCard
               book={book}
-              onClick={() => onSelectBook(book)}
+              onClick={(event) => onSelectBook(book, event.currentTarget)}
               onSelectAuthor={onSelectAuthor}
               onSelectSeries={onSelectSeries}
             />
@@ -2287,7 +2289,7 @@ function LibraryCard({
 }: {
   item: LibraryItem;
   playback?: ActivePlaybackState;
-  onClick: () => void;
+  onClick: React.MouseEventHandler<HTMLButtonElement>;
   onSelectAuthor?: (author: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
   onResume?: () => void;

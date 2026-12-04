@@ -4,7 +4,7 @@ import { formatDuration } from '../api';
 
 interface CatalogCardProps {
   book: CatalogBook;
-  onClick: () => void;
+  onClick: React.MouseEventHandler<HTMLButtonElement>;
   onSelectAuthor?: (author: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
 }
