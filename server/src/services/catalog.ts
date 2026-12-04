@@ -96,7 +96,7 @@ export function mergeAndAnnotateCatalog(
 
   const catalog = groupCatalogBooks(spokarrRaw, absCandidates);
   const matchedIds = new Set(
-    catalog.map((c) => c.libraryItemId).filter(Boolean)
+    catalog.flatMap((book) => book.editions.map((edition) => edition.libraryItemId))
   );
 
   for (const item of absRaw) {

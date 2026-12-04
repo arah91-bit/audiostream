@@ -411,4 +411,38 @@ describe('GET /api/home (app.inject)', () => {
     expect(body.recommendationRows[0].title).toBe('More by Frank Herbert');
     expect(body.recommendationRows[0].items[0].title).toBe('Dune Messiah');
   });
+  it.each([true, false])('skips missing authors in history (known author: %s)', async (hasKnownAuthor) => {
+    const config = makeTestConfig();
+    const continueListening = [
+      { id: 'unknown', title: 'Anonymous Book', authorName: 'Unknown Author' },
+      ...(hasKnownAuthor ? [{ id: 'known', title: 'Dune', authorName: 'Frank Herbert' }] : []),
+    ];
+    const abs = {
+      getHomeShelves: vi.fn().mockResolvedValue({ continueListening, recentlyAdded: [] }),
+      getMeProgress: vi.fn().mockResolvedValue(new Map()),
+      searchLibrary: vi.fn().mockResolvedValue([]),
+    } as unknown as AbsClient;
+    const spokarr = {
+      discover: vi.fn().mockResolvedValue([]),
+      search: vi.fn(async (query: string) => query === 'Frank Herbert'
+        ? [{ asin: 'B00DUNE002', title: 'Dune Messiah', authors: ['Frank Herbert'] }]
+        : []),
+    } as unknown as SpokarrClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/home',
+      headers: { cookie: authCookie(config) },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().continueListening).toEqual(continueListening);
+    expect(response.json().recommendationRows.map((row: { title: string }) => row.title))
+      .toEqual(hasKnownAuthor ? ['More by Frank Herbert'] : []);
+    expect(spokarr.search).not.toHaveBeenCalledWith('Unknown Author', expect.anything());
+    expect(abs.searchLibrary).not.toHaveBeenCalledWith(expect.anything(), 'Unknown Author');
+  });
+
 });
