@@ -1,38 +1,34 @@
 # AudioStream
 
-**Find your next audiobook and start listening from the same screen.**
+**See a book you want? Click once and it plays.**
 
-AudioStream is a lightweight, self-hosted web player for Audiobookshelf. It brings the feel of an on-demand streaming app to the library you already run. Browse for something new, see which editions you already own, and pick up where you left off with your Audiobookshelf account.
+Search beyond your Audiobookshelf library. When you find a book you want, click **Import & Play**. AudioStream uses your Spokarr setup to get the book into Audiobookshelf and starts playback as soon as it’s ready, without leaving AudioStream. Books already in your library play immediately.
 
-**[Install with Docker](docs/self-hosting/README.md)** · [GitHub Wiki](https://github.com/arah91-bit/audiostream/wiki) · [Releases](https://github.com/arah91-bit/audiostream/releases/latest)
+On the maintainer’s setup, new books typically started playing **20–30 seconds after the click** across a handful of titles. The wait depends on how quickly your setup finds, downloads, and imports the book.
 
-## From “what should I listen to?” to pressing play
+Connect Audiobookshelf and Spokarr once. Then anyone with an Audiobookshelf account on your server can browse the wider catalog and go from finding a book to hearing it with a single click.
 
-Say you finish a book and want the next one in the series. Search for it in AudioStream. If it’s already in your library, open it and press **Play**. If it’s missing, **Import & Play** sends the request through Spokarr. You can follow its progress in **Saved** and start listening once the book is available in Audiobookshelf.
+## From Browse to Now Playing
 
-- **One place to browse and listen.** Search, compare editions, save books for later, and build a queue from the player.
-- **Your existing Audiobookshelf setup.** Keep your library, listener accounts, and listening progress in Audiobookshelf. AudioStream gives them a browser-based listening interface.
-- **Listening controls for long books.** Jump between chapters, adjust playback speed, add bookmarks, or set a sleep timer. Download a book before leaving Wi-Fi for offline listening in the web player.
+### 1. Find the book you want
 
-## A look at the app
+![AudioStream Browse showing The Lantern Map in a shelf of audiobooks](docs/self-hosting/images/04-browse.png)
 
-### Browse for your next book
+### 2. Click Import & Play
 
-![AudioStream Browse showing search, genre filters, and a shelf of audiobook covers](docs/self-hosting/images/04-browse.png)
+![The Lantern Map marked On Demand with the Import and Play button](docs/self-hosting/images/05-on-demand.png)
 
-### Request a title you don’t own yet
+### 3. Listen as soon as it’s ready
 
-![Book details for an on-demand audiobook with Import and Play and Import and Save controls](docs/self-hosting/images/05-on-demand.png)
+![The Lantern Map playing in AudioStream with chapter and book progress](docs/self-hosting/images/06-on-demand-playing.png)
 
-### Settle in and listen
-
-![AudioStream Now Playing showing chapter and book progress, playback controls, speed, sleep timer, and bookmarks](docs/self-hosting/images/03-now-playing.png)
-
-Screenshots show the released web app with sample books.
+Screenshots show the released web app with a sample book, a simulated import, and a short audio clip. Keep the book’s details open while it imports. If your browser blocks autoplay, the player will prompt you to tap **Play**.
 
 ## Self-host it
 
-The Docker guide walks you through connecting Audiobookshelf and Spokarr, choosing a library, and playing your first book. It includes copyable Compose files for a LAN or shared Docker network and an HTTPS example for Caddy. [Open the illustrated setup guide](docs/self-hosting/README.md).
+AudioStream is a lightweight web app you run alongside Audiobookshelf and Spokarr. The illustrated guide includes Docker Compose examples for a LAN or shared Docker network, plus an HTTPS example for Caddy.
+
+**[Install with Docker](docs/self-hosting/README.md)** · [GitHub Wiki](https://github.com/arah91-bit/audiostream/wiki) · [Releases](https://github.com/arah91-bit/audiostream/releases/latest)
 
 ## Development
 
