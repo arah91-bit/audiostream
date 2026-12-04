@@ -430,6 +430,40 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     expect(store.updateGrab('alice', book, job)).toBe(false);
   });
 
+  it('honors tombstones for offline snapshots under legacy catalog IDs', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+
+    const store = new SavedStore(db);
+    const book = makeBook({ id: 'brandonsanderson::', title: '王者之路' });
+    const job: GrabJob = {
+      id: 'grab-B003ZWFO7E',
+      title: book.title,
+      asins: book.defaultEdition.asins,
+      status: 'ready',
+      progress: 100,
+      message: null,
+      libraryItemId: 'abs-item-88',
+    };
+    store.unbookmark('alice', book.id, 200);
+    // Existing databases may have an orphaned dismissal after deleting the saved row.
+    db.prepare('INSERT INTO dismissed_grabs VALUES (?, ?, ?)').run('alice', book.id, job.id);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers: { cookie: authCookie(config, 'alice') },
+      payload: { saved: { items: [{
+        id: book.id, book, isBookmarked: true, unstartedGrab: job, savedAt: 100, updatedAt: 100,
+      }] } },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().saved).toEqual([]);
+  });
+
   it('reconciles stale processing unstartedGrab in GET /api/saved and POST /api/sync after BFF restart without regressing ready state', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');

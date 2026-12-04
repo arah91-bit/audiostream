@@ -12,6 +12,13 @@ import type {
 } from '@audiostream/shared';
 import { offlineStorage } from './storageContract';
 
+export interface DeferredPlaybackClose {
+  sessionId: string;
+  libraryItemId: string;
+  timestamp: number;
+  checkpoint?: { currentTime: number; timeListened: number; duration: number };
+}
+
 export type OfflineMutation =
   | {
       id: string;
@@ -55,6 +62,7 @@ export type OfflineMutation =
       duration: number;
       timestamp: number;
     }
+  | (DeferredPlaybackClose & { id: string; type: 'playback_close' })
   | {
       id: string;
       type: 'mark_finished';

@@ -507,7 +507,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(await screen.findByRole('dialog', { name: /now playing/i })).toBeInTheDocument();
   });
 
-  it('saves the final position before switching books or returning to a closed book', async () => {
+  it.each(['none', 'closing', 'starting'])('saves the final position when switching books (overlapping Play during: %s)', async (overlap) => {
     const { fetchMock } = stubApiFetch();
     const defaultFetch = fetchMock.getMockImplementation()!;
     const positions = new Map([['item-1', 900], ['item-2', 400]]);
@@ -516,6 +516,8 @@ describe('App phone-first shell, navigation, and themes', () => {
     const truncated: string[] = [];
     let releaseFirstClose!: () => void;
     const delayFirstClose = new Promise<void>((resolve) => { releaseFirstClose = resolve; });
+    let releaseSecondPlay!: () => void;
+    const delaySecondPlay = new Promise<void>((resolve) => { releaseSecondPlay = resolve; });
     let sessionCount = 0;
     fetchMock.mockImplementation(async (input, init) => {
       const url = String(input);
@@ -532,9 +534,18 @@ describe('App phone-first shell, navigation, and themes', () => {
         const libraryItemId = play[1];
         const sessionId = `session-${++sessionCount}`;
         open.set(sessionId, libraryItemId);
+        if (overlap === 'starting' && sessionId === 'session-2') await delaySecondPlay;
         return Response.json({ session: {
           ...makePlaybackSession(), sessionId, libraryItemId, currentTime: positions.get(libraryItemId),
         } });
+      }
+      const sync = /^\/api\/player\/session\/([^/]+)\/sync$/.exec(url);
+      if (sync) {
+        const libraryItemId = open.get(sync[1]);
+        if (!libraryItemId) return new Response(null, { status: 404 });
+        const { currentTime } = JSON.parse(String(init?.body));
+        positions.set(libraryItemId, currentTime);
+        return Response.json({ ok: true });
       }
       const close = /^\/api\/player\/session\/([^/]+)\/close$/.exec(url);
       if (close) {
@@ -544,7 +555,7 @@ describe('App phone-first shell, navigation, and themes', () => {
         const libraryItemId = open.get(key);
         if (!libraryItemId) return new Response(null, { status: 404 });
         const payload = JSON.parse(String(init?.body));
-        positions.set(libraryItemId, payload.currentTime);
+        if (payload.currentTime !== undefined) positions.set(libraryItemId, payload.currentTime);
         open.delete(key);
         return Response.json({ ok: true });
       }
@@ -564,12 +575,23 @@ describe('App phone-first shell, navigation, and themes', () => {
     await user.click(screen.getByRole('button', { name: 'Second Book Second Book' }));
 
     const details = await screen.findByRole('dialog', { name: 'Second Book' });
-    await user.click(within(details).getByRole('button', { name: /^Play$/i }));
+    const playSecond = within(details).getByRole('button', { name: /^Play$/i });
+    await user.click(playSecond);
+    if (overlap === 'closing') await user.click(playSecond);
     try {
       expect(closed).toEqual(['session-1']);
       expect(sessionCount).toBe(1);
     } finally {
       releaseFirstClose();
+    }
+    if (overlap === 'starting') {
+      try {
+        await waitFor(() => expect(sessionCount).toBe(2));
+        await user.click(playSecond);
+        expect(sessionCount).toBe(2);
+      } finally {
+        releaseSecondPlay();
+      }
     }
     await screen.findByRole('dialog', { name: 'Now Playing' });
     const second = container.querySelector('audio')!;
@@ -584,7 +606,9 @@ describe('App phone-first shell, navigation, and themes', () => {
 
     expect(returned.currentTime).toBe(915);
     expect(positions.get('item-2')).toBe(411);
-    expect(closed).toEqual(['session-1', 'session-2']);
+    expect(closed).toEqual(overlap === 'starting'
+      ? ['session-1', 'session-2', 'session-3']
+      : ['session-1', 'session-2']);
     expect(truncated).toEqual([]);
   });
 

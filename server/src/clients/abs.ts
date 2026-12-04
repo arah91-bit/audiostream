@@ -584,15 +584,17 @@ export class AbsClient {
     token: string,
     sessionId: string,
     checkpoint?: { currentTime: number; timeListened: number; duration: number }
-  ): Promise<void> {
+  ): Promise<boolean> {
     const res = await fetch(`${this.baseUrl}/api/session/${encodeURIComponent(sessionId)}/close`, {
       method: 'POST',
       headers: this.headers(token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(checkpoint ?? {}),
     });
-    if (!res.ok && (res.status !== 404 || checkpoint)) {
+    if (res.status === 404) return false;
+    if (!res.ok) {
       throw new Error(`ABS session close failed (${res.status})`);
     }
+    return true;
   }
 
   async fetchHlsFile(

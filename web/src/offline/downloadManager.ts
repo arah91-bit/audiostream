@@ -319,7 +319,10 @@ export function getOfflinePlaybackSession(
 
   const accepted = snap.playbackPositions?.[libraryItemId];
   const pending = readOfflineMutations(userId)
-    .filter((mutation) => 'libraryItemId' in mutation && mutation.libraryItemId === libraryItemId)
+    .filter((mutation) =>
+      'libraryItemId' in mutation && mutation.libraryItemId === libraryItemId &&
+      (mutation.type !== 'playback_close' || mutation.checkpoint !== undefined)
+    )
     .sort((a, b) => b.timestamp - a.timestamp)[0];
   const homeProgress = snap.home?.continueListening.find(
     (item) => item.id === libraryItemId
@@ -334,6 +337,7 @@ export function getOfflinePlaybackSession(
     positionChangedAt = pending.timestamp;
     positionLastUpdate = pending.timestamp;
     if (pending.type === 'playback_progress') currentTime = pending.currentTime;
+    if (pending.type === 'playback_close' && pending.checkpoint) currentTime = pending.checkpoint.currentTime;
     if (pending.type === 'reset_progress') currentTime = 0;
     if (pending.type === 'mark_finished') currentTime = record.session.duration;
   }

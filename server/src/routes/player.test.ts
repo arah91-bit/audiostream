@@ -398,13 +398,23 @@ it('closes an Audiobookshelf fixture session with its final position and preserv
   const positions = new Map<string, { currentTime: number; lastUpdate: number; isFinished: boolean }>([
     ['first', { currentTime: 10, lastUpdate: 1000, isFinished: false }],
     ['second', { currentTime: 250, lastUpdate: 4000, isFinished: false }],
+    ['expired', { currentTime: 30, lastUpdate: 1000, isFinished: false }],
   ]);
   const open = new Map([['session-a', 'first'], ['session-b', 'second']]);
   const closed: string[] = [];
   const fixture = createServer(async (request, response) => {
     const path = request.url ?? '';
     if (path.startsWith('/api/me/progress/')) {
-      const position = positions.get(path.split('/').at(-1)!);
+      const itemId = path.split('/').at(-1)!;
+      if (request.method === 'PATCH') {
+        let payload = '';
+        for await (const chunk of request) payload += chunk;
+        const { currentTime, lastUpdate } = JSON.parse(payload);
+        positions.set(itemId, { currentTime, lastUpdate, isFinished: false });
+        response.writeHead(200).end();
+        return;
+      }
+      const position = positions.get(itemId);
       response.writeHead(position ? 200 : 404, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(position ?? {}));
       return;
@@ -432,7 +442,7 @@ it('closes an Audiobookshelf fixture session with its final position and preserv
   const config = { ...makeTestConfig(), absUrl: `http://127.0.0.1:${address.port}` };
   const app = await buildApp({ config, abs: new AbsClient(config.absUrl, config.absLibraryId) });
   try {
-    for (const [sessionId, libraryItemId] of [...open.entries()]) {
+    for (const [sessionId, libraryItemId] of [...open.entries(), ['missing-session', 'expired']]) {
       const response = await app.inject({
         method: 'POST',
         url: `/api/player/session/${sessionId}/close`,
@@ -443,6 +453,7 @@ it('closes an Audiobookshelf fixture session with its final position and preserv
     }
     expect(positions.get('first')?.currentTime).toBe(125);
     expect(positions.get('second')?.currentTime).toBe(250);
+    expect(positions.get('expired')?.currentTime).toBe(125);
     expect(closed).toEqual(['session-a', 'session-b']);
   } finally {
     await app.close();

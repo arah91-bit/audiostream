@@ -71,6 +71,11 @@ async function reconcileOfflineSync({
         let result: PlaybackProgressResponse;
         if (mutation.type === 'playback_progress') {
           result = await uploadPlaybackProgress(userId, mutation);
+        } else if (mutation.type === 'playback_close') {
+          const { checkpoint, sessionId } = mutation;
+          result = await api.closeSession(sessionId, userId, checkpoint && {
+            ...checkpoint, libraryItemId: item, changedAt: timestamp,
+          });
         } else if (mutation.type === 'mark_finished') {
           result = await api.markFinished(item, timestamp, userId);
         } else {
@@ -83,6 +88,7 @@ async function reconcileOfflineSync({
           });
           const newerPending = readOfflineMutations(userId).some((queued) =>
             'libraryItemId' in queued && queued.libraryItemId === item &&
+            (queued.type !== 'playback_close' || queued.checkpoint !== undefined) &&
             JSON.stringify(queued) !== version && queued.timestamp >= timestamp
           );
           if (!newerPending && result.applied === false) applyPosition?.(item, currentTime, timestamp);

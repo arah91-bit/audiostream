@@ -58,6 +58,7 @@ import {
   setLastKnownUser,
   writeOfflineSnapshot,
   writeOfflineDownloads,
+  type DeferredPlaybackClose,
   type StoredOfflineDownloadRecord,
 } from './offline/offlineStore';
 import { flushOfflineSync } from './offline/syncManager';
@@ -261,6 +262,14 @@ export function App() {
     needsSignIn={needsSignIn} onSignIn={() => nativeListener ? nativeListener.signIn() : setShowSignIn(true)} />;
 }
 
+interface PlaybackOptions {
+  skipAutoSeries?: boolean;
+  seriesName?: string | null;
+  expandPlayer?: boolean;
+  autoPlay?: boolean;
+  preferDownload?: boolean;
+}
+
 function ListenerApp({
   user, onLogout, needsSignIn, onSignIn,
 }: {
@@ -347,6 +356,8 @@ function ListenerApp({
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const playerControls = useRef<AudioPlayerControls>(null);
   const closingWebPlayback = useRef<Promise<void> | null>(null);
+  const activeWebSession = useRef<PlaybackSession | null>(null);
+  const webPlayRequest = useRef<Promise<boolean | undefined> | null>(null);
   const [playbackState, setPlaybackState] = useState<ActivePlaybackState>({
     playing: false,
     globalTime: 0,
@@ -972,30 +983,59 @@ function ListenerApp({
     return subscribeAndroidPlayback(restore);
   }, [user, session]);
 
-  function closeWebPlayback() {
-    const closing = playerControls.current?.close();
-    if (closing && closingWebPlayback.current !== closing) {
-      closingWebPlayback.current = closing;
-      void closing.then(() => {
-        if (closingWebPlayback.current === closing) closingWebPlayback.current = null;
-      });
+  async function closeUnstartedWebSession(playback: PlaybackSession) {
+    if (playback.sessionId.startsWith('offline-')) return;
+    const { sessionId, libraryItemId } = playback;
+    try {
+      await api.closeSession(sessionId, user.id);
+    } catch {
+      handleOfflineClose({ sessionId, libraryItemId, timestamp: Date.now() });
     }
-    return closingWebPlayback.current;
   }
 
-  async function playLibraryItem(
+  function closeWebPlayback() {
+    const active = activeWebSession.current;
+    if (!active) return closingWebPlayback.current;
+
+    activeWebSession.current = null;
+    const controls = session?.sessionId === active.sessionId ? playerControls.current : null;
+    const closing = controls?.close() ?? closeUnstartedWebSession(active);
+    closingWebPlayback.current = closing;
+    void closing.then(() => {
+      if (closingWebPlayback.current === closing) closingWebPlayback.current = null;
+    });
+    return closing;
+  }
+
+  function playLibraryItem(
     itemId: string,
     book?: CatalogBook | null,
-    options?: {
-      skipAutoSeries?: boolean;
-      seriesName?: string | null;
-      expandPlayer?: boolean;
-      autoPlay?: boolean;
-      preferDownload?: boolean;
+    options?: PlaybackOptions
+  ): Promise<boolean | undefined> {
+    if (nativeListener) return startPlayback(itemId, book, options);
+
+    // Wait for any superseded request to close the session it opened.
+    const previous = webPlayRequest.current;
+    const request: Promise<boolean | undefined> = Promise.resolve(previous)
+      .then(() => current() ? startPlayback(itemId, book, options, current) : undefined);
+    webPlayRequest.current = request;
+    function current() {
+      return webPlayRequest.current === request;
     }
-  ): Promise<boolean> {
+    return request.finally(() => {
+      if (current()) webPlayRequest.current = null;
+    });
+  }
+
+  async function startPlayback(
+    itemId: string,
+    book: CatalogBook | null | undefined,
+    options: PlaybackOptions | undefined,
+    isCurrent = () => true
+  ): Promise<boolean | undefined> {
     const launchSession = (nextSession: PlaybackSession) => {
       setSessionAutoPlay(options?.autoPlay !== false);
+      if (!nativeListener) activeWebSession.current = nextSession;
       setSession(nextSession);
       setLastPlayedItemId(nextSession.libraryItemId);
       setPlaybackState({
@@ -1020,6 +1060,7 @@ function ListenerApp({
     if ((nativeListener && options?.preferDownload && offlineSession) || needsSignIn || navigator.onLine === false) {
       if (offlineSession) {
         if (!nativeListener) await closeWebPlayback();
+        if (!isCurrent()) return;
         launchSession(offlineSession);
         return true;
       }
@@ -1035,16 +1076,22 @@ function ListenerApp({
           setSession(null);
           setPlayerExpanded(false);
           await closing;
+          if (!isCurrent()) return;
         }
       }
       const supportedMimeTypes = nativeListener ? undefined : browserAudioMimeTypes();
       const res = await api.startPlay(itemId, supportedMimeTypes);
+      if (!isCurrent()) {
+        await closeUnstartedWebSession(res.session);
+        return;
+      }
       launchSession(res.session);
       if (!options?.skipAutoSeries) {
         void maybeAutoEnqueueSeries(book, options?.seriesName, itemId);
       }
       return true;
     } catch (err) {
+      if (!isCurrent()) return;
       if (user && (nativeListener || isOfflineOrNetworkError(err))) {
         if (offlineSession) {
           launchSession(offlineSession);
@@ -1514,6 +1561,15 @@ function ListenerApp({
     setPendingSyncCount(next.length);
   }
 
+  function handleOfflineClose(info: DeferredPlaybackClose) {
+    const next = enqueueOfflineMutation(user.id, {
+      id: `close-${info.sessionId}`,
+      type: 'playback_close',
+      ...info,
+    });
+    setPendingSyncCount(next.length);
+  }
+
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
     if (dismissedGrabsRef.current.get(book.id) === job.id) return;
     const now = Date.now();
@@ -1797,15 +1853,15 @@ function ListenerApp({
       expandPlayer: true,
       autoPlay: false,
     });
-    if (!opened && fallbackId && fallbackId !== targetId) {
+    if (opened === false && fallbackId && fallbackId !== targetId) {
       const openedFallback = await playLibraryItem(fallbackId, null, {
         skipAutoSeries: true,
         expandPlayer: true,
         autoPlay: false,
       });
-      if (openedFallback) return;
+      if (openedFallback !== false) return;
     }
-    if (!opened) {
+    if (opened === false) {
       setNotice('Start an audiobook to open Now Playing.');
       setTimeout(() => setNotice(null), 2500);
     }
@@ -1821,7 +1877,7 @@ function ListenerApp({
     setResuming(true);
     const started = await playLibraryItem(item.id, libraryItemToCatalogBook(item));
     setResuming(false);
-    if (!started && navigator.onLine !== false) {
+    if (started === false && navigator.onLine !== false) {
       setNotice('Could not resume playback. Try again.');
       setTimeout(() => setNotice(null), 2500);
     }
@@ -2233,6 +2289,7 @@ function ListenerApp({
           }
           onDownload={(id) => void handleDownloadItem(id)}
           onOfflineProgress={handleOfflineProgress}
+          onOfflineClose={handleOfflineClose}
           onClose={() => {
             if (nativeListener) nativeListener.control(session.libraryItemId, 'stop', 0);
             else void closeWebPlayback();
