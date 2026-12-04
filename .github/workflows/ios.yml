@@ -1,4 +1,4 @@
-name: iPhone simulator build
+name: iPhone build
 
 on:
   push:
@@ -49,4 +49,22 @@ jobs:
         with:
           name: AudioStream-iPhone-Simulator
           path: ${{ runner.temp }}/AudioStream-iPhone-Simulator.zip
+          if-no-files-found: error
+      - name: Build unsigned iPhone device app
+        run: |
+          xcodebuild -project ios/AudioStream.xcodeproj -scheme AudioStream \
+            -sdk iphoneos -configuration Release -derivedDataPath "$RUNNER_TEMP/audiostream" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Package unsigned IPA for sideload signing
+        run: |
+          app="$RUNNER_TEMP/audiostream/Build/Products/Release-iphoneos/AudioStream.app"
+          package="$RUNNER_TEMP/audiostream-ipa"
+          mkdir -p "$package/Payload"
+          ditto "$app" "$package/Payload/AudioStream.app"
+          cd "$package"
+          /usr/bin/zip -qry "$RUNNER_TEMP/AudioStream-iPhone-Unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AudioStream-iPhone-Unsigned
+          path: ${{ runner.temp }}/AudioStream-iPhone-Unsigned.ipa
           if-no-files-found: error
