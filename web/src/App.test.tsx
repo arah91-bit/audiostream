@@ -146,7 +146,7 @@ function makePlaybackSession(): PlaybackSession {
   };
 }
 
-function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
+function stubApiFetch(initialPrefs?: Partial<UserPreferences>, userType = 'user') {
   let prefs: UserPreferences = {
     theme: 'dark',
     defaultSpeed: 1,
@@ -162,7 +162,7 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
 
     if (url === '/api/auth/me') {
       return new Response(
-        JSON.stringify({ user: { id: 'u1', username: 'alice', type: 'user' } }),
+        JSON.stringify({ user: { id: 'u1', username: 'alice', type: userType } }),
         { status: 200 }
       );
     }
@@ -361,6 +361,12 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>) {
 }
 
 describe('App phone-first shell, navigation, and themes', () => {
+  it.each(['admin', 'root'])('links to the connection dashboard for an Audiobookshelf %s', async (type) => {
+    stubApiFetch(undefined, type);
+    render(<App />);
+    expect(await screen.findByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/setup');
+  });
+
   it('renders a 5-slot bottom navigation bar and switches between Home, Browse, Saved, and Settings', async () => {
     stubApiFetch();
     const user = userEvent.setup();
@@ -369,6 +375,7 @@ describe('App phone-first shell, navigation, and themes', () => {
 
     const nav = await screen.findByRole('navigation', { name: /primary/i });
     expect(nav).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Dashboard' })).not.toBeInTheDocument();
 
     expect(screen.getByRole('button', { name: /^home$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^browse$/i })).toBeInTheDocument();

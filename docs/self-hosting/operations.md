@@ -32,6 +32,8 @@ Merge the credentials into `secrets.json`, preserving the generated session secr
 
 To find `absLibraryId`, use the chosen library's `id` from Audiobookshelf's authenticated [list libraries endpoint](https://api.audiobookshelf.org/#get-all-libraries). Replace credentials together with their associated backend settings when moving a service. AudioStream validates edits and retains the last working settings when a candidate fails. Replacing the session secret takes effect after restart and requires listeners to sign in again.
 
+After connecting Audiobookshelf, sign in to AudioStream on the web with an Audiobookshelf admin or root account. Select **Dashboard** at the top right of Home to reopen the connection settings.
+
 To recover the owner dashboard, run the [one-time code command](README.md#install-and-play-your-first-book) again. Redeeming the new code replaces previous owner access. For scripted access and legacy environment migration, see the [versioned operator reference](https://github.com/arah91-bit/audiostream/blob/v0.1.1/README.md#manage-the-installation-from-files).
 
 ## Back up and restore

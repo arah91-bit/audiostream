@@ -2,7 +2,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isAudiobookshelfAdmin } from '@audiostream/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { AbsClient } from '../clients/abs.js';
+import type { AppConfig } from '../config.js';
+import { makeAuthGuard } from './auth-guard.js';
+import { SESSION_COOKIE_NAME } from './cookie.js';
 
 export const OWNER_COOKIE_NAME = 'audiostream_owner';
 const CODE_LIFETIME_MS = 10 * 60 * 1000;
@@ -73,14 +78,28 @@ export class OwnerAccess {
   }
 }
 
-export function makeOwnerGuard(ownerAccess: OwnerAccess) {
+export function makeOwnerGuard(ownerAccess: OwnerAccess, abs: AbsClient, config: AppConfig) {
+  const requireAuth = makeAuthGuard(config);
   return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     reply.header('Cache-Control', 'no-store');
     const authorization = request.headers.authorization;
     const bearer = authorization?.match(/^Bearer ([A-Za-z0-9_-]+)$/i)?.[1];
     const token = authorization === undefined ? request.cookies[OWNER_COOKIE_NAME] : bearer;
-    if (!ownerAccess.hasAccess(token)) {
-      reply.code(401).send({ error: 'Owner access required' });
+    if (ownerAccess.hasAccess(token)) return;
+
+    if (authorization === undefined && request.cookies[SESSION_COOKIE_NAME]) {
+      await requireAuth(request, reply);
+      if (reply.sent) return;
+      const session = request.session!;
+      if (isAudiobookshelfAdmin(session.user.type)) {
+        try {
+          if (await abs.sessionIsAdmin(session.absToken, session.user.id)) return;
+        } catch {
+          reply.code(503).send({ error: 'Audiobookshelf is unavailable' });
+          return;
+        }
+      }
     }
+    reply.code(401).send({ error: 'Owner access required' });
   };
 }

@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  isAudiobookshelfAdmin,
   parseSeriesLabel,
   type AudioBookmark,
   type AuthUser,
@@ -260,6 +261,20 @@ export class AbsClient {
     if (response.status === 401 || response.status === 403) return null;
     if (!response.ok) throw new Error(`ABS session refresh failed (${response.status})`);
     return parseLogin(await response.json());
+  }
+
+  async sessionIsAdmin(token: string, userId: string): Promise<boolean> {
+    const response = await fetch(`${this.baseUrl}/api/me`, {
+      headers: this.headers(token),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 401 || response.status === 403) return false;
+      throw new Error(`ABS session verification failed (${response.status})`);
+    }
+    const user: AuthUser = await response.json();
+    return user?.id === userId && isAudiobookshelfAdmin(user.type);
   }
 
   async sessionIsValid(token: string): Promise<boolean> {

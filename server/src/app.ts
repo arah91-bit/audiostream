@@ -16,7 +16,7 @@ import { openDatabase } from './db/sqlite.js';
 import { audiobookshelfConnection, audiobookshelfSettings } from './lib/audiobookshelf-connection.js';
 import { InstallationConfiguration, listenerUrlSetting } from './lib/installation-configuration.js';
 import { pushbulletConnection, pushbulletSetting } from './lib/pushbullet-connection.js';
-import { OwnerAccess } from './lib/owner-access.js';
+import { makeOwnerGuard, OwnerAccess } from './lib/owner-access.js';
 import { spokarrConnection, spokarrSettings } from './lib/spokarr-connection.js';
 import { registerOwnerConfigurationRoutes } from './routes/owner-configuration.js';
 import { registerOwnerRoutes } from './routes/owner.js';
@@ -140,8 +140,9 @@ export async function buildApp(
     return reply.header('Cache-Control', 'no-store').send({ version });
   });
 
-  registerOwnerRoutes(app, ownerAccess);
-  registerOwnerConfigurationRoutes(app, ownerAccess, configuration);
+  const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
+  registerOwnerRoutes(app, ownerAccess, requireOwner);
+  registerOwnerConfigurationRoutes(app, configuration, requireOwner);
   registerAuthRoutes(app, abs, config);
   registerLibraryRoutes(app, abs, spokarr, config);
   registerBrowseRoutes(app, abs, spokarr, config);

@@ -4,6 +4,7 @@ import {
   Bookmark,
   CheckCircle2,
   Headphones,
+  LayoutDashboard,
   Loader2,
   Play,
   Search,
@@ -12,6 +13,7 @@ import {
 import {
   applyReadyGrabToBook,
   getEditionLibraryItemId,
+  isAudiobookshelfAdmin,
   parseSeriesLabel,
   type AuthUser,
   BrowseCategory,
@@ -2018,14 +2020,23 @@ function ListenerApp({
                   </h1>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('browse')}
-                aria-label="Search catalog"
-                className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <Search className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {!nativeListener && !needsSignIn && isAudiobookshelfAdmin(user.type) && (
+                  <a href="/setup"
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                    <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
+                    Dashboard
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('browse')}
+                  aria-label="Search catalog"
+                  className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <Search className="w-4 h-4" />
+                </button>
+              </div>
             </header>
 
             {loadingHome && !home ? (

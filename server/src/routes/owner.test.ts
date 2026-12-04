@@ -65,6 +65,38 @@ it('establishes access locally while Audiobookshelf listener sessions stay unaut
   expect((await session({ cookie })).statusCode).toBe(401);
 });
 
+it.each(['admin', 'root'])('lets a signed-in %s open settings until their Audiobookshelf role changes', async (type) => {
+  let currentType = type;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (String(input) === `${config.absUrl}/login`) {
+      return Response.json({ user: { id: 'owner', username: 'books', type, token: 'admin-session' } });
+    }
+    expect(String(input)).toBe(`${config.absUrl}/api/me`);
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer admin-session');
+    return Response.json({ id: 'owner', username: 'books', type: currentType });
+  });
+  const login = await app.inject({
+    method: 'POST', url: '/api/auth/login', payload: { username: 'books', password: 'test-password' },
+  });
+  expect(login.statusCode).toBe(200);
+  const { name, value } = login.cookies[0]!;
+  const headers = { cookie: `${name}=${value}` };
+  const url = '/api/owner/configuration';
+
+  expect((await session(headers)).statusCode).toBe(204);
+  expect((await app.inject({ url, headers })).statusCode).toBe(200);
+  expect((await app.inject({
+    method: 'PATCH', url, headers, payload: { listenerUrl: 'https://listen.example.org' },
+  })).statusCode).toBe(200);
+
+  currentType = 'user';
+  expect((await session(headers)).statusCode).toBe(401);
+  expect((await app.inject({ url, headers })).statusCode).toBe(401);
+  expect((await app.inject({
+    method: 'PATCH', url, headers, payload: { listenerUrl: 'https://different.example.org' },
+  })).statusCode).toBe(401);
+});
+
 it('recovers owner access on a running server and preserves listener preferences across restarts', async () => {
   const owner = 'Bearer ' + host('establish');
   const listener = sealSession({

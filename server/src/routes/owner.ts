@@ -1,8 +1,8 @@
-import type { FastifyInstance } from 'fastify';
-import { makeOwnerGuard, OWNER_COOKIE_NAME, type OwnerAccess } from '../lib/owner-access.js';
+import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
+import { OWNER_COOKIE_NAME, type OwnerAccess } from '../lib/owner-access.js';
 
-export function registerOwnerRoutes(app: FastifyInstance, ownerAccess: OwnerAccess): void {
-  app.get('/api/owner/session', { preHandler: makeOwnerGuard(ownerAccess) }, async (_request, reply) => {
+export function registerOwnerRoutes(app: FastifyInstance, ownerAccess: OwnerAccess, preHandler: preHandlerHookHandler): void {
+  app.get('/api/owner/session', { preHandler }, async (_request, reply) => {
     return reply.code(204).send();
   });
 

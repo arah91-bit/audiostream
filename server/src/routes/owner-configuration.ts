@@ -1,15 +1,13 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
 import { listAudiobookLibraries } from '../lib/audiobookshelf-connection.js';
 import QRCode from 'qrcode';
 import { ConfigurationError, type InstallationConfiguration } from '../lib/installation-configuration.js';
-import { makeOwnerGuard, type OwnerAccess } from '../lib/owner-access.js';
 
 export function registerOwnerConfigurationRoutes(
   app: FastifyInstance,
-  ownerAccess: OwnerAccess,
   configuration: InstallationConfiguration,
+  preHandler: preHandlerHookHandler,
 ): void {
-  const preHandler = makeOwnerGuard(ownerAccess);
   app.get('/api/owner/configuration', { preHandler }, async () => configuration.view());
   app.get('/api/owner/configuration/pairing-qr', { preHandler }, async (_request, reply) => {
     const { listenerUrl } = configuration.snapshot();

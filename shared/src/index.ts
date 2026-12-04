@@ -4,6 +4,10 @@ export interface AuthUser {
   type: string;
 }
 
+export function isAudiobookshelfAdmin(type: string): boolean {
+  return type === 'admin' || type === 'root';
+}
+
 export interface Edition {
   /** Ordered ASINs (1 for standard editions, N for multi-part GraphicAudio splits). */
   asins: string[];
