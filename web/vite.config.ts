@@ -51,6 +51,7 @@ function offlineShell(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), offlineShell()],
+  resolve: { alias: [{ find: /^hls\.js$/, replacement: 'hls.js/light' }] },
   server: {
     port: 5173,
     proxy: {

@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AbsClient } from '../clients/abs.js';
@@ -5,6 +6,12 @@ import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import type { ReconcilePlaybackProgress } from '../services/playback-progress.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+
+function hlsAccessKey(secret: string, listenerId: string, sessionId: string): string {
+  return createHmac('sha256', secret)
+    .update(JSON.stringify(['hls', listenerId, sessionId]))
+    .digest('base64url');
+}
 
 async function proxyAudioStream(
   abs: AbsClient,
@@ -68,19 +75,27 @@ export function registerPlayerRoutes(
 ): void {
   const requireAuth = makeAuthGuard(config);
 
-  app.post<{ Params: { itemId: string } }>(
+  app.post<{ Params: { itemId: string }; Body: { supportedMimeTypes?: string[] } }>(
     '/api/player/:itemId/play',
     { preHandler: requireAuth },
     async (request, reply) => {
+      const listener = request.session!;
+      const supportedMimeTypes = request.body?.supportedMimeTypes;
+      if (supportedMimeTypes !== undefined && (!Array.isArray(supportedMimeTypes) ||
+        supportedMimeTypes.length > 30 || supportedMimeTypes.some((type) =>
+          typeof type !== 'string' || !/^audio\/[a-zA-Z0-9.+_-]+$/.test(type)
+        ))) {
+        return reply.code(400).send({ error: 'Invalid browser audio capabilities' });
+      }
       try {
-        const session = await abs.startPlayback(
-          request.session!.absToken,
-          request.params.itemId
-        );
-        savedStore?.clearUnstartedGrabByLibraryItemId(
-          request.session!.user.id,
-          request.params.itemId
-        );
+        const session = await abs.startPlayback(listener.absToken, request.params.itemId, supportedMimeTypes);
+        if (session.playbackMethod === 'hls') {
+          const key = hlsAccessKey(config.sessionSecret, listener.user.id, session.sessionId);
+          for (const track of session.tracks) {
+            track.streamUrl = `/api/player/hls/${session.sessionId}/${key}/output.m3u8`;
+          }
+        }
+        savedStore?.clearUnstartedGrabByLibraryItemId(listener.user.id, request.params.itemId);
         return { session };
       } catch (err) {
         request.log.error(err, 'Failed to start ABS playback');
@@ -167,6 +182,39 @@ export function registerPlayerRoutes(
         request.log.error(err, 'Failed to close ABS playback session');
         return reply.code(502).send({ error: 'Failed to close playback session' });
       }
+    }
+  );
+
+  app.get<{ Params: { sessionId: string; accessKey: string; file: string } }>(
+    '/api/player/hls/:sessionId/:accessKey/:file',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const { sessionId, accessKey, file } = request.params;
+      const listener = request.session!;
+      const playlist = file === 'output.m3u8';
+      // ABS playlists use relative output-N.ts URLs, so segments inherit the same listener-scoped path.
+      if (!/^[a-zA-Z0-9_-]+$/.test(sessionId) || (!playlist && !/^output-[0-9]+\.ts$/.test(file))) {
+        return reply.code(404).send();
+      }
+      const expected = hlsAccessKey(config.sessionSecret, listener.user.id, sessionId);
+      if (!/^[a-zA-Z0-9_-]{43}$/.test(accessKey) ||
+        !timingSafeEqual(Buffer.from(accessKey), Buffer.from(expected))) {
+        return reply.code(403).send();
+      }
+
+      const upstream = await abs.fetchHlsFile(
+        listener.absToken, sessionId, file, playlist ? undefined : request.headers.range,
+      );
+      reply.header('Cache-Control', 'private, no-store');
+      if (!upstream.ok) return reply.code(upstream.status >= 400 ? upstream.status : 502).send();
+
+      reply.code(upstream.status).type(playlist ? 'application/vnd.apple.mpegurl' : 'video/mp2t');
+      for (const header of ['content-range', 'content-length', 'accept-ranges']) {
+        if (header === 'content-length' && upstream.headers.has('content-encoding')) continue;
+        const value = upstream.headers.get(header);
+        if (value) reply.header(header, value);
+      }
+      return upstream.body ? reply.send(Readable.fromWeb(upstream.body as never)) : reply.send();
     }
   );
 

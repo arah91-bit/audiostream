@@ -478,8 +478,12 @@ export class AbsClient {
     };
   }
 
-  async startPlayback(token: string, itemId: string): Promise<PlaybackSession> {
-    const res = await fetch(`${this.baseUrl}/api/items/${itemId}/play`, {
+  async startPlayback(
+    token: string,
+    itemId: string,
+    supportedMimeTypes = ['audio/mp4', 'audio/mpeg', 'audio/aac', 'audio/flac', 'audio/ogg', 'audio/webm'],
+  ): Promise<PlaybackSession> {
+    const res = await fetch(`${this.baseUrl}/api/items/${encodeURIComponent(itemId)}/play`, {
       method: 'POST',
       headers: this.headers(token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
@@ -487,14 +491,7 @@ export class AbsClient {
           clientName: 'AudioStream',
           deviceId: 'audiostream-pwa',
         },
-        supportedMimeTypes: [
-          'audio/mp4',
-          'audio/mpeg',
-          'audio/aac',
-          'audio/flac',
-          'audio/ogg',
-          'audio/webm',
-        ],
+        supportedMimeTypes,
         mediaPlayer: 'html5',
       }),
     });
@@ -503,6 +500,7 @@ export class AbsClient {
     }
     const data = (await res.json()) as {
       id: string;
+      playMethod?: number;
       libraryItemId: string;
       duration: number;
       currentTime: number;
@@ -512,7 +510,8 @@ export class AbsClient {
       chapters?: { id: number; start: number; end: number; title: string }[];
       audioTracks?: {
         index: number;
-        ino: string;
+        ino?: string;
+        contentUrl?: string;
         startOffset: number;
         duration: number;
         mimeType: string;
@@ -521,8 +520,19 @@ export class AbsClient {
 
     const norm = normalizeAbsMetadata(data.mediaMetadata, data.displayAuthor);
 
+    // ABS PlayMethod.TRANSCODE returns one HLS track on the playback session's timeline.
+    const transcoded = data.playMethod === 2;
+    if (transcoded && (
+      !/^[a-zA-Z0-9_-]+$/.test(data.id) ||
+      data.audioTracks?.length !== 1 ||
+      data.audioTracks[0].contentUrl !== `/hls/${data.id}/output.m3u8`
+    )) {
+      throw new Error('ABS returned an invalid transcode playlist');
+    }
+
     return {
       sessionId: data.id,
+      ...(transcoded ? { playbackMethod: 'hls' } : {}),
       libraryItemId: data.libraryItemId,
       title: data.mediaMetadata?.title?.trim() || data.displayTitle?.trim() || 'Audiobook',
       authorName: norm.authorName,
@@ -536,11 +546,13 @@ export class AbsClient {
       chapters: Array.isArray(data.chapters) ? data.chapters : [],
       tracks: (data.audioTracks ?? []).map((t) => ({
         index: t.index,
-        ino: t.ino,
+        ino: transcoded ? data.id : t.ino ?? '',
         startOffset: t.startOffset,
         duration: t.duration,
         mimeType: t.mimeType,
-        streamUrl: `/api/player/stream/${data.libraryItemId}/${t.ino}`,
+        streamUrl: transcoded
+          ? `/hls/${data.id}/output.m3u8`
+          : `/api/player/stream/${encodeURIComponent(data.libraryItemId)}/${encodeURIComponent(t.ino ?? '')}`,
       })),
     };
   }
@@ -573,6 +585,16 @@ export class AbsClient {
     if (!res.ok && (res.status !== 404 || checkpoint)) {
       throw new Error(`ABS session close failed (${res.status})`);
     }
+  }
+
+  async fetchHlsFile(token: string, sessionId: string, file: string, range?: string): Promise<Response> {
+    return fetch(`${this.baseUrl}/hls/${encodeURIComponent(sessionId)}/${encodeURIComponent(file)}`, {
+      headers: this.headers(token, {
+        'Accept-Encoding': 'identity',
+        ...(range && { Range: range }),
+      }),
+      redirect: 'manual',
+    });
   }
 
   async fetchCover(token: string, itemId: string): Promise<Response> {

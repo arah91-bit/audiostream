@@ -437,6 +437,43 @@ describe('App phone-first shell, navigation, and themes', () => {
     );
   });
 
+  it('reports browser audio capabilities and plays the HLS source selected by Audiobookshelf', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation((type) =>
+      ['audio/mpeg', 'application/vnd.apple.mpegurl'].includes(type) ? 'probably' : ''
+    );
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockReturnValue(HTMLMediaElement.HAVE_METADATA);
+    const { fetchMock } = stubApiFetch();
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    const opened = makePlaybackSession();
+    const playlist = '/api/player/hls/session-1/access/output.m3u8';
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/player/item-1/play') {
+        expect(JSON.parse(String(init?.body))).toEqual({ supportedMimeTypes: ['audio/mpeg'] });
+        return Response.json({ session: {
+          ...opened, playbackMethod: 'hls',
+          tracks: [{ ...opened.tracks[0], streamUrl: playlist }],
+        } });
+      }
+      return defaultFetch(input, init);
+    });
+
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' }));
+    await screen.findByRole('dialog', { name: /now playing/i });
+    const audio = container.querySelector('audio')!;
+    expect(audio).toHaveAttribute('src', playlist);
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(opened.currentTime);
+    fireEvent.change(screen.getByRole('slider', { name: 'Book progress' }), { target: { value: '1400' } });
+    expect(audio.currentTime).toBe(1400);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/api\/player\/session\/.*\/sync$/),
+      expect.objectContaining({ body: expect.stringContaining('"currentTime":1400') }),
+    ));
+  });
+
   it('resumes from Home and keeps playback controls available in the mini-player', async () => {
     const { fetchMock } = stubApiFetch({ skipBackSeconds: 10, skipForwardSeconds: 45, defaultSpeed: 1.5 });
     const user = userEvent.setup();

@@ -73,6 +73,61 @@ describe('player download proxy routes (app.inject)', () => {
     }
   });
 
+  it('serves the ABS transcode playlist and its segments only to the listener who opened it', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({
+      config, db: openDatabase(':memory:'), abs: new AbsClient(config.absUrl, config.absLibraryId),
+    });
+    apps.push(app);
+    const playlist = '#EXTM3U\n#EXTINF:6,\noutput-0.ts\n#EXT-X-ENDLIST\n';
+    const fetchStub = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe(config.absUrl);
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer token-user-1');
+      if (url.pathname === '/api/items/item-1/play') {
+        expect(JSON.parse(String(init?.body)).supportedMimeTypes).toEqual(['audio/mpeg']);
+        return Response.json({
+          id: 'play-1', libraryItemId: 'item-1', playMethod: 2, duration: 6, currentTime: 0,
+          audioTracks: [{
+            index: 1, startOffset: 0, duration: 6, mimeType: 'application/vnd.apple.mpegurl',
+            contentUrl: '/hls/play-1/output.m3u8',
+          }],
+        });
+      }
+      if (url.pathname === '/hls/play-1/output.m3u8') return new Response(playlist);
+      if (url.pathname === '/hls/play-1/output-0.ts') return new Response(new Uint8Array([1, 2, 3]));
+      return new Response(null, { status: 404 });
+    });
+
+    try {
+      const headers = { cookie: authCookie(config) };
+      const opened = await app.inject({
+        method: 'POST', url: '/api/player/item-1/play', headers,
+        payload: { supportedMimeTypes: ['audio/mpeg'] },
+      });
+      expect(opened.statusCode).toBe(200);
+      const { session } = opened.json<{ session: PlaybackSession }>();
+      expect(session).toMatchObject({ playbackMethod: 'hls' });
+      const url = session.tracks[0].streamUrl;
+      const manifest = await app.inject({ url, headers });
+      expect(manifest.statusCode).toBe(200);
+      expect(manifest.headers['content-type']).toBe('application/vnd.apple.mpegurl');
+      expect(manifest.body).toBe(playlist);
+      const segment = new URL('output-0.ts', new URL(url, 'http://audiostream.test')).pathname;
+      const served = await app.inject({ url: segment, headers });
+      expect(served.statusCode).toBe(200);
+      expect(Array.from(served.rawPayload)).toEqual([1, 2, 3]);
+      for (const protectedUrl of [url, segment]) {
+        expect((await app.inject({ url: protectedUrl })).statusCode).toBe(401);
+        expect((await app.inject({
+          url: protectedUrl, headers: { cookie: authCookie(config, 'user-2') },
+        })).statusCode).toBe(403);
+      }
+    } finally {
+      fetchStub.mockRestore();
+    }
+  });
+
   it('requires auth and proxies downloadable audio files with attachment headers and Range support', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
