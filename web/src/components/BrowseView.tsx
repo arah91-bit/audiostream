@@ -30,7 +30,7 @@ interface BrowseViewProps {
   loadingMoreCategory?: boolean;
   onLoadMoreCategory?: () => void;
   onSelectCategory: (category: BrowseCategory | null) => void;
-  onSelectBook: (book: CatalogBook) => void;
+  onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
 }
@@ -188,7 +188,7 @@ export function BrowseView({
                   <div key={book.id} className="w-36 sm:w-40 shrink-0">
                     <CatalogCard
                       book={book}
-                      onClick={() => onSelectBook(book)}
+                      onClick={(event) => onSelectBook(book, event.currentTarget)}
                       onSelectAuthor={onSelectAuthor}
                       onSelectSeries={onSelectSeries}
                     />
@@ -230,7 +230,7 @@ function CatalogGridSection({
   loadingMore?: boolean;
   onLoadMore?: () => void;
   onClear?: () => void;
-  onSelectBook: (book: CatalogBook) => void;
+  onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
 }) {
@@ -340,7 +340,7 @@ function CatalogGridSection({
               <CatalogCard
                 key={book.id}
                 book={book}
-                onClick={() => onSelectBook(book)}
+                onClick={(event) => onSelectBook(book, event.currentTarget)}
                 onSelectAuthor={onSelectAuthor}
                 onSelectSeries={onSelectSeries}
               />

@@ -25,11 +25,11 @@ interface SavedViewProps {
   items: SavedBook[];
   queue?: PlayQueueItem[];
   downloads?: OfflineDownloadRecord[];
-  onSelectBook: (book: CatalogBook) => void;
+  onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
   onPlayLibraryItem: (itemId: string, preferDownload?: boolean) => void;
   onToggleSave: (book: CatalogBook) => void;
   onDismissGrab: (item: SavedBook, job: GrabJob) => void;
-  onSelectQueueItem?: (item: PlayQueueItem) => void;
+  onSelectQueueItem?: (item: PlayQueueItem, launcher: HTMLButtonElement) => void;
   onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
   onRemoveFromQueue?: (bookId: string) => void;
   onClearQueue?: () => void;
@@ -147,7 +147,7 @@ export function SavedView({
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => onSelectBook(item.book)}
+                      onClick={(event) => onSelectBook(item.book, event.currentTarget)}
                       className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                     >
                       <img
@@ -279,7 +279,7 @@ export function SavedView({
               >
                 <button
                   type="button"
-                  onClick={() => onSelectBook(item.book)}
+                  onClick={(event) => onSelectBook(item.book, event.currentTarget)}
                   className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                 >
                   <img
@@ -346,7 +346,7 @@ export function SavedView({
               >
                 <button
                   type="button"
-                  onClick={() => onSelectBook(dl.book)}
+                  onClick={(event) => onSelectBook(dl.book, event.currentTarget)}
                   className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                 >
                   <img

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bookmark,
@@ -41,6 +41,7 @@ interface Props {
   initialEdition?: Edition;
   activeGrab: GrabJob | null;
   onClose: () => void;
+  launcher?: HTMLButtonElement;
   onPlayLibraryItem: (itemId: string) => void;
   onGrabEdition: (title: string, edition: Edition) => void;
   onImportAndSave?: (title: string, edition: Edition) => void;
@@ -70,6 +71,7 @@ export function BookDetailModal({
   initialEdition,
   activeGrab,
   onClose,
+  launcher,
   onPlayLibraryItem,
   onGrabEdition,
   onImportAndSave,
@@ -89,6 +91,58 @@ export function BookDetailModal({
   downloadProgress = 0,
   onProgressUpdated,
 }: Props) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    closeRef.current?.focus();
+
+    return () => {
+      dialog.close?.();
+      if (launcher?.isConnected) launcher.focus({ preventScroll: true });
+    };
+  }, [launcher]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (!dialog?.open || event.defaultPrevented) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+
+      const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
+        'a[href], button, input, select, textarea, summary, [tabindex]',
+      )).filter((control) =>
+        control.tabIndex >= 0 &&
+        !control.matches(':disabled') &&
+        !control.closest('[hidden], [inert]') &&
+        (control.checkVisibility?.({ visibilityProperty: true }) ?? true)
+      );
+      if (controls.length === 0) return;
+
+      const current = controls.findIndex((control) => control === document.activeElement);
+      const next = event.shiftKey
+        ? current <= 0 ? controls.length - 1 : current - 1
+        : (current + 1) % controls.length;
+
+      event.preventDefault();
+      controls[next]?.focus();
+    }
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   const bookEditions = book.editions.length > 0 ? book.editions : [book.defaultEdition];
   const initialEditionIndex = initialEdition
     ? bookEditions.findIndex((edition) => edition.primaryAsin === initialEdition.primaryAsin)
@@ -153,17 +207,19 @@ export function BookDetailModal({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4"
-      onClick={onClose}
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden bg-transparent text-[var(--text-primary)] outline-none open:flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop:bg-black/70 backdrop:backdrop-blur-sm"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={book.title}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl pb-[calc(1rem+env(safe-area-inset-bottom))]"
-      >
+      <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl pb-[calc(1rem+env(safe-area-inset-bottom))]">
         <div className="sticky top-0 z-10 flex items-center justify-between px-4 pt-3 pb-2 bg-[var(--bg-surface)]/95 backdrop-blur">
           <div className="w-9" aria-hidden="true" />
           <div
@@ -172,6 +228,7 @@ export function BookDetailModal({
           />
           <button
             type="button"
+            ref={closeRef}
             onClick={onClose}
             className="w-9 h-9 rounded-full bg-[var(--bg-surface-elevated)] hover:opacity-80 flex items-center justify-center text-[var(--text-secondary)] cursor-pointer"
             aria-label="Close"
@@ -208,7 +265,7 @@ export function BookDetailModal({
                 )}
               </div>
 
-              <h2 className="text-xl font-bold text-[var(--text-primary)] leading-snug">
+              <h2 id={titleId} className="text-xl font-bold text-[var(--text-primary)] leading-snug">
                 {book.title}
               </h2>
               {book.subtitle && (
@@ -720,6 +777,6 @@ export function BookDetailModal({
           </dl>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }
