@@ -1,3 +1,4 @@
+import { fetchForListener, iosListener } from '../androidListener';
 import type {
   AuthUser,
   CatalogBook,
@@ -96,8 +97,17 @@ function emptySnapshot(): OfflineSnapshot {
   };
 }
 
+function readValue(key: string): string | null {
+  return iosListener ? iosListener.readOfflineValue(key) : localStorage.getItem(key);
+}
+
+function writeValue(key: string, value: string): void {
+  if (iosListener) iosListener.writeOfflineValue(key, value);
+  else localStorage.setItem(key, value);
+}
+
 function openIdb(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (iosListener || typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
       const req = indexedDB.open(IDB_NAME, 1);
@@ -150,7 +160,7 @@ async function idbSet(key: string, value: unknown): Promise<boolean> {
 
 export function getLastKnownUser(): AuthUser | null {
   try {
-    const raw = localStorage.getItem(LAST_USER_KEY);
+    const raw = readValue(LAST_USER_KEY);
     return raw ? (JSON.parse(raw) as AuthUser) : null;
   } catch {
     return null;
@@ -159,7 +169,7 @@ export function getLastKnownUser(): AuthUser | null {
 
 export function wasExplicitlySignedOut(): boolean {
   try {
-    return localStorage.getItem(LAST_USER_KEY) === 'null';
+    return readValue(LAST_USER_KEY) === 'null';
   } catch {
     return false;
   }
@@ -171,9 +181,9 @@ export async function setLastKnownUser(user: AuthUser | null): Promise<void> {
   if (user) await idbSet(LAST_USER_KEY, user);
   try {
     if (user) {
-      localStorage.setItem(LAST_USER_KEY, JSON.stringify(user));
+      writeValue(LAST_USER_KEY, JSON.stringify(user));
     } else {
-      localStorage.setItem(LAST_USER_KEY, 'null');
+      writeValue(LAST_USER_KEY, 'null');
     }
   } catch {
     // Ignore storage errors
@@ -183,7 +193,7 @@ export async function setLastKnownUser(user: AuthUser | null): Promise<void> {
 
 export function readOfflineSnapshot(userId: string): OfflineSnapshot {
   try {
-    const raw = localStorage.getItem(`${SNAPSHOT_KEY_PREFIX}${userId}`);
+    const raw = readValue(`${SNAPSHOT_KEY_PREFIX}${userId}`);
     if (!raw) return emptySnapshot();
     const parsed = JSON.parse(raw) as Partial<OfflineSnapshot>;
     return { ...emptySnapshot(), ...parsed };
@@ -228,11 +238,20 @@ async function updateOfflineSnapshot(
   async function write() {
     const previous = readOfflineSnapshot(userId);
     const next = { ...previous, ...patch(previous) };
+    if (iosListener && durable) {
+      const value = JSON.stringify(next);
+      const response = await fetchForListener('/ios/offline/save', {
+        method: 'POST', body: JSON.stringify({ key, value }),
+      });
+      if (!response.ok) throw new Error('Could not save the download in offline storage');
+      iosListener.rememberOfflineValue(key, value);
+      return next;
+    }
     if (durable && !await idbSet(key, next)) {
       throw new Error('Could not save the download in offline storage');
     }
     try {
-      localStorage.setItem(key, JSON.stringify(next));
+      writeValue(key, JSON.stringify(next));
     } catch {
       if (durable) {
         await idbSet(key, previous);
@@ -268,7 +287,7 @@ export async function hydrateOfflineSnapshot(
 
 export function readOfflineMutations(userId: string): OfflineMutation[] {
   try {
-    const raw = localStorage.getItem(`${MUTATIONS_KEY_PREFIX}${userId}`);
+    const raw = readValue(`${MUTATIONS_KEY_PREFIX}${userId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as OfflineMutation[]) : [];
@@ -283,7 +302,7 @@ export function writeOfflineMutations(
 ): void {
   const key = `${MUTATIONS_KEY_PREFIX}${userId}`;
   try {
-    localStorage.setItem(key, JSON.stringify(mutations));
+    writeValue(key, JSON.stringify(mutations));
   } catch {
     // Ignore storage errors
   }

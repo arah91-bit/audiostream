@@ -23,6 +23,9 @@ interface AndroidListener {
 interface IOSListener extends AndroidListener {
   openSession: (session: PlaybackSession, autoPlay: boolean) => void;
   abort: (id: number) => void;
+  readOfflineValue: (key: string) => string | null;
+  rememberOfflineValue: (key: string, value: string) => void;
+  writeOfflineValue: (key: string, value: string) => void;
 }
 
 declare global {

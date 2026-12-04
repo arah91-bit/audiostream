@@ -9,6 +9,7 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
     private let client: ServerClient
     private let listener: String
     private let downloads: Downloads
+    private let offline: OfflineState
     private let origin: URL
     private let controller: WKUserContentController
     private let actions: [String: () -> Void]
@@ -31,13 +32,20 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         self.client = client
         self.actions = actions
         self.validateIdentity = validateIdentity
-        listener = identity["id"] as? String ?? ""
-        downloads = Downloads(client: client, listener: listener)
-        player = Player(client: client, downloads: downloads)
+        let listener = identity["id"] as? String ?? ""
+        self.listener = listener
+        let downloads = Downloads(client: client, listener: listener)
+        self.downloads = downloads
+        let player = Player(client: client, downloads: downloads)
+        self.player = player
+        let offline = OfflineState(pairing: client.pairing, listener: listener)
+        self.offline = offline
         let scope = client.pairing.scope(listener)
-        origin = URL(string: "\(Self.scheme)://\(scope.prefix(40)).audiostream.invalid/")!
+        let origin = URL(string: "\(Self.scheme)://\(scope.prefix(40)).audiostream.invalid/")!
+        self.origin = origin
         let storeID = UUID(uuidString: "\(scope.prefix(8))-\(scope.dropFirst(8).prefix(4))-\(scope.dropFirst(12).prefix(4))-\(scope.dropFirst(16).prefix(4))-\(scope.dropFirst(20).prefix(12))")!
-        controller = WKUserContentController()
+        let controller = WKUserContentController()
+        self.controller = controller
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: storeID)
         config.userContentController = controller
@@ -49,7 +57,7 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         super.init()
         proxy.owner = self
         controller.add(self, name: "listener")
-        controller.addUserScript(WKUserScript(source: Self.bootstrap(identity), injectionTime: .atDocumentStart,
+        controller.addUserScript(WKUserScript(source: Self.bootstrap(identity, offline.values), injectionTime: .atDocumentStart,
                                             forMainFrameOnly: true))
         view.navigationDelegate = self
         view.isOpaque = false
@@ -95,6 +103,10 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
             if let id = body["item"] as? String, let command = body["command"] as? String {
                 player.control(item: id, command: command, value: body["value"] as? Double ?? 0)
             }
+        case "writeOfflineValue":
+            if let key = body["key"] as? String, let value = body["value"] as? String {
+                try? offline.save(key: key, value: value)
+            }
         case "request":
             guard let id = body["id"] as? Int, bridgeTasks[id] == nil else { return }
             bridgeTasks[id] = Task {
@@ -119,6 +131,12 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
     private func bridgeResponse(_ request: [String: Any]) async throws -> (Int, String) {
         guard let method = request["method"] as? String, let path = request["path"] as? String,
               let payload = request["body"] as? String else { return (403, "{}") }
+        if method == "POST" && path == "/ios/offline/save" {
+            guard let body = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: String],
+                  let key = body["key"], let value = body["value"] else { return (400, "{}") }
+            try offline.save(key: key, value: value)
+            return (200, "{}")
+        }
         if method == "POST" && path.hasPrefix("/android/download/") {
             let body = try JSONSerialization.jsonObject(with: Data((payload.isEmpty ? "{}" : payload).utf8))
                 as? [String: Any] ?? [:]
@@ -139,8 +157,8 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
               Self.allowed(path), (!path.hasPrefix("/api/auth/") || (method == "GET" && path == "/api/auth/me")) else {
             return (403, "{}")
         }
-        let (data, response) = try await client.data(method, path, body: payload.isEmpty ? nil : Data(payload.utf8),
-                                                      listener: listener)
+        let body: Data? = method == "GET" ? nil : Data((payload.isEmpty ? "{}" : payload).utf8)
+        let (data, response) = try await client.data(method, path, body: body, listener: listener)
         if path == "/api/auth/me", response.statusCode == 200,
            let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
            let user = result["user"] as? [String: Any], !validateIdentity(user) {
@@ -182,13 +200,16 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         }
         let path = components.percentEncodedPath
         if path.hasPrefix("/api/") {
-            guard Self.allowed(path), !path.hasPrefix("/api/auth/") else { throw ListenerError("Unknown listener API") }
+            let isEvent = path.hasPrefix("/api/jobs/") && path.hasSuffix("/events")
+            guard isEvent || path.hasPrefix("/api/covers/") else {
+                throw ListenerError("Unknown listener asset")
+            }
             let endpoint = path + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
-            if path.hasSuffix("/events") {
+            if isEvent {
                 let (bytes, response) = try await client.bytes(endpoint, listener: listener)
                 try Task.checkCancellation()
                 respond(task, url: url, status: response.statusCode,
-                        headers: ["Content-Type": response.mimeType ?? "text/event-stream"])
+                        headers: ["Content-Type": "text/event-stream"])
                 for try await line in bytes.lines {
                     try Task.checkCancellation()
                     task.didReceive(Data((line + "\n").utf8))
@@ -199,8 +220,12 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
             }
             let (data, response) = try await client.data("GET", endpoint, listener: listener)
             try Task.checkCancellation()
+            let mime = response.mimeType ?? "application/octet-stream"
+            guard response.statusCode >= 400 || mime.hasPrefix("image/") else {
+                throw ListenerError("The server did not return a cover image")
+            }
             respond(task, url: url, status: response.statusCode,
-                    headers: ["Content-Type": response.mimeType ?? "application/octet-stream"])
+                    headers: ["Content-Type": mime, "X-Content-Type-Options": "nosniff"])
             task.didReceive(data)
             return
         }
@@ -220,19 +245,21 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
 
     private func respond(_ task: WKURLSchemeTask, url: URL, status: Int, headers: [String: String]) {
         var fields = headers
-        fields["Access-Control-Allow-Origin"] = "*"
+        fields["Access-Control-Allow-Origin"] = task.request.value(forHTTPHeaderField: "Origin") ?? "*"
+        fields["Access-Control-Allow-Credentials"] = "true"
         if let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: fields) {
             task.didReceive(response)
         }
     }
 
-    private static func bootstrap(_ identity: [String: Any]) -> String {
-        let data = (try? JSONSerialization.data(withJSONObject: [identity])) ?? Data("[]".utf8)
+    private static func bootstrap(_ identity: [String: Any], _ offline: [String: String]) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: [identity, offline])) ?? Data("[]".utf8)
         let json = String(decoding: data, as: UTF8.self)
         return """
         (() => {
           const send = (action, extra = {}) => window.webkit.messageHandlers.listener.postMessage({action, ...extra});
-          const identity = JSON.stringify((\(json))[0]);
+          const [user, values = {}] = \(json);
+          const identity = JSON.stringify(user);
           let playback = "";
           window.updateIOSPlayback = (state) => {
             playback = JSON.stringify(state);
@@ -241,6 +268,12 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
           window.AudioStreamIOS = {
             request: (id, method, path, body) => send("request", {id, method, path, body}),
             abort: (id) => send("abort", {id}),
+            readOfflineValue: (key) => Object.hasOwn(values, key) ? values[key] : null,
+            rememberOfflineValue: (key, value) => { values[key] = value; },
+            writeOfflineValue: (key, value) => {
+              values[key] = value;
+              send("writeOfflineValue", {key, value});
+            },
             identity: () => identity,
             playback: () => playback,
             signOut: () => send("signOut"),

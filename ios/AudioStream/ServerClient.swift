@@ -122,14 +122,22 @@ final class ServerClient {
            !header.lowercased().split(separator: ";").contains(where: {
                $0.trimmingCharacters(in: .whitespaces).hasPrefix("domain=")
            }) {
+            let maxAge = header.split(separator: ";").lazy.compactMap { attribute -> Int? in
+                let parts = attribute.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces).lowercased() == "max-age" else {
+                    return nil
+                }
+                return Int(parts[1].trimmingCharacters(in: .whitespaces))
+            }.first
             for item in HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: url)
                 where item.name == Self.name && (!item.isSecure || url.scheme == "https") {
-                if item.value.isEmpty || item.expiresDate.map({ $0 <= Date() }) == true {
+                let expiry = maxAge.map { Date().addingTimeInterval(Double(min($0, 34_560_000))) } ?? item.expiresDate
+                if item.value.isEmpty || expiry.map({ $0 <= Date() }) == true {
                     cookie = nil
                     SessionVault.remove(pairing.scope())
                     continue
                 }
-                let next = StoredCookie(value: item.value, path: item.path, secure: item.isSecure, expiry: item.expiresDate)
+                let next = StoredCookie(value: item.value, path: item.path, secure: item.isSecure, expiry: expiry)
                 try SessionVault.save(next, key: pairing.scope())
                 cookie = next
             }

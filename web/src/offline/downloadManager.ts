@@ -184,12 +184,13 @@ async function storeDownloadRecord({ book, session, totalBytes, downloadedAt, us
 
 async function saveOnIOS(userId: string, session: PlaybackSession, reportProgress: (percent: number) => void) {
   const params = JSON.stringify({ item: session.libraryItemId });
+  let settled = false;
   const progress = setInterval(() => {
     void fetchForListener('/android/download/progress', { method: 'POST', body: params })
       .then((response) => response.ok ? response.json() as Promise<{ percent: number }> : null)
       .then((update) => {
         requireActiveListener(userId);
-        if (update?.percent) reportProgress(update.percent);
+        if (!settled && update?.percent) reportProgress(update.percent);
       }).catch(() => {});
   }, 750);
   try {
@@ -200,6 +201,7 @@ async function saveOnIOS(userId: string, session: PlaybackSession, reportProgres
     if (!response.ok) throw new Error('Could not download the audiobook');
     return await response.json() as { totalBytes: number; downloadedAt: number };
   } finally {
+    settled = true;
     clearInterval(progress);
   }
 }

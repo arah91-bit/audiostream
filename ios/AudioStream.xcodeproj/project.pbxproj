@@ -20,7 +20,7 @@
   A11111111111111111111102 = {
    isa = PBXNativeTarget;
    buildConfigurationList = A11111111111111111111109;
-   buildPhases = (A11111111111111111111106, A11111111111111111111107);
+   buildPhases = (A11111111111111111111106, A11111111111111111111110, A11111111111111111111107);
    buildRules = ();
    dependencies = ();
    fileSystemSynchronizedGroups = (A11111111111111111111104);
@@ -62,7 +62,7 @@
    outputPaths = ();
    runOnlyForDeploymentPostprocessing = 0;
    shellPath = /bin/sh;
-   shellScript = "/bin/sh $SRCROOT/build-listener-assets.sh";
+   shellScript = "/bin/sh \"$SRCROOT/build-listener-assets.sh\"";
   };
   A11111111111111111111108 = {
    isa = XCConfigurationList;
@@ -89,6 +89,7 @@
    isa = XCBuildConfiguration;
    name = Debug;
    buildSettings = {
+    ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
     CURRENT_PROJECT_VERSION = 1;
     ENABLE_USER_SCRIPT_SANDBOXING = NO;
     INFOPLIST_FILE = AudioStream/Info.plist;
@@ -104,6 +105,7 @@
    isa = XCBuildConfiguration;
    name = Release;
    buildSettings = {
+    ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
     CURRENT_PROJECT_VERSION = 1;
     ENABLE_USER_SCRIPT_SANDBOXING = NO;
     INFOPLIST_FILE = AudioStream/Info.plist;
@@ -114,6 +116,12 @@
     SWIFT_VERSION = 5.0;
     TARGETED_DEVICE_FAMILY = 1;
    };
+  };
+  A11111111111111111111110 = {
+   isa = PBXResourcesBuildPhase;
+   buildActionMask = 2147483647;
+   files = ();
+   runOnlyForDeploymentPostprocessing = 0;
   };
   A1111111111111111111110F = {
    isa = PBXFileSystemSynchronizedBuildFileExceptionSet;

@@ -38,6 +38,11 @@ final class Player {
                                                        queue: .main) { [weak self] time in
             Task { @MainActor in self?.tick(time) }
         }
+        journal.onReconciled = { [weak self] item, time, _ in
+            guard let self, self.itemID == item, self.position == self.lastJournalPosition else { return }
+            self.lastJournalPosition = time
+            self.seek(time)
+        }
         journal.flush()
     }
 
@@ -78,7 +83,7 @@ final class Player {
             if finished { seek(0) }
             wantsPlay = true
             if failure != nil { trackIndex = nil; seek(position) }
-            else if seekTarget == nil { player.rate = speed }
+            else if seekTarget == nil { startAudio() }
         case "pause":
             wantsPlay = false
             player.pause()
@@ -91,7 +96,7 @@ final class Player {
         case "speed":
             if (0.5...5).contains(value) {
                 speed = Float(value)
-                if wantsPlay, seekTarget == nil { player.rate = speed }
+                if wantsPlay, seekTarget == nil { startAudio() }
             }
         case "sleep": sleepAt = value > 0 && value.isFinite ? Date(timeIntervalSince1970: value / 1000) : nil
         case "chapterSleep": sleepChapter = value > 0 && value.isFinite ? value : nil
@@ -182,11 +187,23 @@ final class Player {
             Task { @MainActor in
                 guard let self, self.operation == currentOperation else { return }
                 self.seekTarget = nil
-                if self.wantsPlay && self.failure == nil { self.player.rate = self.speed }
+                if self.wantsPlay && self.failure == nil { self.startAudio() }
                 self.publish()
             }
         }
         publish()
+    }
+
+    private func startAudio() {
+        do {
+            let audio = AVAudioSession.sharedInstance()
+            try audio.setCategory(.playback, mode: .spokenAudio)
+            try audio.setActive(true)
+            player.rate = speed
+        } catch {
+            failure = "Could not activate audio playback."
+            wantsPlay = false
+        }
     }
 
     private func advance() {

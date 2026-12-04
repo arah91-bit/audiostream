@@ -40,10 +40,10 @@ final class ListenerModel: ObservableObject {
         guard !restored else { return }
         restored = true
         guard let address = defaults.string(forKey: savedServer), let pairing = try? Pairing(address) else {
-            showPicker = true
+            showPicker = candidate == nil
             return
         }
-        await connect(pairing)
+        await connect(pairing, restoring: true)
     }
 
     func propose(_ text: String) {
@@ -57,10 +57,10 @@ final class ListenerModel: ObservableObject {
         }
     }
 
-    func connect(_ pairing: Pairing) async {
+    func connect(_ pairing: Pairing, restoring: Bool = false) async {
         closeCurrent()
         error = nil
-        candidate = nil
+        if !restoring { candidate = nil }
         showPicker = false
         showLogin = false
         selected = pairing
@@ -80,7 +80,7 @@ final class ListenerModel: ObservableObject {
                let identity = (try? JSONSerialization.jsonObject(with: saved)) as? [String: Any] {
                 try? activate(identity, client: next, saveIdentity: false)
             }
-            if listener == nil { showLogin = true }
+            if listener == nil && candidate == nil { showLogin = true }
             if (error as? ServerResponseError)?.status != 401 { self.error = error.localizedDescription }
         }
     }
