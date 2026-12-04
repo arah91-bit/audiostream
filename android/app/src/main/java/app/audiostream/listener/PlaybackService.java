@@ -60,6 +60,8 @@ public final class PlaybackService extends Service {
     private NotificationManager notifications;
     private AudioManager audio;
     private AudioFocusRequest focus;
+    private boolean focusGranted;
+    private boolean focusInterrupted;
     private MediaSession media;
     private PendingIntent openPlayer;
     private Runnable listener;
@@ -94,9 +96,7 @@ public final class PlaybackService extends Service {
         audio = getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(AUDIO).setWillPauseWhenDucked(true)
-                .setOnAudioFocusChangeListener(change -> {
-                    if (change < 0) pause();
-                }, clock).build();
+                .setOnAudioFocusChangeListener(this::onAudioFocusChange, clock).build();
         openPlayer = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class)
                 .setAction(SHOW_PLAYER).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE);
@@ -176,7 +176,7 @@ public final class PlaybackService extends Service {
     }
 
     void open(ListenerLibrary selected, String item, String title, boolean connected, boolean autoPlay) {
-        if (belongsTo(selected) && item.equals(this.item) && error == null) {
+        if (belongsTo(selected) && item.equals(this.item) && error == null && (connected || local)) {
             if (autoPlay) resume();
             return;
         }
@@ -271,16 +271,43 @@ public final class PlaybackService extends Service {
         }
     }
 
-    private void pause() {
-        if (!playWhenReady) return;
-        playWhenReady = false;
+    private void onAudioFocusChange(int change) {
+        if (change == AudioManager.AUDIOFOCUS_GAIN && focusInterrupted && playWhenReady) {
+            focusInterrupted = false;
+            focusGranted = true;
+            startIfReady();
+            publish();
+        } else if (change == AudioManager.AUDIOFOCUS_LOSS) {
+            pause();
+        } else if (playWhenReady && (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)) {
+            focusInterrupted = true;
+            focusGranted = false;
+            pauseOutput();
+            publish();
+        }
+    }
+
+    private void pauseOutput() {
         if (playing) {
             player.pause();
             playing = false;
             checkpoint(false);
         }
-        audio.abandonAudioFocusRequest(focus);
         clock.removeCallbacks(tick);
+    }
+
+    private void releaseFocus() {
+        focusInterrupted = false;
+        focusGranted = false;
+        audio.abandonAudioFocusRequest(focus);
+    }
+
+    private void pause() {
+        if (!playWhenReady) return;
+        playWhenReady = false;
+        pauseOutput();
+        releaseFocus();
         clock.postDelayed(leaveForeground, PAUSE_GRACE_MS);
         publish();
     }
@@ -353,11 +380,12 @@ public final class PlaybackService extends Service {
     }
 
     private void startIfReady() {
-        if (!ready || !playWhenReady || playing) return;
-        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+        if (!ready || !playWhenReady || playing || focusInterrupted) return;
+        if (!focusGranted && audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             pause();
             return;
         }
+        focusGranted = true;
         player.start();
         applySpeed();
         playing = true;
@@ -418,7 +446,7 @@ public final class PlaybackService extends Service {
     private void fail(String message) {
         checkpoint(false);
         releasePlayer();
-        audio.abandonAudioFocusRequest(focus);
+        releaseFocus();
         clock.removeCallbacks(leaveForeground);
         loading = false;
         playWhenReady = false;
@@ -445,7 +473,7 @@ public final class PlaybackService extends Service {
         sleepChapterEnd = -1;
         checkpoint(false);
         releasePlayer();
-        audio.abandonAudioFocusRequest(focus);
+        releaseFocus();
         clock.removeCallbacks(leaveForeground);
         media.setActive(false);
         media.setMetadata(null);

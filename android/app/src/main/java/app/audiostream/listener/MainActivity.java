@@ -16,6 +16,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -254,16 +255,19 @@ public final class MainActivity extends Activity {
         screen++;
         String identity = stored.getString(server.scope(account.listener) + "-user", "");
         listenerWeb = new ListenerWebView(this, server, account, identity, requests, this::logout, this::showLogin, this::showPairing, () -> playback);
-        var web = listenerWeb.view();
-        web.setOnApplyWindowInsetsListener((view, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
-                        | WindowInsets.Type.ime());
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            }
-            return insets;
+        FrameLayout viewport = new FrameLayout(this);
+        viewport.addView(listenerWeb.view(), new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        viewport.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT < 30) return insets;
+            var safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                    | WindowInsets.Type.ime());
+            // Size the WebView itself so CSS fixed controls stay inside the visible viewport.
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            return WindowInsets.CONSUMED;
         });
-        setContentView(web);
+        setContentView(viewport);
+        viewport.requestApplyInsets();
         listenerWeb.updatePlayback();
     }
 

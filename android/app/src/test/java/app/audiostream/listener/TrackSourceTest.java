@@ -39,7 +39,7 @@ public class TrackSourceTest {
             return rangeResponse(range, 2);
         })) {
             byte[] sample = new byte[1];
-            assertEquals(1, track.readAt(BLOCK_SIZE / 2, sample, 0, 1));
+            assertEquals(1, track.readAt(0, sample, 0, 1));
             assertTrue("The next range must start before the decoder asks for it",
                     readAheadStarted.await(1, TimeUnit.SECONDS));
             assertEquals(1, track.readAt(BLOCK_SIZE, sample, 0, 1));

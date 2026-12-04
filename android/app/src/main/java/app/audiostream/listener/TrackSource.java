@@ -71,7 +71,7 @@ final class TrackSource extends MediaDataSource {
         int blockOffset = (int) (offset - blockStart);
         int copyLength = Math.min(count, block.length - blockOffset);
         System.arraycopy(block, blockOffset, target, targetStart, copyLength);
-        if (size - blockStart > BLOCK_SIZE && blockOffset + copyLength >= BLOCK_SIZE / 2) {
+        if (size - blockStart > BLOCK_SIZE) {
             prefetch(blockStart + BLOCK_SIZE);
         }
         return copyLength;

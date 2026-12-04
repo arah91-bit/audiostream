@@ -26,7 +26,7 @@ interface SavedViewProps {
   queue?: PlayQueueItem[];
   downloads?: OfflineDownloadRecord[];
   onSelectBook: (book: CatalogBook) => void;
-  onPlayLibraryItem: (itemId: string) => void;
+  onPlayLibraryItem: (itemId: string, preferDownload?: boolean) => void;
   onToggleSave: (book: CatalogBook) => void;
   onDismissGrab: (item: SavedBook, job: GrabJob) => void;
   onSelectQueueItem?: (item: PlayQueueItem) => void;
@@ -373,7 +373,7 @@ export function SavedView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onPlayLibraryItem(dl.libraryItemId)}
+                  onClick={() => onPlayLibraryItem(dl.libraryItemId, true)}
                   aria-label={`Play ${dl.book.title}${shellReady ? ' offline' : ''}`}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-contrast)] px-3 py-2 text-xs font-bold shadow cursor-pointer shrink-0 hover:opacity-90"
                 >

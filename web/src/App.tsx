@@ -960,6 +960,7 @@ function ListenerApp({
       seriesName?: string | null;
       expandPlayer?: boolean;
       autoPlay?: boolean;
+      preferDownload?: boolean;
     }
   ): Promise<boolean> {
     const launchSession = (nextSession: PlaybackSession) => {
@@ -984,8 +985,8 @@ function ListenerApp({
       );
     };
 
-    if (needsSignIn || navigator.onLine === false) {
-      const offlineSession = getOfflinePlaybackSession(user.id, itemId);
+    const offlineSession = getOfflinePlaybackSession(user.id, itemId);
+    if ((androidListener && options?.preferDownload && offlineSession) || needsSignIn || navigator.onLine === false) {
       if (offlineSession) {
         launchSession(offlineSession);
         return true;
@@ -1003,8 +1004,7 @@ function ListenerApp({
       }
       return true;
     } catch (err) {
-      if (user && isOfflineOrNetworkError(err)) {
-        const offlineSession = getOfflinePlaybackSession(user.id, itemId);
+      if (user && (androidListener || isOfflineOrNetworkError(err))) {
         if (offlineSession) {
           launchSession(offlineSession);
           return true;
@@ -2033,7 +2033,7 @@ function ListenerApp({
             queue={queue}
             downloads={downloads}
             onSelectBook={setSelectedBook}
-            onPlayLibraryItem={(id) => void playLibraryItem(id)}
+            onPlayLibraryItem={(id, preferDownload) => void playLibraryItem(id, null, { preferDownload })}
             onToggleSave={(b) => void handleToggleSave(b)}
             onDismissGrab={(item, job) => void handleDismissSavedGrab(item, job)}
             onSelectQueueItem={handleSelectQueueItem}
