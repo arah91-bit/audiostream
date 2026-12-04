@@ -1,0 +1,53 @@
+name: Pull request checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  application:
+    name: Server and web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Build shared, server, and web workspaces
+        run: npm run build
+      - name: Typecheck workspaces
+        run: npm run typecheck
+      - name: Run server tests
+        run: npm --workspace=server test
+      - name: Run web tests
+        run: npm --workspace=web test
+      - name: Check for tracked TypeScript build metadata
+        run: test -z "$(git ls-files '*.tsbuildinfo')"
+
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK packages
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;35.0.0"
+      - run: npm ci
+      - name: Run Android unit tests and assemble the debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
