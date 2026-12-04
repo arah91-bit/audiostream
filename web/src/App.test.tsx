@@ -470,6 +470,87 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(await screen.findByRole('dialog', { name: /now playing/i })).toBeInTheDocument();
   });
 
+  it('saves the final position before switching books or returning to a closed book', async () => {
+    const { fetchMock } = stubApiFetch();
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    const positions = new Map([['item-1', 900], ['item-2', 400]]);
+    const open = new Map<string, string>();
+    const closed: string[] = [];
+    const truncated: string[] = [];
+    let releaseFirstClose!: () => void;
+    const delayFirstClose = new Promise<void>((resolve) => { releaseFirstClose = resolve; });
+    let sessionCount = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/home') {
+        const feed = makeHomeFeed();
+        feed.continueListening.push({ ...feed.continueListening[0], id: 'item-2', title: 'Second Book' });
+        return Response.json(feed);
+      }
+      const play = /^\/api\/player\/(item-[12])\/play$/.exec(url);
+      if (play) {
+        // Audiobookshelf closes the device's existing session on play.
+        truncated.push(...open.keys());
+        open.clear();
+        const libraryItemId = play[1];
+        const sessionId = `session-${++sessionCount}`;
+        open.set(sessionId, libraryItemId);
+        return Response.json({ session: {
+          ...makePlaybackSession(), sessionId, libraryItemId, currentTime: positions.get(libraryItemId),
+        } });
+      }
+      const close = /^\/api\/player\/session\/([^/]+)\/close$/.exec(url);
+      if (close) {
+        const key = close[1];
+        closed.push(key);
+        if (key === 'session-1') await delayFirstClose;
+        const libraryItemId = open.get(key);
+        if (!libraryItemId) return new Response(null, { status: 404 });
+        const payload = JSON.parse(String(init?.body));
+        positions.set(libraryItemId, payload.currentTime);
+        open.delete(key);
+        return Response.json({ ok: true });
+      }
+      return defaultFetch(input, init);
+    });
+
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    const resumeFirst = () => screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' });
+    await user.click(await resumeFirst());
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    const first = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(first);
+    fireEvent.play(first);
+    first.currentTime = 915;
+    await user.click(screen.getByRole('button', { name: 'Minimize' }));
+    await user.click(screen.getByRole('button', { name: 'Second Book Second Book' }));
+
+    const details = await screen.findByRole('dialog', { name: 'Second Book' });
+    await user.click(within(details).getByRole('button', { name: /^Play$/i }));
+    try {
+      expect(closed).toEqual(['session-1']);
+      expect(sessionCount).toBe(1);
+    } finally {
+      releaseFirstClose();
+    }
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    const second = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(second);
+    fireEvent.play(second);
+    second.currentTime = 411;
+    await user.click(screen.getByRole('button', { name: 'Close player' }));
+    await user.click(await resumeFirst());
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    const returned = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(returned);
+
+    expect(returned.currentTime).toBe(915);
+    expect(positions.get('item-2')).toBe(411);
+    expect(closed).toEqual(['session-1', 'session-2']);
+    expect(truncated).toEqual([]);
+  });
+
   it('navigates to dedicated Series and Author views from CatalogCard and BookDetailModal', async () => {
     const { fetchMock } = stubApiFetch();
     const user = userEvent.setup();

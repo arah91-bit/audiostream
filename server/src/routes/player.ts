@@ -138,6 +138,39 @@ export function registerPlayerRoutes(
     }
   );
 
+  app.post<{
+    Params: { sessionId: string };
+    Body: { currentTime?: number; timeListened?: number; duration?: number; libraryItemId?: string; changedAt?: number };
+  }>(
+    '/api/player/session/:sessionId/close',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const { currentTime, timeListened = 0, duration = 0, libraryItemId, changedAt } = request.body ?? {};
+      const session = request.session!;
+      const { sessionId } = request.params;
+      try {
+        if (changedAt === undefined && currentTime === undefined) {
+          await abs.closeSession(session.absToken, sessionId);
+          return { ok: true };
+        }
+        if (!libraryItemId || changedAt === undefined || !Number.isSafeInteger(changedAt) ||
+            changedAt <= 0 || currentTime === undefined || !Number.isFinite(currentTime)) {
+          return reply.code(400).send({ error: 'Invalid playback change' });
+        }
+        let wroteCheckpoint = false;
+        const result = await reconcile(session, libraryItemId, changedAt, { currentTime }, async () => {
+          await abs.closeSession(session.absToken, sessionId, { currentTime, timeListened, duration });
+          wroteCheckpoint = true;
+        });
+        if (!wroteCheckpoint) await abs.closeSession(session.absToken, sessionId);
+        return { ok: true, ...result };
+      } catch (err) {
+        request.log.error(err, 'Failed to close ABS playback session');
+        return reply.code(502).send({ error: 'Failed to close playback session' });
+      }
+    }
+  );
+
   app.get<{ Params: { itemId: string; ino: string } }>(
     '/api/player/stream/:itemId/:ino',
     { preHandler: requireAuth },

@@ -49,6 +49,7 @@ export interface ActivePlaybackState {
 
 export interface AudioPlayerControls {
   resume: () => void;
+  close: () => Promise<void>;
   applyPosition: (libraryItemId: string, currentTime: number, rejectedAt: number) => void;
 }
 
@@ -251,6 +252,8 @@ export function AudioPlayer({
   const observedPosition = useRef({ time: session.currentTime, timestamp: 0 });
   const isPlaying = useRef(false);
   const pendingUpload = useRef<PlaybackCheckpoint | null>(null);
+  const lastUpload = useRef<Promise<void> | null>(null);
+  const closing = useRef<Promise<void> | null>(null);
 
   function saveBookSpeed(value: number | null) {
     if (!speedKey) return;
@@ -442,7 +445,7 @@ export function AudioPlayer({
   }
 
   function syncProgress(time: number, keepalive = false) {
-    if (native) return;
+    if (native || closing.current) return;
     if (time === lastReportedPosition.current) {
       if (keepalive && pendingUpload.current) onOfflineProgress?.(pendingUpload.current);
       return;
@@ -467,7 +470,7 @@ export function AudioPlayer({
       : api.syncSession(session.sessionId, time, info.timeListened, session.duration, {
         libraryItemId: session.libraryItemId, changedAt: timestamp, listenerId, keepalive,
       });
-    void upload.then((result) => {
+    lastUpload.current = upload.then((result) => {
       if (!result.position || result.changedAt === undefined) return;
       const { currentTime, lastUpdate } = result.position;
       if (listenerId && isDownloaded) {
@@ -475,13 +478,56 @@ export function AudioPlayer({
           currentTime, lastUpdate, changedAt: result.changedAt,
         });
       }
-      if (result.applied === false && observedPosition.current.timestamp === timestamp) {
+      if (!closing.current && result.applied === false && observedPosition.current.timestamp === timestamp) {
         lastReportedPosition.current = currentTime;
         seekToGlobal(currentTime, false);
       }
     }).catch(() => { if (!keepalive) onOfflineProgress?.(info); }).finally(() => {
       if (pendingUpload.current === info) pendingUpload.current = null;
     });
+  }
+
+  function captureLatestPosition(audio = audioRef.current) {
+    if (isPlaying.current && audio && activeTrack && pendingSeekRef.current === null) {
+      observePosition(activeTrack.startOffset + audio.currentTime);
+    }
+    return observedPosition.current;
+  }
+
+  function closePlayback() {
+    if (closing.current) return closing.current;
+    if (native) return Promise.resolve();
+    const { time, timestamp } = captureLatestPosition();
+    stopListening();
+    if (session.sessionId.startsWith('offline-') || navigator.onLine === false) {
+      syncProgress(time, true);
+      closing.current = Promise.resolve();
+    } else {
+      const checkpoint = time === lastReportedPosition.current ? undefined : {
+        libraryItemId: session.libraryItemId,
+        sessionId: session.sessionId,
+        currentTime: time,
+        duration: session.duration,
+        timeListened: takeListeningSeconds(),
+        timestamp,
+      };
+      closing.current = Promise.resolve(lastUpload.current).then(async () => {
+        try {
+          await api.closeSession(session.sessionId, listenerId, checkpoint && {
+            libraryItemId: checkpoint.libraryItemId,
+            currentTime: checkpoint.currentTime,
+            duration: checkpoint.duration,
+            timeListened: checkpoint.timeListened,
+            changedAt: checkpoint.timestamp,
+          });
+        } catch {
+          if (checkpoint) onOfflineProgress?.(checkpoint);
+        }
+      });
+    }
+    isPlaying.current = false;
+    audioRef.current?.pause();
+    return closing.current;
   }
 
   function seekToGlobal(targetTime: number, report = true) {
@@ -525,6 +571,7 @@ export function AudioPlayer({
 
   useImperativeHandle(ref, () => ({
     resume: () => void resume(),
+    close: closePlayback,
     applyPosition: (libraryItemId, currentTime, rejectedAt) => {
       if (libraryItemId !== session.libraryItemId || observedPosition.current.timestamp > rejectedAt) return;
       lastReportedPosition.current = currentTime;
@@ -555,6 +602,8 @@ export function AudioPlayer({
     observedPosition.current = { time: session.currentTime, timestamp: 0 };
     latestChangeAt.current = 0;
     pendingUpload.current = null;
+    lastUpload.current = null;
+    closing.current = null;
     isPlaying.current = false;
     setControlsLocked(false);
     listeningStartedAt.current = null;
@@ -607,31 +656,48 @@ export function AudioPlayer({
 
   useEffect(() => {
     syncLatestRef.current = (keepalive, audio = audioRef.current) => {
-      if (isPlaying.current && audio && activeTrack && pendingSeekRef.current === null) {
-        observePosition(activeTrack.startOffset + audio.currentTime);
-      }
-      syncProgress(observedPosition.current.time, keepalive);
+      syncProgress(captureLatestPosition(audio).time, keepalive);
     };
   });
 
   useEffect(() => {
     const audio = audioRef.current;
     const checkpoint = () => syncLatestRef.current(true, audio);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') checkpoint();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', checkpoint);
     return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', checkpoint);
       checkpoint();
     };
   }, [session.sessionId]);
 
-  // Periodic sync every 15s while playing
   useEffect(() => {
-    if (!playing) return;
-    const id = setInterval(() => {
-      syncLatestRef.current();
-    }, 15000);
-    return () => clearInterval(id);
-  }, [playing, session.sessionId]);
+    if (!playing || native) return;
+    const { connection } = navigator as Navigator & {
+      connection?: EventTarget & { type?: string; effectiveType?: string; saveData?: boolean };
+    };
+    let timer: ReturnType<typeof setInterval>;
+    let interval: number;
+    function scheduleCheckpoint() {
+      const metered = connection?.saveData || connection?.type === 'cellular' ||
+        ['slow-2g', '2g', '3g'].includes(connection?.effectiveType ?? '');
+      const nextInterval = metered ? 30_000 : 15_000;
+      if (nextInterval === interval) return;
+      clearInterval(timer);
+      interval = nextInterval;
+      timer = setInterval(() => syncLatestRef.current(), interval);
+    }
+    scheduleCheckpoint();
+    connection?.addEventListener?.('change', scheduleCheckpoint);
+    return () => {
+      clearInterval(timer);
+      connection?.removeEventListener?.('change', scheduleCheckpoint);
+    };
+  }, [playing, native, session.sessionId]);
 
   useEffect(() => {
     if (sleepUntilMs === null) return;
@@ -970,6 +1036,14 @@ export function AudioPlayer({
               Now Playing
             </span>
             <div className="-mr-1 flex shrink-0 items-center">
+              <button
+                type="button"
+                onClick={onClose}
+                className="grid size-12 place-items-center rounded-xl"
+                aria-label="Close player"
+              >
+                <X aria-hidden="true" className="size-5" />
+              </button>
               {onDownload && (
                 <button
                   type="button"
