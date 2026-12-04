@@ -41,15 +41,15 @@ declare global {
 export const iosListener = typeof window === 'undefined' ? undefined : window.AudioStreamIOS;
 
 // The existing packaged-listener interface is shared by both native apps.
-export const androidListener = typeof window === 'undefined' ? undefined : iosListener ?? window.AudioStreamAndroid;
+export const nativeListener = typeof window === 'undefined' ? undefined : iosListener ?? window.AudioStreamAndroid;
 
 export function readAndroidIdentity(): AuthUser | null {
-  const stored = androidListener?.identity();
+  const stored = nativeListener?.identity();
   return stored ? JSON.parse(stored) : null;
 }
 
 export function readAndroidPlayback(): AndroidPlayback | undefined {
-  const state = androidListener?.playback();
+  const state = nativeListener?.playback();
   return state ? JSON.parse(state) : undefined;
 }
 
@@ -63,7 +63,7 @@ export function subscribeAndroidPlayback(listener: (state: AndroidPlayback) => v
 
 let nextRequest = 0;
 const pending = new Map<number, (response: Response) => void>();
-if (androidListener) {
+if (nativeListener) {
   window.updateAndroidPlayback = (state) => playbackEvents.dispatchEvent(new CustomEvent('playback', { detail: state }));
   window.completeAndroidRequest = (id, status, body) => {
     const callback = pending.get(id);
@@ -74,9 +74,9 @@ if (androidListener) {
 
 export function fetchForListener(path: string, options: RequestInit): Promise<Response> {
   const method = options.method ?? 'GET';
-  if (!androidListener || (!iosListener && method === 'GET')) return fetch(path, options);
+  if (!nativeListener || (!iosListener && method === 'GET')) return fetch(path, options);
   if (path === '/api/auth/logout') {
-    androidListener.signOut();
+    nativeListener.signOut();
     return Promise.resolve(new Response('{"ok":true}'));
   }
   return new Promise((resolve, reject) => {
@@ -97,7 +97,7 @@ export function fetchForListener(path: string, options: RequestInit): Promise<Re
       resolve(response);
     });
     try {
-      androidListener.request(id, method, path, typeof options.body === 'string' ? options.body : '');
+      nativeListener.request(id, method, path, typeof options.body === 'string' ? options.body : '');
     } catch (error) {
       signal?.removeEventListener('abort', abort);
       pending.delete(id);

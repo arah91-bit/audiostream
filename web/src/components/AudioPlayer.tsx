@@ -38,7 +38,7 @@ import {
 } from '../ambientColor';
 import { writeOfflinePlaybackPosition } from '../offline/offlineStore';
 import { api, formatTimestamp } from '../api';
-import { androidListener, iosListener, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from '../androidListener';
+import { nativeListener, iosListener, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from '../androidListener';
 import { PlayQueueList } from './PlayQueueList';
 
 export interface ActivePlaybackState {
@@ -175,7 +175,7 @@ export function AudioPlayer({
   onOfflineProgress,
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const native = androidListener;
+  const native = nativeListener;
   const nativeFinished = useRef(false);
   const updateNative = useRef<(state: AndroidPlayback) => void>(() => {});
   const minimizeButton = useRef<HTMLButtonElement>(null);

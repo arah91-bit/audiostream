@@ -52,6 +52,16 @@ final class ServerClient {
             throw ServerResponseError(status: response.statusCode,
                                       message: object?["error"] as? String ?? "Could not sign in to AudioStream")
         }
+        if method == "POST" {
+            guard cookie != nil else {
+                throw ServerResponseError(status: 401, message: "The server did not set a usable session. If your listener address uses HTTPS, pair with that address.")
+            }
+            let verified = try await identity()
+            guard verified["id"] as? String == id else {
+                throw ServerResponseError(status: 401, message: "Could not verify your AudioStream session")
+            }
+            return verified
+        }
         return user
     }
 

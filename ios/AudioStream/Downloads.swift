@@ -129,9 +129,9 @@ final class Downloads {
                     }
                     try checkEncoding(response)
                     guard let header = response.value(forHTTPHeaderField: "Content-Range"),
-                          let range = Self.byteRange(header),
-                          range.start == offset, range.total > offset,
-                          range.end == min(requestedEnd, range.total - 1) else {
+                          let range = AudioRange(header),
+                          range.first == offset, range.total > offset,
+                          range.last == min(requestedEnd, range.total - 1) else {
                         throw ListenerError("AudioStream returned an invalid download range")
                     }
                     let received = response.value(forHTTPHeaderField: "ETag")
@@ -140,7 +140,7 @@ final class Downloads {
                     }
                     etag = received.flatMap { Self.isStrongETag($0) ? $0 : nil }
                     total = range.total
-                    expected = range.end - offset + 1
+                    expected = range.last - offset + 1
                 }, chunk: { chunk in
                     guard Int64(buffer.count + chunk.count) <= expected else { throw invalidSize() }
                     buffer.append(chunk)
@@ -262,17 +262,6 @@ final class Downloads {
         try Task.checkCancellation()
         if files.fileExists(atPath: target.path) { try files.removeItem(at: target) }
         try files.moveItem(at: file, to: target)
-    }
-
-    private static func byteRange(_ header: String) -> (start: Int64, end: Int64, total: Int64)? {
-        guard header.range(of: "^bytes [0-9]+-[0-9]+/[0-9]+$", options: .regularExpression) != nil else {
-            return nil
-        }
-        let values = header.dropFirst("bytes ".count).split { $0 == "-" || $0 == "/" }
-        guard let start = Int64(values[0]), let end = Int64(values[1]), let total = Int64(values[2]) else {
-            return nil
-        }
-        return (start, end, total)
     }
 
     private static func isStrongETag(_ etag: String) -> Bool {

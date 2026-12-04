@@ -1,4 +1,4 @@
-import { androidListener, fetchForListener, iosListener } from '../androidListener';
+import { nativeListener, fetchForListener, iosListener } from '../androidListener';
 import type {
   CatalogBook,
   OfflineDownloadRecord,
@@ -148,11 +148,11 @@ async function storeLibraryItem(
   }
 
   requireActiveListener(userId);
-  if (androidListener) await transferToAndroid(cache, userId, session);
+  if (nativeListener) await transferToAndroid(cache, userId, session);
   const record = await storeDownloadRecord({
     book, session, totalBytes, downloadedAt: Date.now(), userId, reportProgress,
   });
-  if (androidListener) await Promise.allSettled(trackUrls.map((url) => cache.delete(url)));
+  if (nativeListener) await Promise.allSettled(trackUrls.map((url) => cache.delete(url)));
   return record;
 }
 
@@ -279,7 +279,7 @@ async function deleteStoredLibraryItem(
 ): Promise<OfflineDownloadRecord[]> {
   const snap = readOfflineSnapshot(userId);
   const target = snap.downloads.find((d) => d.libraryItemId === libraryItemId);
-  if (androidListener) {
+  if (nativeListener) {
     const response = await fetchForListener('/android/download/remove', {
       method: 'POST',
       body: JSON.stringify({ item: libraryItemId }),

@@ -1,4 +1,4 @@
-import { androidListener, fetchForListener, readAndroidIdentity, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from './androidListener';
+import { nativeListener, fetchForListener, readAndroidIdentity, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from './androidListener';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
@@ -142,7 +142,7 @@ function libraryItemToCatalogBook(item: LibraryItem): CatalogBook {
 }
 
 async function restoreAndroidDownloads(user: AuthUser) {
-  if (!androidListener) return;
+  if (!nativeListener) return;
   try {
     const response = await fetchForListener('/android/download/list', { method: 'POST' });
     if (!response.ok) return;
@@ -185,7 +185,7 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     async function checkIdentity() {
-      if (!androidListener && wasExplicitlySignedOut()) {
+      if (!nativeListener && wasExplicitlySignedOut()) {
         setAuthChecked(true);
         return;
       }
@@ -249,7 +249,7 @@ export function App() {
   }
 
   return <ListenerApp key={user.id} user={user} onLogout={() => void handleLogout()}
-    needsSignIn={needsSignIn} onSignIn={() => androidListener ? androidListener.signIn() : setShowSignIn(true)} />;
+    needsSignIn={needsSignIn} onSignIn={() => nativeListener ? nativeListener.signIn() : setShowSignIn(true)} />;
 }
 
 function ListenerApp({
@@ -798,7 +798,7 @@ function ListenerApp({
     const handlePopState = () => {
       isPopStateRef.current = goBack();
     };
-    if (androidListener) window.handleAndroidBack = goBack;
+    if (nativeListener) window.handleAndroidBack = goBack;
     window.addEventListener('popstate', handlePopState);
     return () => {
       window.removeEventListener('popstate', handlePopState);
@@ -831,7 +831,7 @@ function ListenerApp({
       (!prev.hasQuery && curr.hasQuery) ||
       (curr.tab !== 'home' && curr.tab !== prev.tab);
 
-    if (pushedDeeper && !androidListener) {
+    if (pushedDeeper && !nativeListener) {
       window.history.pushState({ audiostreamNav: true }, '');
     }
   }, [
@@ -949,7 +949,7 @@ function ListenerApp({
   }
 
   useEffect(() => {
-    if (!androidListener || !user || session) return;
+    if (!nativeListener || !user || session) return;
     const restore = (current: AndroidPlayback) => {
       if (current.session) {
         setSessionAutoPlay(false);
@@ -995,7 +995,7 @@ function ListenerApp({
     };
 
     const offlineSession = getOfflinePlaybackSession(user.id, itemId);
-    if ((androidListener && options?.preferDownload && offlineSession) || needsSignIn || navigator.onLine === false) {
+    if ((nativeListener && options?.preferDownload && offlineSession) || needsSignIn || navigator.onLine === false) {
       if (offlineSession) {
         launchSession(offlineSession);
         return true;
@@ -1013,7 +1013,7 @@ function ListenerApp({
       }
       return true;
     } catch (err) {
-      if (user && (androidListener || isOfflineOrNetworkError(err))) {
+      if (user && (nativeListener || isOfflineOrNetworkError(err))) {
         if (offlineSession) {
           launchSession(offlineSession);
           return true;
@@ -2070,8 +2070,8 @@ function ListenerApp({
               onRemoveDownload={(id) => void handleRemoveDownload(id)}
               onLogout={onLogout}
             />
-            {androidListener && (
-              <button type="button" onClick={() => androidListener?.changeServer()}
+            {nativeListener && (
+              <button type="button" onClick={() => nativeListener?.changeServer()}
                 className="mx-4 min-h-11 rounded-xl border border-[var(--border-subtle)] px-4 text-sm font-semibold">
                 Change server
               </button>
@@ -2201,7 +2201,7 @@ function ListenerApp({
           onDownload={(id) => void handleDownloadItem(id)}
           onOfflineProgress={handleOfflineProgress}
           onClose={() => {
-            androidListener?.control(session.libraryItemId, 'stop', 0);
+            nativeListener?.control(session.libraryItemId, 'stop', 0);
             setSession(null);
             setPlayerExpanded(false);
           }}

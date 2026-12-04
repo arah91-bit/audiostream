@@ -65,3 +65,20 @@ struct ListenerError: LocalizedError {
     var errorDescription: String?
     init(_ message: String) { errorDescription = message }
 }
+
+struct AudioRange {
+    let first: Int64
+    let last: Int64
+    let total: Int64
+
+    init?(_ value: String) {
+        guard value.range(of: "^bytes [0-9]+-[0-9]+/[0-9]+$", options: .regularExpression) != nil else { return nil }
+        let parts = value.split(whereSeparator: { " -/".contains($0) })
+        guard parts.count == 4, parts[0] == "bytes",
+              let first = Int64(parts[1]), let last = Int64(parts[2]), let total = Int64(parts[3]),
+              first >= 0, first <= last, last < total else { return nil }
+        self.first = first
+        self.last = last
+        self.total = total
+    }
+}
