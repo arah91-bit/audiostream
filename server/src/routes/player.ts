@@ -94,10 +94,9 @@ export function registerPlayerRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       try {
-        const session = await abs.startPlayback(
+        const session = await abs.getDownloadSession(
           request.session!.absToken,
           request.params.itemId,
-          { requireChapters: true },
         );
         return { session };
       } catch (err) {
