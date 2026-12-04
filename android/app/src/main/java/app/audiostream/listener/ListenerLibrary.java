@@ -1,7 +1,6 @@
 package app.audiostream.listener;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.net.Uri;
 import android.util.AtomicFile;
 
@@ -18,7 +17,7 @@ import java.util.Arrays;
 final class ListenerLibrary {
     final ServerClient client;
     private final File downloads;
-    private final SharedPreferences progress;
+    final ProgressJournal progress;
     final String listener;
     final long generation;
 
@@ -26,7 +25,10 @@ final class ListenerLibrary {
         this.client = client;
         String scope = server.scope(accountId);
         downloads = new File(new File(context.getFilesDir(), "downloads"), scope);
-        progress = context.getSharedPreferences("progress-" + scope, Context.MODE_PRIVATE);
+        progress = new ProgressJournal(
+                context.getSharedPreferences("progress-" + scope, Context.MODE_PRIVATE),
+                (item, event) -> request("POST", "/api/items/" + Uri.encode(item) + "/progress", event),
+                System::currentTimeMillis);
         listener = accountId;
         generation = client.generation();
     }
@@ -34,53 +36,6 @@ final class ListenerLibrary {
     boolean sameScope(ListenerLibrary other) {
         return other != null && client == other.client && listener.equals(other.listener)
                 && generation == other.generation;
-    }
-
-    String pendingPosition(String itemId) {
-        return progress.getString("pending:" + itemId, null);
-    }
-
-    String localPosition(String itemId) {
-        return progress.getString("position:" + itemId, null);
-    }
-
-    void record(String itemId, double position, double duration, boolean finished) throws Exception {
-        synchronized (progress) {
-            long changedAt = System.currentTimeMillis();
-            String previous = localPosition(itemId);
-            if (previous != null) changedAt = Math.max(changedAt, new JSONObject(previous).getLong("changedAt") + 1);
-            JSONObject event = new JSONObject().put("currentTime", position).put("duration", duration)
-                    .put("changedAt", changedAt).put("isFinished", finished);
-            if (!progress.edit().putString("pending:" + itemId, event.toString())
-                    .putString("position:" + itemId, event.toString()).commit()) {
-                throw new IOException("Could not save listening progress");
-            }
-        }
-    }
-
-    void flush() throws Exception {
-        for (String key : progress.getAll().keySet()) {
-            if (!key.startsWith("pending:")) continue;
-            String item = key.substring("pending:".length());
-            String event = pendingPosition(item);
-            if (event == null) continue;
-            JSONObject response = request("POST", "/api/items/" + Uri.encode(item) + "/progress",
-                    new JSONObject(event));
-            if (!response.optBoolean("ok")) continue;
-            synchronized (progress) {
-                if (!event.equals(pendingPosition(item))) continue;
-                SharedPreferences.Editor update = progress.edit().remove(key);
-                JSONObject winning = response.optJSONObject("position");
-                if (winning != null) {
-                    JSONObject position = new JSONObject(event)
-                            .put("currentTime", winning.getDouble("currentTime"))
-                            .put("changedAt", winning.getLong("lastUpdate"))
-                            .put("isFinished", winning.getBoolean("isFinished"));
-                    update.putString("position:" + item, position.toString());
-                }
-                update.commit();
-            }
-        }
     }
 
     JSONObject request(String method, String path, JSONObject body) throws Exception {
