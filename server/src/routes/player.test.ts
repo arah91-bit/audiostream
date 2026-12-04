@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { CatalogBook, GrabJob, PlaybackSession } from '@audiostream/shared';
@@ -328,4 +329,61 @@ describe('player download proxy routes (app.inject)', () => {
     });
     expect(mapped.seriesName).toBeNull();
   });
+});
+
+
+it('closes an Audiobookshelf fixture session with its final position and preserves newer progress', async () => {
+  const positions = new Map<string, { currentTime: number; lastUpdate: number; isFinished: boolean }>([
+    ['first', { currentTime: 10, lastUpdate: 1000, isFinished: false }],
+    ['second', { currentTime: 250, lastUpdate: 4000, isFinished: false }],
+  ]);
+  const open = new Map([['session-a', 'first'], ['session-b', 'second']]);
+  const closed: string[] = [];
+  const fixture = createServer(async (request, response) => {
+    const path = request.url ?? '';
+    if (path.startsWith('/api/me/progress/')) {
+      const position = positions.get(path.split('/').at(-1)!);
+      response.writeHead(position ? 200 : 404, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(position ?? {}));
+      return;
+    }
+    const match = /^\/api\/session\/([^/]+)\/close$/.exec(path);
+    const sessionId = match?.[1] ?? '';
+    const itemId = open.get(sessionId);
+    if (request.method !== 'POST' || !itemId) {
+      response.writeHead(404).end();
+      return;
+    }
+    let payload = '';
+    for await (const chunk of request) payload += chunk;
+    const update = JSON.parse(payload);
+    if (update.currentTime !== undefined) {
+      positions.set(itemId, { currentTime: update.currentTime, lastUpdate: Date.now(), isFinished: false });
+    }
+    closed.push(sessionId);
+    open.delete(sessionId);
+    response.writeHead(200).end();
+  });
+  await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+  const address = fixture.address();
+  if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+  const config = { ...makeTestConfig(), absUrl: `http://127.0.0.1:${address.port}` };
+  const app = await buildApp({ config, abs: new AbsClient(config.absUrl, config.absLibraryId) });
+  try {
+    for (const [sessionId, libraryItemId] of [...open.entries()]) {
+      const response = await app.inject({
+        method: 'POST',
+        url: `/api/player/session/${sessionId}/close`,
+        headers: { cookie: authCookie(config) },
+        payload: { libraryItemId, currentTime: 125, timeListened: 9, duration: 3600, changedAt: 3000 },
+      });
+      expect(response.statusCode).toBe(200);
+    }
+    expect(positions.get('first')?.currentTime).toBe(125);
+    expect(positions.get('second')?.currentTime).toBe(250);
+    expect(closed).toEqual(['session-a', 'session-b']);
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => fixture.close(() => resolve()));
+  }
 });

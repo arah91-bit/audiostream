@@ -50,7 +50,40 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
 }
 
 describe('AudioPlayer Now Playing sheet', () => {
-  it.each(['pause', 'pagehide', 'close'] as const)(
+  it.each([
+    ['unmetered Wi-Fi', { type: 'wifi' }, 15],
+    ['metered cellular', { type: 'cellular' }, 30],
+    ['missing connection information', undefined, 15],
+  ] as const)('checkpoints continuous playback on %s', async (_name, info, cadence) => {
+    vi.useFakeTimers();
+    const original = Object.getOwnPropertyDescriptor(navigator, 'connection');
+    Object.defineProperty(navigator, 'connection', { configurable: true, value: info });
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { container, unmount } = render(
+      <AudioPlayer session={makeSession()} autoPlay={false} onClose={vi.fn()} />
+    );
+    const audio = container.querySelector('audio')!;
+    try {
+      fireEvent.loadedMetadata(audio);
+      fireEvent.play(audio);
+      for (let step = 1; step <= cadence * 2; step++) {
+        audio.currentTime = 1300 + step;
+        fireEvent.timeUpdate(audio);
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        expect(fetchMock).toHaveBeenCalledTimes(Math.floor(step / cadence));
+      }
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).currentTime))
+        .toEqual([1300 + cadence, 1300 + cadence * 2]);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+      if (original) Object.defineProperty(navigator, 'connection', original);
+      else Reflect.deleteProperty(navigator, 'connection');
+    }
+  });
+
+  it.each(['pause', 'hidden', 'pagehide', 'close'] as const)(
     'checkpoints early listening on %s without stamping an idle position',
     async (event) => {
       const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
@@ -67,7 +100,10 @@ describe('AudioPlayer Now Playing sheet', () => {
       fireEvent.play(audio);
       audio.currentTime = 1303;
       if (event === 'pause') fireEvent.pause(audio);
-      else if (event === 'pagehide') fireEvent(window, new Event('pagehide'));
+      else if (event === 'hidden') {
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+        fireEvent(document, new Event('visibilitychange'));
+      } else if (event === 'pagehide') fireEvent(window, new Event('pagehide'));
       else unmount();
 
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));

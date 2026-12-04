@@ -336,6 +336,7 @@ function ListenerApp({
   const [lastPlayedItemId, setLastPlayedItemId] = useState<string | null>(null);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const playerControls = useRef<AudioPlayerControls>(null);
+  const closingWebPlayback = useRef<Promise<void> | null>(null);
   const [playbackState, setPlaybackState] = useState<ActivePlaybackState>({
     playing: false,
     globalTime: 0,
@@ -961,6 +962,17 @@ function ListenerApp({
     return subscribeAndroidPlayback(restore);
   }, [user, session]);
 
+  function closeWebPlayback() {
+    const closing = playerControls.current?.close();
+    if (closing && closingWebPlayback.current !== closing) {
+      closingWebPlayback.current = closing;
+      void closing.then(() => {
+        if (closingWebPlayback.current === closing) closingWebPlayback.current = null;
+      });
+    }
+    return closingWebPlayback.current;
+  }
+
   async function playLibraryItem(
     itemId: string,
     book?: CatalogBook | null,
@@ -997,6 +1009,7 @@ function ListenerApp({
     const offlineSession = getOfflinePlaybackSession(user.id, itemId);
     if ((nativeListener && options?.preferDownload && offlineSession) || needsSignIn || navigator.onLine === false) {
       if (offlineSession) {
+        if (!nativeListener) await closeWebPlayback();
         launchSession(offlineSession);
         return true;
       }
@@ -1006,6 +1019,14 @@ function ListenerApp({
     }
 
     try {
+      if (!nativeListener) {
+        const closing = closeWebPlayback();
+        if (closing) {
+          setSession(null);
+          setPlayerExpanded(false);
+          await closing;
+        }
+      }
       const res = await api.startPlay(itemId);
       launchSession(res.session);
       if (!options?.skipAutoSeries) {
@@ -2201,7 +2222,8 @@ function ListenerApp({
           onDownload={(id) => void handleDownloadItem(id)}
           onOfflineProgress={handleOfflineProgress}
           onClose={() => {
-            nativeListener?.control(session.libraryItemId, 'stop', 0);
+            if (nativeListener) nativeListener.control(session.libraryItemId, 'stop', 0);
+            else void closeWebPlayback();
             setSession(null);
             setPlayerExpanded(false);
           }}
