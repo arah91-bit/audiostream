@@ -24,6 +24,7 @@ declare global {
   interface Window {
     AudioStreamAndroid?: AndroidListener;
     completeAndroidRequest?: (id: number, status: number, body: string) => void;
+    handleAndroidBack?: () => boolean;
     updateAndroidPlayback?: (state: AndroidPlayback) => void;
   }
 }

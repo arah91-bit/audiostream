@@ -17,6 +17,7 @@ interface BrowseViewProps {
   searchResults: CatalogBook[] | null;
   searching: boolean;
   searchHasMore?: boolean;
+  searchNextOffset?: number;
   loadingMoreSearch?: boolean;
   onLoadMoreSearch?: () => void;
   browseFeed: BrowseFeed | null;
@@ -25,6 +26,7 @@ interface BrowseViewProps {
   categoryResults: CatalogBook[] | null;
   loadingCategory: boolean;
   categoryHasMore?: boolean;
+  categoryNextOffset?: number;
   loadingMoreCategory?: boolean;
   onLoadMoreCategory?: () => void;
   onSelectCategory: (category: BrowseCategory | null) => void;
@@ -44,6 +46,7 @@ export function BrowseView({
   searchResults,
   searching,
   searchHasMore = false,
+  searchNextOffset = 0,
   loadingMoreSearch = false,
   onLoadMoreSearch,
   browseFeed,
@@ -52,6 +55,7 @@ export function BrowseView({
   categoryResults,
   loadingCategory,
   categoryHasMore = false,
+  categoryNextOffset = 0,
   loadingMoreCategory = false,
   onLoadMoreCategory,
   onSelectCategory,
@@ -131,6 +135,8 @@ export function BrowseView({
 
       {searchResults !== null ? (
         <CatalogGridSection
+          key={JSON.stringify([query.trim(), sort])}
+          pageOffset={searchNextOffset}
           heading={searching ? 'Searching…' : `Results (${searchResults.length})`}
           loading={searching && searchResults.length === 0}
           emptyMessage={`No audiobooks found for "${query}".`}
@@ -146,6 +152,8 @@ export function BrowseView({
         />
       ) : activeCategory ? (
         <CatalogGridSection
+          key={JSON.stringify([activeCategory.id, sort])}
+          pageOffset={categoryNextOffset}
           heading={
             loadingCategory
               ? `${activeCategory.label}…`
@@ -203,6 +211,7 @@ function CatalogGridSection({
   sort = 'featured',
   onSortChange,
   hasMore = false,
+  pageOffset,
   loadingMore = false,
   onLoadMore,
   onClear,
@@ -217,6 +226,7 @@ function CatalogGridSection({
   sort?: CatalogSortOption;
   onSortChange?: (sort: CatalogSortOption) => void;
   hasMore?: boolean;
+  pageOffset: number;
   loadingMore?: boolean;
   onLoadMore?: () => void;
   onClear?: () => void;
@@ -224,6 +234,7 @@ function CatalogGridSection({
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
 }) {
+  const lastRequestedOffset = useRef<number | undefined>(undefined);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const sortSelectId = useId();
   const displayItems = useMemo(
@@ -236,32 +247,37 @@ function CatalogGridSection({
     const el = sentinelRef.current;
     if (!el) return;
 
-    let observer: IntersectionObserver | null = null;
-    if (typeof IntersectionObserver !== 'undefined') {
-      observer = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) {
-            onLoadMore();
-          }
-        },
-        { rootMargin: '200px 0px' }
-      );
-      observer.observe(el);
-    }
-
-    const handleScroll = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.top <= window.innerHeight + 200) {
+    const viewport = window.visualViewport;
+    const check = () => {
+      const { top, bottom } = el.getBoundingClientRect();
+      const visibleTop = viewport?.offsetTop ?? 0;
+      const visibleBottom = visibleTop + (viewport?.height ?? window.innerHeight);
+      if (top > visibleBottom + 200 || bottom < visibleTop) {
+        lastRequestedOffset.current = undefined;
+      } else if (lastRequestedOffset.current !== pageOffset) {
+        lastRequestedOffset.current = pageOffset;
         onLoadMore();
       }
     };
-    window.addEventListener('scroll', handleScroll, { passive: true });
+    const observer = typeof IntersectionObserver === 'undefined'
+      ? null
+      : new IntersectionObserver(check, { rootMargin: '200px 0px' });
+    observer?.observe(el);
+    window.addEventListener('scroll', check, { capture: true, passive: true });
+    window.addEventListener('resize', check);
+    viewport?.addEventListener('resize', check);
+    viewport?.addEventListener('scroll', check);
+    const initialCheck = window.requestAnimationFrame(check);
 
     return () => {
       observer?.disconnect();
-      window.removeEventListener('scroll', handleScroll);
+      window.cancelAnimationFrame(initialCheck);
+      window.removeEventListener('scroll', check, true);
+      window.removeEventListener('resize', check);
+      viewport?.removeEventListener('resize', check);
+      viewport?.removeEventListener('scroll', check);
     };
-  }, [hasMore, loadingMore, onLoadMore, displayItems.length]);
+  }, [hasMore, loadingMore, onLoadMore, pageOffset, displayItems.length]);
 
   return (
     <section>

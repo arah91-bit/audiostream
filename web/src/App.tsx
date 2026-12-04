@@ -774,8 +774,7 @@ function ListenerApp({
   }, []);
 
   useEffect(() => {
-    const handlePopState = () => {
-      isPopStateRef.current = true;
+    const goBack = () => {
       if (playerExpandedRef.current) {
         setPlayerExpanded(false);
       } else if (selectedBookRef.current) {
@@ -791,10 +790,20 @@ function ListenerApp({
         setActiveCategory(null);
       } else if (activeTabRef.current !== 'home') {
         setActiveTab('home');
+      } else {
+        return false;
       }
+      return true;
     };
+    const handlePopState = () => {
+      isPopStateRef.current = goBack();
+    };
+    if (androidListener) window.handleAndroidBack = goBack;
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      if (window.handleAndroidBack === goBack) delete window.handleAndroidBack;
+    };
   }, []);
 
   useEffect(() => {
@@ -822,7 +831,7 @@ function ListenerApp({
       (!prev.hasQuery && curr.hasQuery) ||
       (curr.tab !== 'home' && curr.tab !== prev.tab);
 
-    if (pushedDeeper) {
+    if (pushedDeeper && !androidListener) {
       window.history.pushState({ audiostreamNav: true }, '');
     }
   }, [
@@ -2010,6 +2019,7 @@ function ListenerApp({
             searchResults={searchResults}
             searching={searching}
             searchHasMore={searchHasMore}
+            searchNextOffset={searchNextOffset}
             loadingMoreSearch={loadingMoreSearch}
             onLoadMoreSearch={handleLoadMoreSearch}
             browseFeed={browseFeed}
@@ -2018,6 +2028,7 @@ function ListenerApp({
             categoryResults={categoryResults}
             loadingCategory={loadingCategory}
             categoryHasMore={categoryHasMore}
+            categoryNextOffset={categoryNextOffset}
             loadingMoreCategory={loadingMoreCategory}
             onLoadMoreCategory={handleLoadMoreCategory}
             onSelectCategory={setActiveCategory}

@@ -295,6 +295,17 @@ public final class MainActivity extends Activity {
     }
 
     private void navigateBack() {
+        ListenerWebView listener = listenerWeb;
+        if (listener == null) {
+            leaveActivity();
+        } else {
+            listener.view().evaluateJavascript("window.handleAndroidBack?.() ?? false", handled -> {
+                if (listenerWeb == listener && !"true".equals(handled)) leaveActivity();
+            });
+        }
+    }
+
+    private void leaveActivity() {
         if (!moveTaskToBack(false)) finishAfterTransition();
     }
 
