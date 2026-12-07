@@ -34,6 +34,7 @@ import { registerRecordingRequestRoutes } from './routes/recording-requests.js';
 import { RecordingRequests } from './services/recording-requests.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
+import { mergeDiscoverySearch, searchOptionalCatalogs } from './services/catalog.js';
 import { MultipartPublisher } from './services/multipart-publisher.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
 import { makePlaybackProgressReconciler } from './services/playback-progress.js';
@@ -124,7 +125,10 @@ export async function buildApp(
   }
   const alerts = new PushbulletAlerts(() => configuration.snapshot().pushbulletApiKey ?? '', db);
   const savedStore = new SavedStore(db);
-  const recordingRequests = new RecordingRequests(db, alerts, savedStore);
+  const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs, () => {
+    const { spokarrUrl, spokarrAdminUser, spokarrAdminPass } = configuration.snapshot();
+    return Boolean(options.spokarr || (spokarrUrl && spokarrAdminUser && spokarrAdminPass));
+  });
   const multipart = config.multipart;
   const publisher = multipart && new MultipartPublisher(
     new AbsClient(multipart.absUrl, multipart.targetLibraryId),
@@ -167,12 +171,22 @@ export async function buildApp(
   });
 
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
+  const optionalCatalogs = [new AudiobookDbClient(() => configuration.snapshot(), version)];
   registerOwnerRoutes(app, ownerAccess, requireOwner);
-  registerRecordingRequestRoutes(app, recordingRequests, config, requireOwner);
+  registerRecordingRequestRoutes(
+    app, recordingRequests, config, requireOwner, orchestrator,
+    async (title) => {
+      const [spokarrItems, additional] = await Promise.all([
+        spokarr.search(title, 50).catch(() => []),
+        searchOptionalCatalogs(optionalCatalogs, title),
+      ]);
+      return mergeDiscoverySearch([], spokarrItems, additional);
+    },
+    () => configuration.snapshot().absApiKey ?? '',
+  );
   registerOwnerConfigurationRoutes(app, configuration, requireOwner);
   registerAuthRoutes(app, abs, config);
-  const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
-  registerLibraryRoutes(app, abs, spokarr, config, [audiobookDb]);
+  registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs);
   registerBrowseRoutes(app, abs, spokarr, config);
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
@@ -180,12 +194,13 @@ export async function buildApp(
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config, reconcileProgress);
   registerQueueRoutes(app, queueStore, config);
-  registerSavedRoutes(app, savedStore, config, orchestrator);
+  registerSavedRoutes(app, savedStore, config, orchestrator, recordingRequests);
   registerSyncRoutes(
     app,
     { preferencesStore, queueStore, savedStore },
     config,
-    orchestrator
+    orchestrator,
+    recordingRequests,
   );
   registerBookmarkRoutes(app, abs, config);
 

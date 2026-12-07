@@ -361,6 +361,8 @@ export type UserPreferencesPatch = Partial<
 
 export type RecordingRequestDelivery = 'pending' | 'delivered' | 'failed' | 'unavailable';
 
+export type RecordingRequestRetry = 'fulfilled' | 'acquiring' | 'open';
+
 export interface RecordingRequestInput {
   query: string;
   title: string;
@@ -378,7 +380,9 @@ export interface SavedBook {
   book: CatalogBook;
   isBookmarked: boolean;
   unstartedGrab: GrabJob | null;
-  recordingRequest?: Pick<RecordingRequest, 'id' | 'performance' | 'deliveryStatus'>;
+  recordingRequest?: Pick<RecordingRequest, 'id' | 'performance' | 'deliveryStatus'> & {
+    status?: 'open' | 'closed' | 'fulfilled' | 'unavailable';
+  };
   bookmarkUpdatedAt?: number;
   savedAt: number;
   updatedAt: number;

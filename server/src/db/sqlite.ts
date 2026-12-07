@@ -96,6 +96,16 @@ export function openDatabase(dbPath: string): DatabaseSync {
       FOREIGN KEY (user_id, book_id) REFERENCES saved_books(user_id, book_id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS recording_request_resolutions (
+      request_id TEXT PRIMARY KEY REFERENCES recording_requests(id),
+      library_item_id TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS recording_request_retry_targets (
+      request_id TEXT PRIMARY KEY REFERENCES recording_requests(id),
+      library_item_id TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS delivered_grab_failure_alerts (
       delivery_key TEXT PRIMARY KEY
     );

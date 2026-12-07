@@ -24,6 +24,22 @@ import {
   type DiscoveryCandidate,
 } from './discovery-grouping.js';
 
+export interface OptionalCatalog {
+  search(query: string): Promise<DiscoveryCandidate[]>;
+}
+
+export async function searchOptionalCatalogs(
+  catalogs: readonly OptionalCatalog[],
+  query: string,
+  onError?: (err: unknown) => void,
+): Promise<DiscoveryCandidate[]> {
+  const results = await Promise.all(catalogs.map((catalog) => catalog.search(query).catch((err) => {
+    onError?.(err);
+    return [];
+  })));
+  return results.flat();
+}
+
 export function libraryDiscoveryCandidates(items: AbsRawItem[]): DiscoveryCandidate[] {
   return items.map((item) => ({
     book: buildUnmatchedAbsCatalogBook(item),

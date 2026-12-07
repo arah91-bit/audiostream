@@ -27,9 +27,10 @@ import {
   filterSeriesCatalogInputs,
   mergeAndAnnotateCatalog,
   mergeDiscoverySearch,
+  searchOptionalCatalogs,
+  type OptionalCatalog,
   sortSeriesCatalogBooks,
 } from '../services/catalog.js';
-import type { DiscoveryCandidate } from '../services/discovery-grouping.js';
 import { normalizeKey } from '../services/grouping.js';
 import { buildHomeFeed } from '../services/home-feed.js';
 
@@ -38,7 +39,7 @@ export function registerLibraryRoutes(
   abs: AbsClient,
   spokarr: SpokarrClient,
   config: AppConfig,
-  optionalCatalogs: readonly { search(query: string): Promise<DiscoveryCandidate[]> }[] = [],
+  optionalCatalogs: readonly OptionalCatalog[] = [],
 ): void {
   const requireAuth = makeAuthGuard(config);
   const spokarrSearchCache = new TtlCache<SpokarrBook[]>();
@@ -94,13 +95,10 @@ export function registerLibraryRoutes(
             request.log.warn({ err }, 'Spokarr search failed');
             return [];
           })),
-        libraryOnly ? [] : Promise.all(optionalCatalogs.map((catalog) =>
-          catalog.search(q).catch(() => {
-            request.log.warn('Optional catalog search failed');
-            return [];
-          }))),
+        libraryOnly ? [] : searchOptionalCatalogs(optionalCatalogs, q, () =>
+          request.log.warn('Optional catalog search failed')),
       ]);
-      const allItems = mergeDiscoverySearch(absRaw, spokarrRaw, additional.flat());
+      const allItems = mergeDiscoverySearch(absRaw, spokarrRaw, additional);
 
       const sortedItems = sortCatalogBooks(allItems, sort);
       return paginateItems(sortedItems, pagination);

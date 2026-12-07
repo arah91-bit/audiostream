@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
-import type { AbsClient } from '../clients/abs.js';
-import type { SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
+import type { AbsClient, AbsRawItem } from '../clients/abs.js';
+import type { SpokarrBook, SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { SavedStore } from '../db/saved-store.js';
 import { openDatabase } from '../db/sqlite.js';
@@ -66,8 +66,12 @@ describe('GrabJob recovery', () => {
       progress: 100,
       absId: null,
     };
+    const catalog = { items: [] as SpokarrBook[] };
+    const createAndApproveRequest = vi.fn(async () => ({ ...remote }));
+    const search = vi.fn(async () => catalog.items);
     const spokarr = {
-      createAndApproveRequest: vi.fn(async () => ({ ...remote })),
+      search,
+      createAndApproveRequest,
       getBook: vi.fn(async () => ({
         asin,
         title,
@@ -83,7 +87,10 @@ describe('GrabJob recovery', () => {
       }
       return null;
     });
+    const library = new Map<string, AbsRawItem[]>();
+    const getLibraryItems = vi.fn(async (token: string) => library.get(token) ?? []);
     const abs = {
+      getLibraryItems,
       sessionIsAdmin: async () => true,
       triggerScan,
       findItemByAsinOrTitle,
@@ -102,7 +109,7 @@ describe('GrabJob recovery', () => {
     }
     const { app, db } = await openApp();
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    return { app, remote, triggerScan, db, openApp };
+    return { app, remote, triggerScan, db, openApp, library, getLibraryItems, catalog, search, createAndApproveRequest };
   }
 
   async function startGrab(app: FastifyInstance) {
@@ -156,6 +163,153 @@ describe('GrabJob recovery', () => {
     expect(duplicate.json().request).toMatchObject({ id: request.id, query: 'Different search' });
     expect((await submit({ ...payload, performance: 'Jennifer Van Dyck' })).json().request.id).not.toBe(request.id);
     expect((await app.inject({ url: '/api/owner/recording-requests', headers: bobHeaders })).statusCode).toBe(401);
+  });
+
+  it('links an existing request while verifying the item for each requester on Saved refresh', async () => {
+    const { app, library } = await setup('downloading');
+    const bobHeaders = { cookie: SESSION_COOKIE_NAME + '=' + sealSession({
+      absToken: 'bob-token',
+      user: { id: 'bob-id', username: 'bob', type: 'user' },
+    }, config.sessionSecret) };
+    const payload = { title: 'The requested title', author: 'Elizabeth Moon' };
+    const submit = (listener = headers) => app.inject({
+      method: 'POST', url: '/api/recording-requests', headers: listener, payload,
+    });
+    const first = (await submit()).json();
+    expect((await submit(bobHeaders)).json().request.id).toBe(first.request.id);
+    const item = { id: 'library-recording', media: { duration: 600, metadata: { title, authorName: 'Elizabeth Moon' } } };
+    library.set('admin-token', [item]);
+    library.set('alice-token', [item]);
+    const link = (listener: typeof headers) => app.inject({
+      method: 'POST', url: `/api/owner/recording-requests/${first.request.id}/link`,
+      headers: listener, payload: { libraryItemId: item.id },
+    });
+
+    expect((await link(bobHeaders)).statusCode).toBe(401);
+    expect((await link(ownerHeaders)).statusCode).toBe(200);
+    expect((await app.inject({ url: '/api/owner/recording-requests', headers: ownerHeaders })).json()).toEqual({ requests: [] });
+
+    const saved = async (listener: typeof headers) => (await app.inject({ url: '/api/saved', headers: listener })).json().items;
+    expect(await saved(headers)).toMatchObject([{
+      id: first.item.id, book: { inLibrary: true, libraryItemId: item.id, title },
+      recordingRequest: { status: 'fulfilled' },
+    }]);
+    expect(await saved(bobHeaders)).toMatchObject([{
+      book: { inLibrary: false, libraryItemId: null, title: payload.title },
+      recordingRequest: { status: 'unavailable' },
+    }]);
+
+    library.set('alice-token', []);
+    expect(await saved(headers)).toMatchObject([{ book: { libraryItemId: null } }]);
+  });
+
+  it('fulfills a request on Saved sync only when a single library recording matches', async () => {
+    const { app, library } = await setup('downloading');
+    const item = {
+      id: 'mary-edition',
+      media: { duration: 900, metadata: { title, authorName: 'Elizabeth Moon', narratorName: 'Mary Reader' } },
+    };
+    const duplicate = { ...item, id: 'second-copy' };
+    const payload = { title, author: 'Elizabeth Moon', performance: 'Mary Reader' };
+    const { item: original } = (await app.inject({
+      method: 'POST', url: '/api/recording-requests', headers, payload,
+    })).json();
+    const sync = () => app.inject({ method: 'POST', url: '/api/sync', headers, payload: {} });
+    library.set('alice-token', [item, duplicate]);
+    expect((await sync()).json().saved).toMatchObject([{ book: { inLibrary: false }, recordingRequest: { status: 'open' } }]);
+    library.set('alice-token', [item, {
+      ...duplicate, media: { ...item.media, metadata: { ...item.media.metadata, narratorName: 'Other Reader' } },
+    }]);
+    expect((await sync()).json().saved).toMatchObject([{
+      id: original.id, book: { inLibrary: true, libraryItemId: item.id },
+      recordingRequest: { status: 'fulfilled' },
+    }]);
+    expect((await app.inject({ url: '/api/owner/recording-requests', headers: ownerHeaders })).json()).toEqual({ requests: [] });
+  });
+
+  it('checks the library before catalogs, starts a confident acquisition once, and leaves ambiguity open', async () => {
+    const { app, catalog, library, search, getLibraryItems, createAndApproveRequest } = await setup('downloading');
+    const payload = { title, author: 'Elizabeth Moon' };
+    const submit = async () => (await app.inject({ method: 'POST', url: '/api/recording-requests', headers, payload })).json().request.id;
+    const retry = (id: string) => app.inject({
+      method: 'POST', url: `/api/owner/recording-requests/${id}/retry`, headers: ownerHeaders,
+    });
+
+    const id = await submit();
+    library.set('admin-token', [{ id: 'library-1', media: { duration: 600, metadata: { title, authorName: payload.author } } }]);
+    expect((await retry(id)).json().outcome).toBe('fulfilled');
+    expect(search).not.toHaveBeenCalled();
+
+    const secondId = await submit();
+    library.set('admin-token', []);
+    catalog.items = [
+      { asin, title, authors: [payload.author], narrators: ['Mary Reader'] },
+      { asin: 'B003C26RG5', title, authors: [payload.author], narrators: ['Other Reader'] },
+    ];
+    expect((await retry(secondId)).json().outcome).toBe('open');
+    expect(createAndApproveRequest).not.toHaveBeenCalled();
+
+    catalog.items.pop();
+    const responses = await Promise.all([retry(secondId), retry(secondId)]);
+    expect(responses.map((response) => response.json().outcome)).toEqual(['acquiring', 'acquiring']);
+    expect(createAndApproveRequest).toHaveBeenCalledExactlyOnceWith(asin);
+    expect(getLibraryItems.mock.invocationCallOrder.at(-1)).toBeLessThan(search.mock.invocationCallOrder.at(-1)!);
+    expect(search.mock.invocationCallOrder.at(-1)).toBeLessThan(createAndApproveRequest.mock.invocationCallOrder[0]);
+    await vi.advanceTimersByTimeAsync(minute * 3);
+    expect(createAndApproveRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the request open until the acquired LibraryItem is visible and remembers the target across restart', async () => {
+    const { app, openApp, catalog, remote, library } = await setup('downloading', {
+      ...pushbulletConfig(), pushbulletApiKey: '',
+    });
+    const payload = { title, author: 'Elizabeth Moon' };
+    const { request } = (await app.inject({ method: 'POST', url: '/api/recording-requests', headers, payload })).json();
+    catalog.items = [{ asin, title, authors: [payload.author] }];
+    const retry = await app.inject({
+      method: 'POST', url: `/api/owner/recording-requests/${request.id}/retry`, headers: ownerHeaders,
+    });
+    expect(retry.json().outcome).toBe('acquiring');
+    remote.absId = 'acquired-item';
+    remote.status = 'available';
+    await vi.advanceTimersByTimeAsync(minute);
+    const queueUrl = '/api/owner/recording-requests';
+    expect((await app.inject({ url: queueUrl, headers: ownerHeaders })).json().requests).toMatchObject([{ id: request.id }]);
+    await apps.pop()!.close();
+
+    const { app: restarted } = await openApp();
+    library.set('alice-token', [{
+      id: remote.absId, media: { duration: 600, metadata: { title: 'Different imported title' } },
+    }]);
+    expect((await restarted.inject({ url: '/api/saved', headers })).json().items).toMatchObject([{
+      book: { libraryItemId: remote.absId }, recordingRequest: { status: 'fulfilled' },
+    }]);
+    expect((await restarted.inject({ url: queueUrl, headers: ownerHeaders })).json()).toEqual({ requests: [] });
+  });
+
+  it('keeps a dismissed request closed across restart and accepts a fresh request for the same recording', async () => {
+    const { app, openApp, library, search, createAndApproveRequest } = await setup('downloading', {
+      ...pushbulletConfig(), pushbulletApiKey: '',
+    });
+    const payload = { title, author: 'Elizabeth Moon' };
+    const submit = (instance: FastifyInstance) => instance.inject({
+      method: 'POST', url: '/api/recording-requests', headers, payload,
+    });
+    const { request, item } = (await submit(app)).json();
+    const url = `/api/owner/recording-requests/${request.id}/dismiss`;
+    expect((await app.inject({ method: 'POST', url, headers })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url, headers: ownerHeaders })).statusCode).toBe(200);
+    await apps.pop()!.close();
+
+    const { app: reopened } = await openApp();
+    library.set('alice-token', [{ id: 'library-1', media: { duration: 600, metadata: { title, authorName: payload.author } } }]);
+    expect((await reopened.inject({ url: '/api/saved', headers })).json().items).toMatchObject([{
+      id: item.id, book: { libraryItemId: null }, recordingRequest: { status: 'closed' },
+    }]);
+    expect((await reopened.inject({ url: '/api/owner/recording-requests', headers: ownerHeaders })).json()).toEqual({ requests: [] });
+    expect((await submit(reopened)).json().request.id).not.toBe(request.id);
+    expect(search).not.toHaveBeenCalled();
+    expect(createAndApproveRequest).not.toHaveBeenCalled();
   });
 
   it('alerts the administrator when Saved recovers a failure that occurred during downtime', async () => {

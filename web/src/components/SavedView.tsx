@@ -37,6 +37,15 @@ interface SavedViewProps {
   onRemoveDownload?: (libraryItemId: string) => void;
 }
 
+function recordingRequestLabel(request: NonNullable<SavedBook['recordingRequest']>): string {
+  switch (request.status) {
+    case 'closed': return 'Request closed';
+    case 'unavailable': return 'Recording unavailable in your library';
+    case 'fulfilled': return 'Ready to play';
+    default: return request.deliveryStatus === 'delivered' ? 'Admin notified.' : 'Saved for admin attention.';
+  }
+}
+
 function GrabStatusPill({ grab }: { grab: GrabJob }) {
   if (grab.status === 'ready') {
     return (
@@ -119,8 +128,8 @@ export function SavedView({
   }, []);
 
   const grabItems = items.filter((item) => item.unstartedGrab !== null);
-  const requestedItems = items.filter((item) => item.recordingRequest && !item.unstartedGrab && !item.isBookmarked);
-  const bookmarkedItems = items.filter((item) => item.isBookmarked);
+  const requestedItems = items.filter((item) => item.recordingRequest && !item.unstartedGrab);
+  const bookmarkedItems = items.filter((item) => item.isBookmarked && (!item.recordingRequest || item.unstartedGrab));
 
   return (
     <div className="space-y-8">
@@ -236,8 +245,19 @@ export function SavedView({
                   {[...book.authors, recordingRequest?.performance].filter(Boolean).join(' · ')}
                 </p>
                 <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                  {recordingRequest?.deliveryStatus === 'delivered' ? 'Admin notified.' : 'Saved for admin attention.'}
+                  {recordingRequest && recordingRequestLabel(recordingRequest)}
                 </p>
+                {recordingRequest?.status === 'fulfilled' && book.libraryItemId && (
+                  <button
+                    type="button"
+                    onClick={() => onPlayLibraryItem(book.libraryItemId!)}
+                    aria-label={`Play ${book.title}`}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-contrast)]"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Play
+                  </button>
+                )}
               </li>
             ))}
           </ul>

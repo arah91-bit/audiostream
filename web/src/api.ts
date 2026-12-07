@@ -20,6 +20,7 @@ import type {
   PublisherCatalogResponse,
   RecordingRequest,
   RecordingRequestInput,
+  RecordingRequestRetry,
   SavedBook,
   SearchCatalogResponse,
   SeriesCatalogResponse,
@@ -159,6 +160,16 @@ export const api = {
     }),
   ownerRecordingRequests: (signal?: AbortSignal) =>
     jsonFetch<{ requests: RecordingRequest[] }>('/api/owner/recording-requests', { signal }),
+  searchRequestLibrary: (q: string) =>
+    jsonFetch<{ items: CatalogBook[] }>(`/api/owner/recording-requests/library?${new URLSearchParams({ q })}`),
+  retryRecordingRequest: (id: string) =>
+    jsonFetch<{ outcome: RecordingRequestRetry }>(`/api/owner/recording-requests/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
+  linkRecordingRequest: (id: string, libraryItemId: string) =>
+    jsonFetch<{ ok: true }>(`/api/owner/recording-requests/${encodeURIComponent(id)}/link`, {
+      method: 'POST', body: JSON.stringify({ libraryItemId }),
+    }),
+  dismissRecordingRequest: (id: string) =>
+    jsonFetch<{ ok: true }>(`/api/owner/recording-requests/${encodeURIComponent(id)}/dismiss`, { method: 'POST' }),
   resendRecordingRequest: (id: string) =>
     jsonFetch<{ request: RecordingRequest }>(`/api/owner/recording-requests/${encodeURIComponent(id)}/resend`, {
       method: 'POST',
