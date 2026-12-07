@@ -122,3 +122,39 @@ it('lets the owner name a profile, reorder and disable rules, and set it active'
     ],
   });
 });
+
+it('describes Hardcover audiobook search and lets the owner enable it with a secret token', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    switch (input) {
+      case '/api/version':
+        return Response.json({ version: '0.1.0' });
+      case '/api/owner/session':
+        return new Response(null, { status: 204 });
+      case '/api/owner/configuration':
+        return Response.json({
+          settings: { hardcoverEnabled: init?.method === 'PATCH' ? 'true' : 'false' },
+          secretsConfigured: { hardcoverToken: init?.method === 'PATCH' },
+          diagnostic: null,
+        });
+      default:
+        throw new Error('Unexpected request');
+    }
+  });
+
+  render(<OwnerSetup />);
+  const user = userEvent.setup();
+  const capability = await screen.findByText(/Adds editions with verified audiobook format to search/);
+  expect(capability).toHaveTextContent('imports require a configured acquisition service');
+  const token = screen.getByLabelText('Hardcover API token');
+  expect(token).toHaveAttribute('type', 'password');
+  await user.type(token, 'fixture-token');
+  await user.click(screen.getByRole('checkbox', { name: 'Enable audiobook search' }));
+  await user.click(screen.getByRole('button', { name: 'Save Hardcover settings' }));
+  expect(await screen.findByText('Hardcover search enabled.')).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledWith('/api/owner/configuration', expect.objectContaining({
+    method: 'PATCH',
+    body: JSON.stringify({ hardcoverEnabled: 'true', hardcoverToken: 'fixture-token' }),
+  }));
+  expect(token).toHaveValue('');
+  expect(token).toHaveAttribute('placeholder', 'Token saved');
+});

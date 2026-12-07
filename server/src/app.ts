@@ -9,6 +9,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { AbsClient } from './clients/abs.js';
 import { LibrivoxClient, librivoxSetting } from './clients/librivox.js';
 import { AudiobookDbClient, audiobookDbSettings, validateAudiobookDbSettings } from './clients/audiobookdb.js';
+import { HardcoverClient, hardcoverSettings, validateHardcoverSettings } from './clients/hardcover.js';
 import { SpokarrClient } from './clients/spokarr.js';
 import { loadConfig, type AppConfig } from './config.js';
 import { QualityProfileStore } from './db/quality-profile-store.js';
@@ -78,6 +79,7 @@ export async function buildApp(
     [
       listenerUrlSetting,
       ...audiobookDbSettings,
+      ...hardcoverSettings,
       librivoxSetting,
       {
         name: 'sessionSecret',
@@ -96,7 +98,10 @@ export async function buildApp(
       ...spokarrSettings(config.spokarrUrl, config.spokarrAdminUser, config.spokarrAdminPass),
     ],
     (diagnostic) => app.log.warn(diagnostic, 'Rejected installation configuration'),
-    validateAudiobookDbSettings,
+    (settings) => {
+      validateAudiobookDbSettings(settings);
+      validateHardcoverSettings(settings);
+    },
     [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection],
     options.initialInstallationSettings,
     (settings) => app.log.info({ settings }, 'Restart AudioStream to apply these settings'),
@@ -195,7 +200,11 @@ export async function buildApp(
 
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
   const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
-  const optionalCatalogs = [audiobookDb, librivox];
+  const optionalCatalogs = [
+    audiobookDb,
+    new HardcoverClient(() => configuration.snapshot()),
+    librivox,
+  ];
   registerOwnerRoutes(app, ownerAccess, requireOwner);
   registerRecordingRequestRoutes(
     app, recordingRequests, config, requireOwner, orchestrator,

@@ -38,6 +38,8 @@ function formatReleaseDate(value: string): string {
   return value;
 }
 
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
+
 interface Props {
   book: CatalogBook;
   listenerId?: string;
@@ -537,13 +539,16 @@ export function BookDetailModal({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium truncate">
-                        {ed.sources?.some((source) => source.provider === 'librivox')
+                        {ed.sources?.some((source) => source.provider === 'librivox' || source.provider === 'hardcover')
                           ? ed.title
                           : ed.isGraphicAudio
                             ? 'GraphicAudio (Dramatized)'
                             : ed.isUnabridged
                               ? 'Unabridged'
                               : ed.abridgmentKnown === false ? 'Recording' : 'Abridged'}
+                        {ed.language && /^[a-z]{2}$/.test(ed.language)
+                          ? ` · ${languageNames.of(ed.language)}`
+                          : ''}
                         {ed.partCount > 1 ? ` · ${ed.partCount} Parts` : ''}
                       </span>
                       {ed.minutes && (

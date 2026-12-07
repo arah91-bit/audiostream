@@ -2,6 +2,7 @@ import type { Edition } from '@audiostream/shared';
 
 const credits = {
   audiobookdb: { url: 'https://audiobookdb.org/', label: 'Metadata from AudiobookDB' },
+  hardcover: { url: 'https://hardcover.app/', label: 'Metadata from Hardcover' },
   librivox: { url: 'https://librivox.org/', label: 'Recording from LibriVox' },
 };
 

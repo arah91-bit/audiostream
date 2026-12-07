@@ -10,6 +10,7 @@ export function isAudiobookshelfAdmin(type: string): boolean {
 
 export type CatalogRecordingSource =
   | { provider: 'audiobookdb'; workId: string; recordingId: string }
+  | { provider: 'hardcover'; workId: string; recordingId: string }
   | { provider: 'librivox'; recordingId: string };
 
 export const qualityRuleIds = ['graphicAudio', 'newest', 'bitrate', 'm4b'] as const;
@@ -31,6 +32,7 @@ export interface Edition {
   /** Stable AudioStream recording identity. Older client data may omit this field. */
   id?: string;
   sources?: CatalogRecordingSource[];
+  language?: string | null;
   /** Ordered ASINs (1 for standard editions, N for multi-part GraphicAudio splits). */
   asins: string[];
   /** Known part numbers in the same order as asins. */
