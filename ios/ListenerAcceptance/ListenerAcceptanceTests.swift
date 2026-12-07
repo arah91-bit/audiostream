@@ -22,7 +22,8 @@ final class ListenerAcceptanceTests: XCTestCase {
         let password = app.secureTextFields["Password"]
         password.tap()
         password.typeText("fixture")
-        tap(app.buttons["Sign in"])
+        // The sign-in form is a collection view and the underlying screen shares the button label.
+        tap(app.collectionViews.buttons["Sign in"])
 
         // Leave the listener during import, then complete it while the app is on the Home Screen.
         try await startImport("1", in: app, chooseSecondEdition: true)
