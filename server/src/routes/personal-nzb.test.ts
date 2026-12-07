@@ -175,6 +175,10 @@ it.each(['complete', 'lost response', 'redirect', 'failed job', 'outside mount']
       abs: { sessionIsAdmin: async () => true, searchLibrary: async () => [] } as unknown as AbsClient,
       grabPollIntervalMs: 20,
     };
+    // Keep installation health probes out of the acquisition traffic assertion.
+    // Acquisition polling continues to use real timeouts.
+    const setRealInterval = globalThis.setInterval;
+    vi.stubGlobal('setInterval', (callback: () => void) => setRealInterval(callback, 2 ** 31 - 1));
     server = await buildApp(options);
     const search = await server.inject({ url: '/api/search?q=Fixture%20Cup', headers });
     const [book] = search.json().items;
@@ -220,9 +224,9 @@ it.each(['complete', 'lost response', 'redirect', 'failed job', 'outside mount']
     expect(adds).toBe(1);
     expect(searches).toBe(competingTorrent ? 2 : 1);
     const allTraffic = upstream.mock.calls.map(([input]) => new URL(input));
-    expect(allTraffic.every(({ origin }) =>
-      [config.absUrl, 'https://api.audiobookdb.org', 'http://personal.test', 'http://local-sab.test'].includes(origin),
-    )).toBe(true);
+    expect(allTraffic.filter(({ origin }) =>
+      ![config.absUrl, 'https://api.audiobookdb.org', 'http://personal.test', 'http://local-sab.test'].includes(origin),
+    ).map(({ origin, pathname }) => origin + pathname)).toEqual([]);
     const otherTraffic = upstream.mock.calls.filter(([input]) => !['http://personal.test', 'http://local-sab.test']
       .includes(new URL(input).origin));
     expect(JSON.stringify(otherTraffic)).not.toMatch(/private-release|private-sab-credential|private-nzb-body|fixture-secret-key/);
