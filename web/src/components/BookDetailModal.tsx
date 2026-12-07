@@ -22,6 +22,7 @@ import {
   type CatalogBook,
   type Edition,
   type GrabJob,
+  type GoogleBooksMetadata,
 } from '@audiostream/shared';
 import { api, formatDuration } from '../api';
 
@@ -42,6 +43,7 @@ const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
 
 interface Props {
   book: CatalogBook;
+  googleBooks?: GoogleBooksMetadata;
   listenerId?: string;
   initialEdition?: Edition;
   activeGrab: GrabJob | null;
@@ -74,6 +76,7 @@ interface Props {
 
 export function BookDetailModal({
   book,
+  googleBooks,
   listenerId,
   initialEdition,
   activeGrab,
@@ -577,6 +580,26 @@ export function BookDetailModal({
                 className="text-sm text-[var(--text-secondary)] leading-relaxed space-y-2"
                 dangerouslySetInnerHTML={{ __html: book.summary }}
               />
+            </div>
+          )}
+
+          {googleBooks && (
+            <div className="mt-6 space-y-2 text-sm text-[var(--text-secondary)]">
+              {!book.summary && googleBooks.description && (
+                <>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">Synopsis</h3>
+                  <p className="whitespace-pre-line leading-relaxed">{googleBooks.description}</p>
+                </>
+              )}
+              <a
+                className="flex w-fit flex-wrap items-center gap-2 font-semibold text-[var(--accent)] underline"
+                href={`https://books.google.com/books/about/?id=${encodeURIComponent(googleBooks.volumeId)}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <img src="https://books.google.com/googlebooks/images/poweredby.png" alt="Powered by Google" />
+                View book on Google Books
+              </a>
             </div>
           )}
 

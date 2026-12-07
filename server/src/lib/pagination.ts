@@ -58,7 +58,7 @@ export class TtlCache<T> {
   private readonly store = new Map<string, { value: T; expiresAt: number }>();
 
   constructor(
-    private readonly ttlMs = 60_000,
+    private readonly ttlMs: number | ((value: T) => number) = 60_000,
     private readonly maxEntries = 50
   ) {}
 
@@ -76,13 +76,15 @@ export class TtlCache<T> {
     this.pending.set(key, pending);
     try {
       const value = await pending;
+      const ttlMs = typeof this.ttlMs === 'number' ? this.ttlMs : this.ttlMs(value);
+      if (ttlMs <= 0) return value;
       if (this.store.size >= this.maxEntries) {
         const oldestKey = this.store.keys().next().value;
         if (oldestKey !== undefined) {
           this.store.delete(oldestKey);
         }
       }
-      this.store.set(key, { value, expiresAt: Date.now() + this.ttlMs });
+      this.store.set(key, { value, expiresAt: Date.now() + ttlMs });
       return value;
     } finally {
       this.pending.delete(key);

@@ -10,6 +10,7 @@ import {
   type SearchCatalogResponse,
 } from '@audiostream/shared';
 import type { AbsClient, AbsRawItem } from '../clients/abs.js';
+import type { GoogleBooksClient } from '../clients/google-books.js';
 import type { SpokarrBook, SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
@@ -43,6 +44,7 @@ export function registerLibraryRoutes(
   config: AppConfig,
   optionalCatalogs: readonly OptionalCatalog[] = [],
   activeQualityProfile?: () => QualityProfile,
+  googleBooks?: GoogleBooksClient,
 ): void {
   const requireAuth = makeAuthGuard(config);
   const rank = (items: CatalogBook[]) => {
@@ -113,7 +115,17 @@ export function registerLibraryRoutes(
       const allItems = mergeDiscoverySearch(absRaw, spokarrRaw, additional);
 
       const sortedItems = sortCatalogBooks(rank(allItems), sort);
-      return paginateItems(sortedItems, pagination);
+      const page = paginateItems(sortedItems, pagination);
+      if (!googleBooks || libraryOnly || !page.items.length) return page;
+
+      const knownIsbns = new Map<string, string>();
+      for (const item of absRaw) {
+        const value = item.media?.metadata?.isbn;
+        const isbn = typeof value === 'string' ? value.replace(/[-\s]/g, '').toUpperCase() : '';
+        if (/^(?:\d{9}[0-9X]|\d{13})$/.test(isbn)) knownIsbns.set(item.id, isbn);
+      }
+      const metadata = await googleBooks.metadataFor(page.items, knownIsbns);
+      return metadata ? { ...page, googleBooks: metadata } : page;
     }
   );
 

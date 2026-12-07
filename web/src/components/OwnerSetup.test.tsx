@@ -158,3 +158,37 @@ it('describes Hardcover audiobook search and lets the owner enable it with a sec
   expect(token).toHaveValue('');
   expect(token).toHaveAttribute('placeholder', 'Token saved');
 });
+
+it('explains the discovery requirement beside the secret Google Books API key', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    switch (input) {
+      case '/api/version':
+        return Response.json({ version: '0.1.0' });
+      case '/api/owner/session':
+        return new Response(null, { status: 204 });
+      case '/api/owner/configuration':
+        return Response.json({
+          settings: {},
+          secretsConfigured: { googleBooksApiKey: init?.method === 'PATCH' },
+          diagnostic: null,
+        });
+      default:
+        throw new Error('Unexpected request');
+    }
+  });
+
+  render(<OwnerSetup />);
+  const user = userEvent.setup();
+  const key = await screen.findByLabelText('Google Books API key');
+  expect(key).toHaveAccessibleDescription(/Audiobook discovery requires another source/);
+  expect(key).toHaveAttribute('type', 'password');
+  await user.type(key, 'fixture-key');
+  await user.click(screen.getByRole('button', { name: 'Save Google Books API key' }));
+  expect(await screen.findByText('Google Books API key saved.')).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledWith('/api/owner/configuration', expect.objectContaining({
+    method: 'PATCH',
+    body: JSON.stringify({ googleBooksApiKey: 'fixture-key' }),
+  }));
+  expect(key).toHaveValue('');
+  expect(key).toHaveAttribute('placeholder', 'Key saved');
+});

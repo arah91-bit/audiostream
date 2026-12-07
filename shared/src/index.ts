@@ -453,7 +453,13 @@ export interface BrowseCategoryResponse {
   nextOffset?: number;
 }
 
+export interface GoogleBooksMetadata {
+  volumeId: string;
+  description: string | null;
+}
+
 export interface SearchCatalogResponse {
+  googleBooks?: Record<string, GoogleBooksMetadata>;
   items: CatalogBook[];
   total?: number;
   hasMore?: boolean;

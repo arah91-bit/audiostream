@@ -20,6 +20,7 @@ import {
   BrowseCategory,
   BrowseFeed,
   CatalogBook,
+  GoogleBooksMetadata,
   CatalogCollectionType,
   CatalogSortOption,
   Edition,
@@ -314,6 +315,7 @@ function ListenerApp({
   const [searchResults, setSearchResults] = useState<CatalogBook[] | null>(
     null
   );
+  const [googleBooks, setGoogleBooks] = useState<Record<string, GoogleBooksMetadata>>({});
   const [searching, setSearching] = useState(false);
   const [searchHasMore, setSearchHasMore] = useState(false);
   const [searchNextOffset, setSearchNextOffset] = useState(0);
@@ -698,6 +700,7 @@ function ListenerApp({
     const isSortOnlyChange =
       trimmed.length > 0 && prevSearchQueryRef.current === trimmed;
     prevSearchQueryRef.current = trimmed;
+    setGoogleBooks({});
     const sendTelemetry = (payload: Record<string, unknown>) => {
       if (typeof fetch !== 'function') return;
       fetch('/api/debug/telemetry', {
@@ -754,6 +757,7 @@ function ListenerApp({
               count: res.items.length,
             });
             combinedSucceeded = true;
+            setGoogleBooks(res.googleBooks ?? {});
             setSearchResults(res.items);
             setBookDetail((detail) => {
               if (!detail || detail.queuedEdition || !preview.some((book) => book.id === detail.book.id)) {
@@ -800,6 +804,7 @@ function ListenerApp({
       .then((res) => {
         if (searchRequestIdRef.current !== reqId) return;
         setSearchResults((prev) => appendUniqueBooks(prev, res.items));
+        if (res.googleBooks) setGoogleBooks((prev) => ({ ...prev, ...res.googleBooks }));
         setSearchHasMore(Boolean(res.hasMore));
         setSearchNextOffset(res.nextOffset ?? offset + res.items.length);
       })
@@ -2373,6 +2378,7 @@ function ListenerApp({
         <BookDetailModal
           key={selectedBook.id}
           book={selectedBook}
+          googleBooks={googleBooks[selectedBook.id]}
           initialEdition={bookDetail?.queuedEdition}
           launcher={bookDetail?.launcher}
           activeGrab={activeGrab}

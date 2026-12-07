@@ -40,6 +40,7 @@ export interface AbsProgressUpdate {
 }
 
 export interface AbsRawMetadata {
+  isbn?: string;
   title?: string;
   subtitle?: string | null;
   language?: string | null;

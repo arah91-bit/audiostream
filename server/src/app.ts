@@ -1,3 +1,4 @@
+import { GoogleBooksClient, googleBooksApiKeySetting } from './clients/google-books.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -88,6 +89,7 @@ export async function buildApp(
       ...audiobookDbSettings,
       ...audnexusSettings,
       ...hardcoverSettings,
+      googleBooksApiKeySetting,
       librivoxSetting,
       ...personalProwlarrSettings,
       ...personalTorrentSettings,
@@ -264,7 +266,8 @@ export async function buildApp(
   registerOwnerConfigurationRoutes(app, configuration, requireOwner);
   registerAuthRoutes(app, abs, config);
   registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
-  registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active());
+  registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active(),
+    new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey));
   registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active());
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, canAcquireSpokarr);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
