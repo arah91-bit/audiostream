@@ -82,6 +82,18 @@ export function openDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY (user_id, job_id)
     );
 
+    CREATE TABLE IF NOT EXISTS spokarr_manual_grabs (
+      job_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      recording TEXT NOT NULL,
+      request_key TEXT NOT NULL,
+      release_fingerprint TEXT,
+      request_id TEXT,
+      remote_id TEXT,
+      PRIMARY KEY (job_id, scope),
+      UNIQUE (scope, request_key)
+    );
+
     CREATE TABLE IF NOT EXISTS recording_requests (
       id TEXT PRIMARY KEY,
       recording_key TEXT NOT NULL UNIQUE,

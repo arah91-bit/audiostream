@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { applyReadyGrabToBook, type CatalogBook, type GrabJob, type SavedBook, type RecordingRequestDelivery } from '@audiostream/shared';
+import { applyReadyGrabToBook, grabMatchesEdition, type CatalogBook, type GrabJob, type SavedBook, type RecordingRequestDelivery } from '@audiostream/shared';
 import { upgradeCatalogBookId, withEditionIds } from '../services/grouping.js';
 import { resolveLegacyCatalogId } from './catalog-identity.js';
 
@@ -301,8 +301,21 @@ export class SavedStore {
 
   updateGrab(userId: string, book: CatalogBook, job: GrabJob): boolean {
     const currentBook = upgradeCatalogBookId(book);
-    if (this.get(userId, currentBook.id)?.unstartedGrab?.id !== job.id) return false;
-    this.upsertGrab(userId, currentBook, job);
+    const previous = this.get(userId, currentBook.id)?.unstartedGrab;
+    if (previous?.id !== job.id) return false;
+    if (previous.source?.provider === 'audiobookdb' && previous.status === 'ready' &&
+        previous.libraryItemId && job.status !== 'ready') {
+      const clearLink = (edition: CatalogBook['defaultEdition']) =>
+        edition.libraryItemId === previous.libraryItemId && grabMatchesEdition(previous, edition)
+          ? { ...edition, libraryItemId: null } : edition;
+      const defaultEdition = clearLink(currentBook.defaultEdition);
+      const editions = currentBook.editions.map(clearLink);
+      const libraryItemId = currentBook.libraryItemId !== previous.libraryItemId ? currentBook.libraryItemId
+        : defaultEdition.libraryItemId ?? editions.find((edition) => edition.libraryItemId)?.libraryItemId ?? null;
+      this.upsertGrab(userId, { ...currentBook, defaultEdition, editions, libraryItemId, inLibrary: Boolean(libraryItemId) }, job);
+    } else {
+      this.upsertGrab(userId, currentBook, job);
+    }
     return true;
   }
 

@@ -167,7 +167,7 @@ export function BookDetailModal({
 
   const resolvedItemId = getEditionLibraryItemId(book, selected);
   const canImport = selected.asins.length > 0 ||
-    (selected.sources?.some((source) => source.provider === 'librivox') ?? false);
+    Boolean(selected.sources?.length);
 
   const isGrabbingThis =
     !resolvedItemId &&

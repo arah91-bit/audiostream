@@ -1,3 +1,4 @@
+import { grabMatchesEdition } from '@audiostream/shared';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CatalogBook, GrabJob, RecordingRequest, RecordingRequestDelivery, RecordingRequestInput, RecordingRequestRetry, SavedBook } from '@audiostream/shared';
@@ -251,7 +252,8 @@ export class RecordingRequests {
   async refreshSaved(userId: string, token: string, orchestrator: GrabOrchestrator): Promise<SavedBook[]> {
     const items = this.saved.list(userId);
     await orchestrator.reconcileSavedItems(
-      items.filter(({ recordingRequest }) => !recordingRequest || !this.resolution(recordingRequest.id)),
+      items.filter(({ recordingRequest, unstartedGrab }) => !recordingRequest ||
+        unstartedGrab?.source?.provider === 'audiobookdb' || !this.resolution(recordingRequest.id)),
       (book, job) => this.saved.updateGrab(userId, book, job),
       token,
     );
@@ -277,6 +279,15 @@ export class RecordingRequests {
       const row = this.getRow(id)!;
       const request = formatRequest(row);
       let resolution = this.resolution(id);
+      if (item.unstartedGrab?.source?.provider === 'audiobookdb' &&
+          item.unstartedGrab.status === 'ready' && item.unstartedGrab.libraryItemId) {
+        if (!resolution) this.resolve(id, item.unstartedGrab.libraryItemId);
+        return { ...item, recordingRequest: { ...item.recordingRequest, status: 'fulfilled' } };
+      }
+      if (!resolution && item.unstartedGrab?.source?.provider === 'audiobookdb' &&
+          item.unstartedGrab.status !== 'failed') {
+        return { ...item, recordingRequest: { ...item.recordingRequest, status: 'open' } };
+      }
       if (!resolution) {
         const readyGrabItemId = item.unstartedGrab?.status === 'ready' ? item.unstartedGrab.libraryItemId : null;
         const match = findLibraryMatch(request, library, this.asins(row), this.retryTarget(id) ?? readyGrabItemId);
@@ -363,10 +374,10 @@ export class RecordingRequests {
         !item.recordingRequest || !this.resolution(item.recordingRequest.id));
       const book = entries.find(({ item }) => item.book.authors.length)?.item.book ?? entries[0]?.item.book;
       if (book) {
-        const edition = book.editions.find(({ primaryAsin }) => primaryAsin.toUpperCase() === job.asins[0]?.toUpperCase());
+        const edition = book.editions.find((entry) => grabMatchesEdition(job, entry));
         const performance = edition?.isGraphicAudio ? 'GraphicAudio' : (edition?.narrators.join(', ') ?? '');
         const input = { query: '', title: book.title, author: book.authors.join(', '), performance };
-        const key = `asins:${JSON.stringify(job.asins.map((asin) => asin.toUpperCase()))}`;
+        const key = job.source ? `job:${job.id}` : `asins:${JSON.stringify(job.asins.map((asin) => asin.toUpperCase()))}`;
         const existing = this.db.prepare(`${selectRequests} WHERE recording_key = ?`).get(key) as unknown as RecordingRequestRow | undefined;
         if (!existing && input.performance && input.author) {
           // An explicit title request can be resolved to this recording when its

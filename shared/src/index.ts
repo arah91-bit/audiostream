@@ -82,7 +82,8 @@ export function isSameEdition(a: Edition, b: Edition): boolean {
 
 export function getEditionLibraryItemId(book: CatalogBook, edition: Edition): string | null {
   if (edition.libraryItemId || (edition.isGraphicAudio && edition.partCount > 1) ||
-      edition.sources?.some((source) => source.provider === 'librivox')) {
+      edition.sources?.some((source) => source.provider === 'librivox' ||
+        (source.provider === 'audiobookdb' && edition.asins.length === 0))) {
     return edition.libraryItemId;
   }
   return isSameEdition(edition, book.defaultEdition) ? book.libraryItemId : null;
@@ -92,7 +93,9 @@ export function grabMatchesEdition(job: GrabJob, edition: Edition): boolean {
   const source = job.source;
   return source
     ? edition.sources?.some((candidate) => candidate.provider === source.provider &&
-        candidate.recordingId === source.recordingId) ?? false
+        candidate.recordingId === source.recordingId &&
+        (source.provider !== 'audiobookdb' || (candidate.provider === 'audiobookdb' &&
+          candidate.workId === source.workId))) ?? false
     : edition.primaryAsin === job.asins[0];
 }
 
@@ -324,7 +327,7 @@ export type GrabJobStatus =
   | 'failed';
 
 export interface GrabJob {
-  source?: Extract<CatalogRecordingSource, { provider: 'librivox' }>;
+  source?: CatalogRecordingSource;
   id: string;
   title: string;
   asins: string[];

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
+import type { AudiobookDbClient } from '../clients/audiobookdb.js';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
@@ -74,6 +75,8 @@ export function registerJobRoutes(
   config: AppConfig,
   savedStore: SavedStore,
   recordingRequests: RecordingRequests,
+  audiobookDb: AudiobookDbClient,
+  canAcquireSpokarr: () => boolean,
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -81,27 +84,41 @@ export function registerJobRoutes(
     '/api/jobs/grab',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const title = (request.body?.title ?? 'Audiobook').trim();
-      const asins = (request.body?.asins ?? []).filter((a) =>
-        /^[A-Z0-9]{10}$/i.test(a)
-      );
+      const title = typeof request.body?.title === 'string' ? request.body.title.trim() : 'Audiobook';
+      const submittedAsins = request.body?.asins ?? [];
+      if (!Array.isArray(submittedAsins)) return reply.code(400).send({ error: 'Valid ASINs are required' });
+      const asins = submittedAsins.filter((a) => typeof a === 'string' && /^[A-Z0-9]{10}$/i.test(a));
       const source = request.body?.source;
-      if (source !== undefined && (source?.provider !== 'librivox' ||
-        typeof source.recordingId !== 'string' || !/^\d{1,16}$/.test(source.recordingId) || asins.length)) {
-        return reply.code(400).send({ error: 'Select one valid LibriVox recording' });
+      const validSource = source && (source.provider === 'librivox'
+        ? typeof source.recordingId === 'string' && /^\d{1,16}$/.test(source.recordingId)
+        : source.provider === 'audiobookdb' && typeof source.workId === 'string' &&
+          /^[A-Za-z0-9_-]{1,64}$/.test(source.workId) && typeof source.recordingId === 'string' &&
+          /^[A-Za-z0-9_-]{1,64}$/.test(source.recordingId));
+      if (source !== undefined && (!validSource || submittedAsins.length)) {
+        return reply.code(400).send({ error: 'Select one valid catalog recording' });
       }
-      if (source && !orchestrator.canAcquireLibrivox()) {
+      if (source?.provider === 'librivox' && !orchestrator.canAcquireLibrivox()) {
         return reply.code(503).send({ error: 'LibriVox import is unavailable' });
       }
       if (!source && asins.length === 0) {
         return reply.code(400).send({ error: 'Valid ASINs are required' });
       }
       const rawBook = request.body?.book;
+      const external = source?.provider === 'audiobookdb' ? source : null;
+      if (external && !canAcquireSpokarr()) {
+        return reply.code(503).send({ error: 'Spokarr acquisition is unavailable' });
+      }
+      const candidate = external && (await audiobookDb.search(typeof rawBook?.title === 'string' ? rawBook.title : title).catch(() => []))
+        .find(({ book }) => book.defaultEdition.sources?.some((entry) => entry.provider === 'audiobookdb' &&
+          entry.workId === external.workId && entry.recordingId === external.recordingId));
+      if (external && !candidate) {
+        return reply.code(422).send({ error: 'The selected recording could not be verified' });
+      }
       let targetBook =
         rawBook && typeof rawBook.id === 'string' && rawBook.id.trim()
           ? rawBook
-          : fallbackCatalogBook(title, source ? [`librivox::${source.recordingId}`] : asins);
-      if (source) {
+          : candidate?.book ?? fallbackCatalogBook(title, source ? [`librivox::${source.recordingId}`] : asins);
+      if (source?.provider === 'librivox') {
         const id = `librivox::${source.recordingId}`;
         const selected = targetBook.editions?.find((edition) => edition.id === id);
         const edition: Edition = {
@@ -114,14 +131,29 @@ export function registerJobRoutes(
         };
       }
 
+      if (candidate) {
+        const edition = candidate.book.defaultEdition;
+        targetBook = {
+          ...targetBook, title: candidate.book.title, authors: candidate.book.authors,
+          defaultEdition: edition,
+          editions: [...(targetBook.editions ?? []).filter((entry) => !entry.sources?.some((credit) =>
+            credit.provider === 'audiobookdb' && credit.workId === external?.workId &&
+            credit.recordingId === external.recordingId)), edition],
+        };
+      }
+
       const userId = request.session!.user.id;
       const options = {
         absToken: request.session!.absToken,
         authors: targetBook.authors,
         onStart: (started: GrabJob) => recordingRequests.startGrab(userId, targetBook, started),
       };
-      const job = source ? await orchestrator.startLibrivoxGrab(source, title, options)
-        : await orchestrator.startGrab(title, asins, options);
+      const job = source?.provider === 'librivox'
+        ? await orchestrator.startLibrivoxGrab(source, title, options)
+        : external && candidate
+          ? await orchestrator.startManualGrab(external, candidate.book.defaultEdition.title, candidate, options)
+          : await orchestrator.startGrab(title, asins, options);
+      if (!job) return reply.code(503).send({ error: 'Acquisition is unavailable' });
 
       if (savedStore) {
         bindSavedGrabUpdates(
@@ -224,7 +256,7 @@ export function registerJobRoutes(
           cleanup();
           reply.raw.end();
         }
-      });
+      }, request.session!.absToken);
 
       if (closed) {
         unsubscribe();

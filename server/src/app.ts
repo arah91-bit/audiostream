@@ -38,6 +38,7 @@ import { RecordingRequests } from './services/recording-requests.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
 import { mergeDiscoverySearch, searchOptionalCatalogs } from './services/catalog.js';
+import { SpokarrManualGrab } from './services/spokarr-manual-grab.js';
 import { LibrivoxPublisher } from './services/librivox-publisher.js';
 import { MultipartPublisher } from './services/multipart-publisher.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
@@ -130,10 +131,11 @@ export async function buildApp(
   }
   const alerts = new PushbulletAlerts(() => configuration.snapshot().pushbulletApiKey ?? '', db);
   const savedStore = new SavedStore(db);
-  const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs, () => {
+  const canAcquireSpokarr = () => {
     const { spokarrUrl, spokarrAdminUser, spokarrAdminPass } = configuration.snapshot();
     return Boolean(options.spokarr || (spokarrUrl && spokarrAdminUser && spokarrAdminPass));
-  });
+  };
+  const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs, canAcquireSpokarr);
   const multipart = config.multipart;
   const publisher = multipart && new MultipartPublisher(
     new AbsClient(multipart.absUrl, multipart.targetLibraryId),
@@ -163,11 +165,13 @@ export async function buildApp(
       },
     } : undefined,
     librivoxPublisher,
+    new SpokarrManualGrab(spokarr, abs, db, absSettings),
   );
   app.addHook('onReady', () => {
     if (!orchestrator.canAcquireLibrivox()) return;
     for (const job of savedStore.pendingLibrivoxGrabs()) {
-      void orchestrator.startLibrivoxGrab(job.source!, job.title).catch((error: unknown) =>
+      if (job.source?.provider !== 'librivox') continue;
+      void orchestrator.startLibrivoxGrab(job.source, job.title).catch((error: unknown) =>
         app.log.warn({ err: error }, 'Could not restore the LibriVox import'));
     }
   });
@@ -190,10 +194,8 @@ export async function buildApp(
   });
 
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
-  const optionalCatalogs = [
-    new AudiobookDbClient(() => configuration.snapshot(), version),
-    librivox,
-  ];
+  const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
+  const optionalCatalogs = [audiobookDb, librivox];
   registerOwnerRoutes(app, ownerAccess, requireOwner);
   registerRecordingRequestRoutes(
     app, recordingRequests, config, requireOwner, orchestrator,
@@ -211,7 +213,7 @@ export async function buildApp(
   registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
   registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active());
   registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active());
-  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests);
+  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, canAcquireSpokarr);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
   registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress);
   registerPreferencesRoutes(app, preferencesStore, config);

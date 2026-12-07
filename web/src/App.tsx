@@ -1951,7 +1951,8 @@ function ListenerApp({
         editions: [edition],
       };
 
-    const source = edition.asins.length ? undefined : edition.sources?.find((entry) => entry.provider === 'librivox');
+    const source = edition.asins.length ? undefined :
+      edition.sources?.find((entry) => entry.provider === 'librivox') ?? edition.sources?.find((entry) => entry.provider === 'audiobookdb');
     if (!background) grabIntent.current = null;
     const intent = beginGrabIntent(targetBook, !background && options?.playOnReady !== false);
     try {

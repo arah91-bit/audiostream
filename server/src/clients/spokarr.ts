@@ -1,5 +1,7 @@
 export interface SpokarrBook {
   asin: string;
+  manual?: boolean;
+  drama?: boolean;
   title: string;
   subtitle?: string | null;
   authors?: string[];
@@ -50,7 +52,29 @@ export interface SpokarrRequest {
   eta?: string;
   absId?: string | null;
   book?: SpokarrBook;
+  release?: { title: string; size?: number; protocol?: string } | null;
   message?: { code?: string; params?: Record<string, unknown> } | null;
+}
+
+export interface ManualBook {
+  title: string;
+  author: string;
+  narrator: string;
+  requireNarrator: true;
+  language: string;
+  year: string;
+  kind: 'drama' | 'audiobook';
+  abridged: boolean;
+}
+
+export interface ManualRelease {
+  guid: string;
+  title: string;
+  ok: boolean;
+  size?: number;
+  protocol?: string;
+  plus: string[];
+  minus: string[];
 }
 
 export class SpokarrHttpError extends Error {
@@ -174,6 +198,19 @@ export class SpokarrClient {
     if (!this.session.matches(baseUrl, adminUser, adminPass)) {
       this.session = new SpokarrSession(baseUrl, adminUser, adminPass, this.timeoutMs);
     }
+  }
+
+  manualRequests() {
+    const session = this.session;
+    return {
+      search: (book: ManualBook) => session.request<ManualRelease[]>('/api/requests/manual/search', {
+        method: 'POST', body: JSON.stringify(book),
+      }),
+      submit: (book: ManualBook, guid: string) => session.request<SpokarrRequest>('/api/requests/manual', {
+        method: 'POST', body: JSON.stringify({ ...book, guid }),
+      }),
+      list: () => session.getRequests(),
+    };
   }
 
   async search(

@@ -5,6 +5,8 @@ import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrBook, SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
 import { extractPartInfo, normalizeKey, stripReleaseNoise } from './grouping.js';
 import type { MultipartPublisher, MultipartSource } from './multipart-publisher.js';
+import type { DiscoveryCandidate } from './discovery-grouping.js';
+import { manualGrabId, type ExternalRecordingSource, type SpokarrManualGrab } from './spokarr-manual-grab.js';
 
 const LEGACY_GRAB_TIMEOUT_MESSAGE =
   'This download is taking longer than expected. It will finish in the background.';
@@ -105,6 +107,8 @@ interface InternalJob {
   absToken?: string;
   authors: string[];
   tracking: RemoteGrabTracking;
+  manualScope?: string;
+  manualListenerTokens?: Set<string>;
 }
 
 export function makeGrabJobId(asins: string[]): string {
@@ -150,6 +154,7 @@ export class GrabOrchestrator {
       isConfigured: () => boolean;
     },
     private readonly librivox?: LibrivoxPublisher,
+    private readonly manual?: SpokarrManualGrab,
   ) {}
 
   close(): void {
@@ -194,8 +199,13 @@ export class GrabOrchestrator {
 
   private async forListener(job: GrabJob, absToken?: string): Promise<GrabJob> {
     if ((!job.source && job.asins.length < 2) || !job.libraryItemId || job.status !== 'ready') return job;
-    if (job.source && absToken &&
+    if (job.source?.provider === 'librivox' && absToken &&
         await this.librivox?.verifyForListener(job.source.recordingId, job.libraryItemId, absToken).catch(() => false)) {
+      return job;
+    }
+    if (job.source?.provider === 'audiobookdb' && absToken && this.manual &&
+        this.jobs.get(job.id)?.manualScope === this.manual.scope() &&
+        await this.manual.verify(job.id, this.manual.scope(), job.libraryItemId, absToken).catch(() => false)) {
       return job;
     }
     if (!job.source && absToken && this.abs && (!this.multipart || this.multipart.isConfigured())) {
@@ -217,7 +227,7 @@ export class GrabOrchestrator {
   }
 
   async startLibrivoxGrab(
-    source: NonNullable<GrabJob['source']>,
+    source: Extract<NonNullable<GrabJob['source']>, { provider: 'librivox' }>,
     title: string,
     options?: { absToken?: string; onStart?: (job: GrabJob) => void },
   ): Promise<GrabJob> {
@@ -246,6 +256,57 @@ export class GrabOrchestrator {
         status: 'failed', message: 'LibriVox import failed. Play again to retry the recording.',
       });
     });
+    return job;
+  }
+
+  async startManualGrab(
+    source: ExternalRecordingSource,
+    title: string,
+    candidate: DiscoveryCandidate | null,
+    options: { absToken?: string; onStart?: (job: GrabJob) => void } = {},
+  ): Promise<GrabJob | null> {
+    const manual = this.manual;
+    if (!manual) return null;
+    const id = manualGrabId(source);
+    const scope = manual.scope();
+    const existing = this.jobs.get(id);
+    if (existing?.manualScope === scope && existing.job.status !== 'failed') {
+      if (existing.failure) {
+        await existing.failure;
+        return this.startManualGrab(source, title, candidate, options);
+      }
+      if (options.absToken) existing.manualListenerTokens?.add(options.absToken);
+      const visible = await this.forListener(existing.job, options.absToken);
+      options.onStart?.(visible);
+      return visible;
+    }
+    if (!candidate && !manual.canResume(id, scope)) return null;
+    const explicit = candidate !== null;
+    const compatible = !candidate || manual.prepare(id, scope, candidate);
+    const job: GrabJob = {
+      id, title, source, asins: [], status: 'searching', progress: 0,
+      message: 'Searching for the selected recording…', libraryItemId: null,
+    };
+    const entry: InternalJob = {
+      job, listeners: new Set(), running: true, authors: [], manualScope: scope,
+      tracking: { triggeredScan: false },
+      manualListenerTokens: new Set(options.absToken ? [options.absToken] : []),
+    };
+    options.onStart?.(job);
+    this.jobs.set(id, entry);
+    const stopped = () => this.closed || manual.scope() !== scope || this.jobs.get(id) !== entry;
+    const operation = compatible
+      ? manual.run(id, scope, () => entry.manualListenerTokens!, (patch) => {
+        if (!stopped() && hasGrabChanged(entry.job, { ...entry.job, ...patch })) this.emit(entry, patch);
+      }, stopped, this.pollIntervalMs, explicit)
+      : Promise.reject(new Error('Insufficient recording evidence'));
+    void operation.catch(async () => {
+      if (stopped()) return;
+      await this.reportFailure(entry, {
+        ...entry.job, status: 'failed',
+        message: 'A compatible copy of the selected recording could not be acquired.',
+      });
+    }).finally(() => { entry.running = false; });
     return job;
   }
 
@@ -316,8 +377,12 @@ export class GrabOrchestrator {
     }
   ): Promise<GrabJob | null> {
     const existing = this.jobs.get(jobId);
-    if (existing) {
+    if (existing && (existing.job.source?.provider !== 'audiobookdb' ||
+        existing.manualScope === this.manual?.scope())) {
       if (existing.job.source && options?.fallbackGrab?.id !== jobId) return null;
+      if (existing.job.source?.provider === 'audiobookdb' && options?.absToken) {
+        existing.manualListenerTokens?.add(options.absToken);
+      }
       if (options?.absToken && !existing.absToken) {
         existing.absToken = options.absToken;
       }
@@ -329,6 +394,11 @@ export class GrabOrchestrator {
     }
 
     const fallback = options?.fallbackGrab;
+    if (fallback?.source?.provider === 'audiobookdb' && jobId === manualGrabId(fallback.source)) {
+      if (fallback.status === 'failed') return fallback;
+      return await this.startManualGrab(fallback.source, fallback.title, null, { absToken: options?.absToken }) ??
+        { ...fallback, status: 'processing', message: 'Waiting for a playable audiobook in your library…', libraryItemId: null };
+    }
     if (fallback?.source?.provider === 'librivox' &&
         /^\d{1,16}$/.test(fallback.source.recordingId) &&
         jobId === `grab-librivox-${fallback.source.recordingId}`) {
