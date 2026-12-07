@@ -101,3 +101,28 @@ jobs:
           xcrun simctl spawn "$device" launchctl list | awk '
             /UIKitApplication:app[.]audiostream[.]listener/ && $1 ~ /^[0-9]+$/ { running=1 }
             END { exit !running }'
+          echo "AUDIOSTREAM_SIMULATOR=$device" >> "$GITHUB_ENV"
+      - name: Exercise iPhone acquisition and native playback
+        if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 10
+        run: |
+          python3 ios/tests/listener_fixture.py > "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
+          fixture=$!
+          trap 'kill "$fixture"; cat "$RUNNER_TEMP/listener-fixture.log"' EXIT
+          for attempt in {1..20}; do
+            if curl --silent --fail http://127.0.0.1:18997/fixture/state >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --silent --show-error --fail http://127.0.0.1:18997/fixture/state >/dev/null
+          xcodebuild -project ios/AudioStream.xcodeproj -scheme ListenerAcceptance \
+            -destination "platform=iOS Simulator,id=$AUDIOSTREAM_SIMULATOR" \
+            -derivedDataPath "$RUNNER_TEMP/audiostream" -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/ListenerAcceptance.xcresult" \
+            CODE_SIGNING_ALLOWED=NO test
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'workflow_dispatch'
+        with:
+          name: ListenerAcceptance
+          path: |
+            ${{ runner.temp }}/ListenerAcceptance.xcresult
+            ${{ runner.temp }}/listener-fixture.log
