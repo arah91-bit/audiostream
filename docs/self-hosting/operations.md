@@ -58,6 +58,12 @@ Add these settings to the AudioStream service's `environment` or a private `env_
 
 Mount the common parent of the work and target directories into AudioStream as a single writable volume so the completed folder can be renamed atomically. AudioStream reads the staged tracks from Audiobookshelf and remuxes MP3, M4A, M4B, FLAC, Ogg, Opus, AAC and WAV without audio re-encoding. The container image includes FFmpeg, FFprobe and GNU Coreutils. To run the multipart tests outside the image, install these tools and use GNU Coreutils 9.4 or newer. Keep the hidden `.audiostream-publication.json` file with each published folder when backing up or restoring the library. It lets AudioStream recover the publication after a restart. The individual Spokarr staging imports remain in their own library.
 
+## Enable Audnexus search
+
+Under **Audnexus** in the owner dashboard, enable search and save the API URL for a deployment running Audnexus 1.15 or later. AudioStream queries the US Audible catalog through Audnexus. The default URL is `https://api.audnex.us`.
+
+The hosted service returned HTTP 500 for title searches on December 7, 2026, citing an upstream Audible HTTP 503. An ASIN lookup succeeded on the same service. To verify search for your deployment, query `GET /books/search?q=Project%20Hail%20Mary&region=us` and look for Andy Weir’s recording narrated by Ray Porter, ASIN `B08G9PRS1K`. A self-hosted Audnexus 1.15.0 instance with working access to Audible returned that recording in AudioStream search, and AudioStream saved the selected edition. [Audnexus deployment instructions](https://github.com/laxamentumtech/audnexus#docker-swarm-deployment).
+
 ## Enable LibriVox imports
 
 Enable **LibriVox search** in the owner dashboard. To let listeners import and play recordings, the Audiobookshelf API key used by AudioStream must have access to the selected audiobook library and permission to scan it.

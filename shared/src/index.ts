@@ -11,7 +11,8 @@ export function isAudiobookshelfAdmin(type: string): boolean {
 export type CatalogRecordingSource =
   | { provider: 'audiobookdb'; workId: string; recordingId: string }
   | { provider: 'hardcover'; workId: string; recordingId: string }
-  | { provider: 'librivox'; recordingId: string };
+  | { provider: 'librivox'; recordingId: string }
+  | { provider: 'audnexus'; recordingId: string };
 
 export const qualityRuleIds = ['graphicAudio', 'newest', 'bitrate', 'm4b'] as const;
 export type QualityRuleId = (typeof qualityRuleIds)[number];

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ConfigurationView } from '@audiostream/shared';
 import { api } from '../api';
+import { AudnexusConfiguration } from './AudnexusConfiguration';
 import { HardcoverConfiguration } from './HardcoverConfiguration';
 import { AudiobookDbConfiguration } from './AudiobookDbConfiguration';
 import { AudiobookshelfConfiguration } from './AudiobookshelfConfiguration';
@@ -150,6 +151,7 @@ export function OwnerConfiguration() {
       {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <SpokarrConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <AudiobookDbConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <AudnexusConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <HardcoverConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <LibrivoxConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}

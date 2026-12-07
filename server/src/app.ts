@@ -7,6 +7,7 @@ import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { AbsClient } from './clients/abs.js';
+import { AudnexusClient, audnexusSettings } from './clients/audnexus.js';
 import { LibrivoxClient, librivoxSetting } from './clients/librivox.js';
 import { AudiobookDbClient, audiobookDbSettings, validateAudiobookDbSettings } from './clients/audiobookdb.js';
 import { HardcoverClient, hardcoverSettings, validateHardcoverSettings } from './clients/hardcover.js';
@@ -79,6 +80,7 @@ export async function buildApp(
     [
       listenerUrlSetting,
       ...audiobookDbSettings,
+      ...audnexusSettings,
       ...hardcoverSettings,
       librivoxSetting,
       {
@@ -202,6 +204,7 @@ export async function buildApp(
   const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
   const optionalCatalogs = [
     audiobookDb,
+    new AudnexusClient(() => configuration.snapshot()),
     new HardcoverClient(() => configuration.snapshot()),
     librivox,
   ];
