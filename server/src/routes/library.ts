@@ -9,7 +9,7 @@ import {
   type PublisherCatalogResponse,
   type SearchCatalogResponse,
 } from '@audiostream/shared';
-import type { AbsClient } from '../clients/abs.js';
+import type { AbsClient, AbsRawItem } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
@@ -26,6 +26,7 @@ import {
   filterPublisherCatalogInputs,
   filterSeriesCatalogInputs,
   mergeAndAnnotateCatalog,
+  mergeDiscoverySearch,
   sortSeriesCatalogBooks,
 } from '../services/catalog.js';
 import { normalizeKey } from '../services/grouping.js';
@@ -39,6 +40,7 @@ export function registerLibraryRoutes(
 ): void {
   const requireAuth = makeAuthGuard(config);
   const searchCache = new TtlCache<CatalogBook[]>();
+  const librarySearchCache = new TtlCache<AbsRawItem[]>();
 
   app.get('/api/home', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
@@ -51,7 +53,7 @@ export function registerLibraryRoutes(
   });
 
   app.get<{
-    Querystring: { q?: string; offset?: string; limit?: string; sort?: string };
+    Querystring: { q?: string; offset?: string; limit?: string; sort?: string; scope?: string };
   }>(
     '/api/search',
     { preHandler: requireAuth },
@@ -62,50 +64,37 @@ export function registerLibraryRoutes(
       const token = request.session!.absToken;
       const pagination = parsePaginationParams(request.query);
       const sort = parseCatalogSortOption(request.query?.sort);
-      const allItems = await searchCache.getOrLoad(`${token}:${q}`, async () => {
-        const t0 = Date.now();
-        let absErr: string | null = null;
-        let spokarrErr: string | null = null;
-        const [absSearch, spokarrRaw] = await Promise.all([
-          abs.searchLibrary(token, q).catch((err) => {
-            absErr = err instanceof Error ? err.message : String(err);
-            return [];
-          }),
-          spokarr.search(q, 50).catch((err) => {
-            spokarrErr = err instanceof Error ? err.message : String(err);
-            return [];
-          }),
-        ]);
-
+      const cacheKey = JSON.stringify([token, q]);
+      const loadLibrary = () => librarySearchCache.getOrLoad(cacheKey, async () => {
+        const absSearch = await abs.searchLibrary(token, q).catch((err) => {
+          request.log.warn({ err }, 'Audiobookshelf search failed');
+          return [];
+        });
         const titleKey = normalizeKey(q);
-        const getTitleKey = (item: (typeof absSearch)[number]) =>
+        const matchesTitle = (item: AbsRawItem) =>
           normalizeKey(
             [item.media?.metadata?.title, item.media?.metadata?.subtitle].filter(Boolean).join(' ')
-          );
-        const matchesTitle = (item: (typeof absSearch)[number]) =>
-          getTitleKey(item).includes(titleKey);
+          ).includes(titleKey);
         // Audiobookshelf search can miss punctuation and subtitle variants.
         // Use only the selected library and the same listener token for fallback.
         const absLibraryMatches = titleKey && !absSearch.some(matchesTitle)
           ? (await abs.getLibraryItems?.(token).catch(() => []) ?? []).filter(matchesTitle)
           : [];
-        const absRaw = dedupeAbsItems([...absSearch, ...absLibraryMatches]);
-        const items = mergeAndAnnotateCatalog(spokarrRaw, absRaw, new Map());
-        request.log.info(
-          {
-            tag: '[DEBUG-search]',
-            q,
-            absCount: absRaw.length,
-            absErr,
-            spokarrCount: spokarrRaw.length,
-            spokarrErr,
-            mergedCount: items.length,
-            ms: Date.now() - t0,
-          },
-          '[DEBUG-search] /api/search'
-        );
-        return items;
+        return dedupeAbsItems([...absSearch, ...absLibraryMatches]);
       });
+
+      const allItems = request.query.scope === 'library'
+        ? mergeDiscoverySearch(await loadLibrary(), [])
+        : await searchCache.getOrLoad(cacheKey, async () => {
+            const [absRaw, spokarrRaw] = await Promise.all([
+              loadLibrary(),
+              spokarr.search(q, 50).catch((err) => {
+                request.log.warn({ err }, 'Spokarr search failed');
+                return [];
+              }),
+            ]);
+            return mergeDiscoverySearch(absRaw, spokarrRaw);
+          });
 
       const sortedItems = sortCatalogBooks(allItems, sort);
       return paginateItems(sortedItems, pagination);

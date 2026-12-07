@@ -51,11 +51,15 @@ export interface CatalogBook {
   progress?: LibraryItem['progress'];
 }
 
+export function isSameEdition(a: Edition, b: Edition): boolean {
+  return a.id && b.id ? a.id === b.id : a.primaryAsin === b.primaryAsin;
+}
+
 export function getEditionLibraryItemId(book: CatalogBook, edition: Edition): string | null {
-  if (edition.isGraphicAudio && edition.partCount > 1) {
+  if (edition.libraryItemId || (edition.isGraphicAudio && edition.partCount > 1)) {
     return edition.libraryItemId;
   }
-  return edition.libraryItemId ?? book.libraryItemId;
+  return isSameEdition(edition, book.defaultEdition) ? book.libraryItemId : null;
 }
 
 export function applyReadyGrabToBook(book: CatalogBook, job: GrabJob | null): CatalogBook {

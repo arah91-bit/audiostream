@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   getEditionLibraryItemId,
+  isSameEdition,
   splitGenreSegments,
   type CatalogBook,
   type Edition,
@@ -145,7 +146,7 @@ export function BookDetailModal({
 
   const bookEditions = book.editions.length > 0 ? book.editions : [book.defaultEdition];
   const initialEditionIndex = initialEdition
-    ? bookEditions.findIndex((edition) => edition.primaryAsin === initialEdition.primaryAsin)
+    ? bookEditions.findIndex((edition) => isSameEdition(edition, initialEdition))
     : 0;
   const editions = initialEdition && initialEditionIndex === -1
     ? [initialEdition, ...bookEditions]
@@ -502,7 +503,7 @@ export function BookDetailModal({
               <div className="space-y-2">
                 {editions.map((ed, idx) => (
                   <button
-                    key={ed.primaryAsin}
+                    key={ed.id ?? ed.primaryAsin}
                     type="button"
                     onClick={() => setSelectedIdx(idx)}
                     className={`w-full text-left rounded-xl p-3 border transition cursor-pointer ${

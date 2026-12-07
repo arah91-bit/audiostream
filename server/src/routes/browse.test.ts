@@ -478,6 +478,12 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
     apps.push(app);
 
+    const preview = await app.inject({
+      url: '/api/search?q=Dune&scope=library',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(preview.statusCode).toBe(200);
+
     const res = await app.inject({
       method: 'GET',
       url: '/api/search?q=Dune',
@@ -486,6 +492,9 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
 
     expect(res.statusCode).toBe(200);
     const { items, total } = res.json<SearchCatalogResponse>();
+    const playTargets = (books: SearchCatalogResponse['items']) =>
+      books.map(({ id, libraryItemId, defaultEdition }) => [id, libraryItemId, defaultEdition.id]);
+    expect(playTargets(items)).toEqual(playTargets(preview.json<SearchCatalogResponse>().items));
     expect(total).toBe(2);
     expect(items).toHaveLength(2);
     expect(items).toEqual(expect.arrayContaining([

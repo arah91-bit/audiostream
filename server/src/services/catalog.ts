@@ -10,11 +10,61 @@ import {
 } from '../clients/abs.js';
 import type { SpokarrBook } from '../clients/spokarr.js';
 import {
+  catalogBookId,
   editionId,
   groupCatalogBooks,
   normalizeKey,
   type AbsMatchCandidate,
 } from './grouping.js';
+
+import {
+  discoveryDisplayTitle,
+  discoveryPartitionKey,
+  groupDiscoveryBooks,
+  type DiscoveryCandidate,
+} from './discovery-grouping.js';
+
+export function libraryDiscoveryCandidates(items: AbsRawItem[]): DiscoveryCandidate[] {
+  return items.map((item) => ({
+    book: buildUnmatchedAbsCatalogBook(item),
+    language: item.media?.metadata?.language,
+  }));
+}
+
+export function spokarrDiscoveryCandidates(items: SpokarrBook[]): DiscoveryCandidate[] {
+  const batches = new Map<string, SpokarrBook[]>();
+  for (const item of items) {
+    const title = discoveryDisplayTitle(item.title, item.subtitle);
+    const workKey = catalogBookId(title, item.authors?.[0] ?? '');
+    const series = item.series?.map(({ title, seq }) => ({ title, seq: seq ?? null }));
+    const partition = discoveryPartitionKey(item.title, item.subtitle, item.language, series);
+    const key = `${workKey}::${partition}`;
+    const batch = batches.get(key) ?? [];
+    // A catalog status cannot establish access to an Audiobookshelf item.
+    if (!batch.some(({ asin }) => asin.trim().toUpperCase() === item.asin.trim().toUpperCase())) {
+      batch.push({ ...item, status: undefined });
+    }
+    batches.set(key, batch);
+  }
+  return [...batches.values()].flatMap((batch) => {
+    const { title: sourceTitle, subtitle, language } = batch[0];
+    return groupCatalogBooks(batch).map((book) => ({
+      book: { ...book, title: discoveryDisplayTitle(sourceTitle, subtitle) },
+      language,
+      sourceTitle,
+    }));
+  });
+}
+
+export function mergeDiscoverySearch(
+  absItems: AbsRawItem[],
+  spokarrItems: SpokarrBook[]
+): CatalogBook[] {
+  return groupDiscoveryBooks([
+    ...libraryDiscoveryCandidates(absItems),
+    ...spokarrDiscoveryCandidates(spokarrItems),
+  ]).map((book) => ({ ...book, progress: book.progress ?? null }));
+}
 
 export function dedupeAbsItems(items: AbsRawItem[]): AbsRawItem[] {
   const seen = new Set<string>();

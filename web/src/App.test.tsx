@@ -1200,6 +1200,45 @@ describe('Catalog-First Browse tab', () => {
     expect(dialog).toBeInTheDocument();
   });
 
+  it('keeps the library Play action while late catalog editions arrive in the open book', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    const book = makeCatalogBook({ id: 'abs::river', title: 'The River’s Edge' });
+    const libraryEdition = {
+      ...book.defaultEdition, asins: [], primaryAsin: 'river', libraryItemId: 'river',
+    };
+    const libraryBook = {
+      ...book, inLibrary: true, libraryItemId: 'river', defaultEdition: libraryEdition,
+    };
+    let finishCatalog!: (response: Response) => void;
+    const catalog = new Promise<Response>((resolve) => { finishCatalog = resolve; });
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/search?q=River&scope=library') return Response.json({ items: [libraryBook] });
+      if (url === '/api/search?q=River') return catalog;
+      return baseImpl(input);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+    await user.type(screen.getByPlaceholderText(/search any audiobook/i), 'River');
+    await user.click(await screen.findByRole('button', { name: /The River’s Edge/i }));
+    const dialog = await screen.findByRole('dialog', { name: /The River’s Edge/i });
+    expect(within(dialog).getByRole('button', { name: /^play$/i })).toBeEnabled();
+
+    await act(async () => finishCatalog(Response.json({
+      items: [{
+        ...libraryBook,
+        editions: [libraryEdition, { ...book.defaultEdition, narrators: ['Pat Reader'] }],
+      }],
+    })));
+    const catalogEdition = within(dialog).getByRole('button', { name: /Pat Reader/i });
+    expect(within(dialog).getByRole('button', { name: /^play$/i })).toBeEnabled();
+    await user.click(catalogEdition);
+    expect(within(dialog).getByRole('button', { name: /^import & play$/i })).toBeEnabled();
+  });
+
   it('ignores stale out-of-order search responses that resolve after a newer query', async () => {
     const { fetchMock } = stubBrowseFetch();
     const baseImpl = fetchMock.getMockImplementation()!;

@@ -111,10 +111,16 @@ export const api = {
       `/api/browse/categories/${encodeURIComponent(categoryId)}${qs ? `?${qs}` : ''}`
     );
   },
-  search: (q: string, offset = 0, sort: CatalogSortOption = 'featured') => {
+  search: (
+    q: string,
+    offset = 0,
+    sort: CatalogSortOption = 'featured',
+    scope?: 'library'
+  ) => {
     const params = new URLSearchParams({ q });
     if (offset > 0) params.set('offset', String(offset));
     if (sort !== 'featured') params.set('sort', sort);
+    if (scope) params.set('scope', scope);
     return jsonFetch<SearchCatalogResponse>(`/api/search?${params.toString()}`);
   },
   author: (name: string) =>

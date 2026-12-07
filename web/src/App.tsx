@@ -713,10 +713,21 @@ function ListenerApp({
     const timer = setTimeout(
       () => {
         sendTelemetry({ event: 'search_start', q: trimmed });
+        let preview: CatalogBook[] = [];
+        let combinedSucceeded = false;
+        const isCurrent = () => !cancelled && searchRequestIdRef.current === reqId;
+        api.search(trimmed, 0, browseSort, 'library')
+          .then((res) => {
+            if (!isCurrent() || combinedSucceeded) return;
+            preview = res.items;
+            setSearchResults(preview);
+          })
+          .catch(() => {});
+
         api
           .search(trimmed, 0, browseSort)
           .then((res) => {
-            if (cancelled || searchRequestIdRef.current !== reqId) {
+            if (!isCurrent()) {
               sendTelemetry({
                 event: 'search_stale_ignored',
                 q: trimmed,
@@ -729,19 +740,27 @@ function ListenerApp({
               q: trimmed,
               count: res.items.length,
             });
+            combinedSucceeded = true;
             setSearchResults(res.items);
+            setBookDetail((detail) => {
+              if (!detail || detail.queuedEdition || !preview.some((book) => book.id === detail.book.id)) {
+                return detail;
+              }
+              const book = res.items.find((item) => item.id === detail.book.id);
+              return book ? { ...detail, book } : detail;
+            });
             setSearchHasMore(Boolean(res.hasMore));
             setSearchNextOffset(res.nextOffset ?? res.items.length);
             setSearching(false);
           })
           .catch((err) => {
-            if (cancelled || searchRequestIdRef.current !== reqId) return;
+            if (!isCurrent()) return;
             sendTelemetry({
               event: 'search_err',
               q: trimmed,
               err: err instanceof Error ? err.message : String(err),
             });
-            setSearchResults([]);
+            setSearchResults(preview);
             setSearchHasMore(false);
             setSearchNextOffset(0);
             setSearching(false);

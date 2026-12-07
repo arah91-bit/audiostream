@@ -42,6 +42,7 @@ export interface AbsProgressUpdate {
 export interface AbsRawMetadata {
   title?: string;
   subtitle?: string | null;
+  language?: string | null;
   description?: string | null;
   authorName?: string;
   authors?: { id?: string; name?: string }[];

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SearchCatalogResponse } from '@audiostream/shared';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
 import type { AbsClient, AbsUserProgress } from '../clients/abs.js';
@@ -41,6 +42,161 @@ describe('author and series catalog routes (app.inject)', () => {
       const app = apps.pop();
       await app?.close();
     }
+  });
+
+  it('groups catalog title and author variants while keeping uncertain performances selectable', async () => {
+    const config = makeTestConfig();
+    const abs = {
+      searchLibrary: vi.fn(async () => [{
+        id: 'abs-river',
+        media: { metadata: {
+          title: 'The River’s Edge: A Memoir',
+          authors: [{ name: 'Author, Jane M.' }],
+          narrators: ['Alex Read'],
+        } },
+      }]),
+    } as unknown as AbsClient;
+    const spokarr = {
+      search: vi.fn(async () => [{
+        asin: 'B000RIVER1',
+        title: "The River's Edge",
+        subtitle: 'A Memoir',
+        authors: ['Jane M Author'],
+        narrators: ['Pat Reader'],
+      }]),
+    } as unknown as SpokarrClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+    const response = await app.inject({
+      url: '/api/search?q=River',
+      headers: { cookie: authCookie(config) },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().items).toEqual([expect.objectContaining({
+      id: 'abs::abs-river',
+      libraryItemId: 'abs-river',
+      defaultEdition: expect.objectContaining({ libraryItemId: 'abs-river', narrators: ['Alex Read'] }),
+      editions: expect.arrayContaining([
+        expect.objectContaining({ libraryItemId: 'abs-river', narrators: ['Alex Read'] }),
+        expect.objectContaining({ libraryItemId: null, narrators: ['Pat Reader'] }),
+      ]),
+    })]);
+  });
+
+  it('keeps languages, volumes, and omnibus collections on separate search cards', async () => {
+    const config = makeTestConfig();
+    const abs = {
+      searchLibrary: vi.fn(async () => [{
+        id: 'abs-river',
+        media: { metadata: {
+          title: 'The River’s Edge', authorName: 'Jane Author', language: 'English',
+        } },
+      }]),
+    } as unknown as AbsClient;
+    const common = { title: "The River's Edge", authors: ['Jane Author'] };
+    const spokarr = {
+      search: vi.fn(async () => [
+        { ...common, asin: 'B000RIVER1', language: 'en-US' },
+        { ...common, asin: 'B000RIVER2', language: 'Spanish' },
+        { ...common, asin: 'B000RIVER3', language: 'English', subtitle: 'Volume 2' },
+        { ...common, asin: 'B000RIVER4', language: 'English', subtitle: 'Omnibus' },
+      ]),
+    } as unknown as SpokarrClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+    const response = await app.inject({
+      url: '/api/search?q=River',
+      headers: { cookie: authCookie(config) },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const { items } = response.json<SearchCatalogResponse>();
+    expect(items.map((book) => book.editions.flatMap((edition) => edition.asins)))
+      .toEqual(expect.arrayContaining([
+        ['B000RIVER1'], ['B000RIVER2'], ['B000RIVER3'], ['B000RIVER4'],
+      ]));
+    expect(items).toHaveLength(4);
+    expect(new Set(items.map((book) => book.id)).size).toBe(4);
+    expect(items.find((book) => book.inLibrary)?.editions.flatMap((edition) => edition.asins))
+      .toEqual(['B000RIVER1']);
+  });
+
+  it('returns the library Play target before a remote catalog responds and preserves it afterward', async () => {
+    const config = makeTestConfig();
+    const abs = {
+      searchLibrary: vi.fn(async () => [{
+        id: 'abs-river',
+        media: { metadata: { title: 'River', authorName: 'Jane Author' } },
+      }]),
+    } as unknown as AbsClient;
+    let finishCatalog!: (books: SpokarrBook[]) => void;
+    const catalog = new Promise<SpokarrBook[]>((resolve) => { finishCatalog = resolve; });
+    const spokarr = { search: vi.fn(() => catalog) } as unknown as SpokarrClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+
+    const headers = { cookie: authCookie(config) };
+    const combined = app.inject({ url: '/api/search?q=River', headers });
+    const request = app.inject({ url: '/api/search?q=River&scope=library', headers });
+    let preview;
+    try {
+      preview = await Promise.race([
+        request,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 300)),
+      ]);
+    } finally {
+      finishCatalog([{ asin: 'B000RIVER1', title: 'River (Dramatized Adaptation)', authors: ['Jane Author'] }]);
+    }
+
+    const full = await combined;
+    expect(preview?.statusCode).toBe(200);
+    const expectedTarget = {
+      id: 'abs::abs-river',
+      libraryItemId: 'abs-river',
+      defaultEdition: { id: 'edition::abs::abs-river', libraryItemId: 'abs-river' },
+    };
+    expect(preview?.json<SearchCatalogResponse>().items).toEqual([expect.objectContaining({
+      ...expectedTarget,
+      defaultEdition: expect.objectContaining(expectedTarget.defaultEdition),
+    })]);
+    expect(full.json<SearchCatalogResponse>().items).toEqual([expect.objectContaining({
+      ...expectedTarget,
+      defaultEdition: expect.objectContaining(expectedTarget.defaultEdition),
+      editions: expect.arrayContaining([expect.objectContaining({ primaryAsin: 'B000RIVER1', libraryItemId: null })]),
+    })]);
+  });
+
+  it('keeps a catalog edition separate when its narrator contradicts the library metadata', async () => {
+    const config = makeTestConfig();
+    const abs = {
+      searchLibrary: vi.fn(async () => [{
+        id: 'abs-river',
+        media: { metadata: {
+          title: 'River', authorName: 'Jane Author', asin: 'B000RIVER1', narrators: ['Alex Read'],
+        } },
+      }]),
+    } as unknown as AbsClient;
+    const spokarr = {
+      search: vi.fn(async () => [{
+        asin: 'B000RIVER1', title: 'River', authors: ['Jane Author'], narrators: ['Pat Reader'],
+        status: { state: 'available', absId: 'abs-river' },
+      }]),
+    } as unknown as SpokarrClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+    const response = await app.inject({
+      url: '/api/search?q=River',
+      headers: { cookie: authCookie(config) },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().items).toEqual([expect.objectContaining({
+      editions: [
+        expect.objectContaining({ libraryItemId: 'abs-river', narrators: ['Alex Read'] }),
+        expect.objectContaining({ libraryItemId: null, narrators: ['Pat Reader'] }),
+      ],
+    })]);
   });
 
   it('GET /api/authors/:name requires auth and aggregates owned + unowned books with inLibrary and completion status', async () => {
