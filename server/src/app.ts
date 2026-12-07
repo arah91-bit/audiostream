@@ -33,6 +33,7 @@ import { registerRecordingRequestRoutes } from './routes/recording-requests.js';
 import { RecordingRequests } from './services/recording-requests.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
+import { MultipartPublisher } from './services/multipart-publisher.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
 import { makePlaybackProgressReconciler } from './services/playback-progress.js';
 import { PushbulletAlerts } from './services/pushbullet.js';
@@ -122,15 +123,34 @@ export async function buildApp(
   const alerts = new PushbulletAlerts(() => configuration.snapshot().pushbulletApiKey ?? '', db);
   const savedStore = new SavedStore(db);
   const recordingRequests = new RecordingRequests(db, alerts, savedStore);
+  const multipart = config.multipart;
+  const publisher = multipart && new MultipartPublisher(
+    new AbsClient(multipart.absUrl, multipart.targetLibraryId),
+    multipart,
+    (error) => app.log.warn({ err: error }, 'Multipart publication will be retried'),
+  );
+  const stagingSpokarr = multipart && new SpokarrClient(
+    multipart.spokarrUrl, multipart.spokarrAdminUser, multipart.spokarrAdminPass,
+  );
   const orchestrator = new GrabOrchestrator(
     spokarr,
     options.grabPollIntervalMs,
     abs,
     (job) => recordingRequests.captureFailure(job),
+    multipart && publisher && stagingSpokarr ? {
+      spokarr: stagingSpokarr,
+      publisher,
+      isConfigured: () => {
+        const settings = absSettings();
+        return settings.absUrl === multipart.absUrl && settings.absLibraryId === multipart.targetLibraryId &&
+          settings.spokarrUrl !== multipart.spokarrUrl;
+      },
+    } : undefined,
   );
   app.addHook('onClose', async () => {
     configuration.close();
     orchestrator.close();
+    await publisher?.close();
     await recordingRequests.drain();
     await alerts.drain();
     db.close();

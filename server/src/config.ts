@@ -1,5 +1,19 @@
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+
+export interface MultipartImportConfig {
+  absUrl: string;
+  absToken: string;
+  stagingLibraryId: string;
+  targetLibraryId: string;
+  stagingDirectory: string;
+  targetDirectory: string;
+  absTargetDirectory: string;
+  spokarrUrl: string;
+  spokarrAdminUser: string;
+  spokarrAdminPass: string;
+}
 
 export interface AppConfig {
   port: number;
@@ -15,10 +29,36 @@ export interface AppConfig {
   sessionSecret: string;
   pushbulletApiKey: string;
   dbPath: string;
+  multipart?: MultipartImportConfig;
 }
 
 function env(name: string, fallback = ''): string {
   return (process.env[name] ?? fallback).trim();
+}
+
+function multipartImportConfig(): MultipartImportConfig | undefined {
+  const settings = {
+    absUrl: env('MULTIPART_ABS_URL'),
+    absToken: env('MULTIPART_ABS_API_KEY'),
+    stagingLibraryId: env('MULTIPART_STAGING_LIBRARY_ID'),
+    targetLibraryId: env('MULTIPART_TARGET_LIBRARY_ID'),
+    stagingDirectory: env('MULTIPART_WORK_DIRECTORY'),
+    targetDirectory: env('MULTIPART_TARGET_DIRECTORY'),
+    absTargetDirectory: env('MULTIPART_ABS_TARGET_DIRECTORY'),
+    spokarrUrl: env('MULTIPART_SPOKARR_URL'),
+    spokarrAdminUser: env('MULTIPART_SPOKARR_USER'),
+    spokarrAdminPass: env('MULTIPART_SPOKARR_PASSWORD'),
+  };
+  const values = Object.values(settings);
+  if (values.every((value) => !value)) return undefined;
+  if (values.some((value) => !value)) throw new Error('Set all MULTIPART_ import settings to enable staging.');
+  if (settings.stagingLibraryId === settings.targetLibraryId) {
+    throw new Error('Multipart staging and target libraries must be distinct.');
+  }
+  if (![settings.stagingDirectory, settings.targetDirectory, settings.absTargetDirectory].every(isAbsolute)) {
+    throw new Error('Multipart import directories must use absolute paths.');
+  }
+  return settings;
 }
 
 export function loadConfig(): AppConfig {
@@ -33,6 +73,7 @@ export function loadConfig(): AppConfig {
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     pushbulletApiKey: '',
     dbPath: env('DB_PATH', './data/audiostream.db'),
+    multipart: multipartImportConfig(),
   };
 }
 

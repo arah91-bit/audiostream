@@ -41,7 +41,8 @@ function bindSavedGrabUpdates(
   savedStore: SavedStore,
   userId: string,
   targetBook: CatalogBook,
-  jobId: string
+  jobId: string,
+  absToken: string,
 ): void {
   let finished = false;
   let unsubscribe: (() => void) | null = null;
@@ -61,7 +62,7 @@ function bindSavedGrabUpdates(
       finished = true;
       unsubscribe?.();
     }
-  });
+  }, absToken);
   if (finished) {
     unsubscribe();
   }
@@ -110,7 +111,8 @@ export function registerJobRoutes(
           savedStore,
           userId,
           targetBook,
-          job.id
+          job.id,
+          request.session!.absToken,
         );
       }
 
@@ -138,7 +140,8 @@ export function registerJobRoutes(
           savedStore,
           userId,
           savedEntry.book,
-          job.id
+          job.id,
+          request.session!.absToken,
         );
       }
       return { job };
@@ -165,7 +168,8 @@ export function registerJobRoutes(
           savedStore,
           userId,
           savedEntry.book,
-          job.id
+          job.id,
+          request.session!.absToken,
         );
       }
 

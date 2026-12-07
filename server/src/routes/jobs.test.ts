@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
@@ -382,6 +386,198 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       chapters,
     });
     expect(await play(bob)).toMatchObject({ libraryItemId: itemId, currentTime: 0 });
+  });
+
+  it('publishes staged Spokarr parts once, in playback order, after a failed transfer and restart', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'multipart-test-'));
+    const scratch = path.join(root, 'scratch');
+    const target = path.join(root, 'target');
+    await Promise.all([mkdir(scratch), mkdir(target)]);
+    const multipart = {
+      absUrl: 'http://abs.test',
+      absToken: 'service-token',
+      stagingLibraryId: 'staging',
+      targetLibraryId: 'lib-1',
+      stagingDirectory: scratch,
+      targetDirectory: target,
+      absTargetDirectory: '/books',
+      spokarrUrl: 'http://staging-spokarr.test',
+      spokarrAdminUser: 'admin',
+      spokarrAdminPass: 'pass',
+    };
+    const config = { ...makeTestConfig(), multipart, dbPath: path.join(root, 'audiostream.db') };
+    const asins = ['B000000001', 'B000000002', 'B000000003'];
+    const files = asins.map((_, i) => execFileSync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', `sine=frequency=${400 + i * 100}:duration=2`,
+      '-metadata', 'track=1', '-metadata', 'disc=1', '-f', 'mp3', 'pipe:1',
+    ]));
+    const requestFor = (asin: string) => ({
+      id: `request-${asin}`, asin, status: 'available', progress: 100, absId: `staged-${asin}`,
+    });
+    const submitted: string[] = [];
+    let failMiddle = true;
+    let transferFailed = false;
+    let scanCount = 0;
+    let scannerTracksOrdered = false;
+    let publishedTracks: unknown[] = [];
+    let publishedChapters: unknown[] = [];
+    const itemId = 'one-production';
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const auth = new Headers(init?.headers).get('authorization');
+      if (url.hostname === 'staging-spokarr.test') {
+        if (url.pathname === '/api/auth/login') {
+          return Response.json({}, { headers: { 'set-cookie': 'spokarr_session=token' } });
+        }
+        if (url.pathname === '/api/requests') {
+          if (init?.method !== 'POST') return Response.json(submitted.map(requestFor));
+          const { asin } = JSON.parse(String(init.body));
+          submitted.push(asin);
+          return Response.json(requestFor(asin));
+        }
+        const asin = url.pathname.split('/').at(-1)!;
+        return Response.json({
+          asin,
+          title: `Multipart Audiobook (Part ${asins.indexOf(asin) + 1} of 3)`,
+          authors: ['An Author'],
+          request: submitted.includes(asin) ? requestFor(asin) : null,
+        });
+      }
+      const item = /^\/api\/items\/staged-(B[0-9]+)(?:\/file\/(.+))?$/.exec(url.pathname);
+      if (item) {
+        expect(auth).toBe('Bearer service-token');
+        const index = asins.indexOf(item[1]);
+        if (item[2]) {
+          expect(item[2]).toBe(`ino-${index}`);
+          if (index === 1 && failMiddle) {
+            transferFailed = true;
+            return new Response(null, { status: 503 });
+          }
+          return new Response(Uint8Array.from(files[index]));
+        }
+        return Response.json({
+          id: `staged-${item[1]}`, libraryId: 'staging', path: '/staging',
+          media: {
+            duration: 2,
+            tracks: [{
+              index: 1, ino: `ino-${index}`, startOffset: 0, duration: 2,
+              mimeType: 'audio/mpeg', metadata: { path: '/staging/source.mp3' },
+            }],
+            chapters: [{ id: 0, start: 0, end: 2, title: `Chapter ${index + 1}` }],
+          },
+        });
+      }
+      if (url.pathname === '/api/libraries/staging' || url.pathname === '/api/libraries/lib-1') {
+        expect(auth).toBe('Bearer service-token');
+        const id = url.pathname.split('/').at(-1);
+        return Response.json({
+          id, mediaType: 'book', folders: [{ fullPath: id === 'staging' ? '/staging' : '/books' }],
+        });
+      }
+      const folders = await readdir(target);
+      const folder = folders[0];
+      if (url.pathname === '/api/libraries/lib-1/scan') {
+        expect(auth).toBe('Bearer service-token');
+        expect(folders).toHaveLength(1);
+        const tracks = (await readdir(path.join(target, folder))).filter((file) => file.endsWith('.mp3')).sort();
+        expect(tracks).toHaveLength(3);
+        publishedTracks = tracks.map((file, index) => {
+          const tags = JSON.parse(execFileSync('ffprobe', [
+            '-v', 'error', '-show_entries', 'format_tags=track,disc', '-of', 'json',
+            path.join(target, folder, file),
+          ], { encoding: 'utf8' })).format.tags;
+          expect(tags).toMatchObject({ track: String(index + 1), disc: '1' });
+          const audioHash = (input: string, bytes?: Buffer) => execFileSync('ffmpeg', [
+            '-v', 'error', '-i', input, '-map', '0:a:0', '-c', 'copy', '-f', 'hash', 'pipe:1',
+          ], { input: bytes, encoding: 'utf8' });
+          expect(audioHash(path.join(target, folder, file))).toBe(audioHash('pipe:0', files[index]));
+          return {
+            index: index + 1, ino: `final-${index}`, startOffset: index * 2, duration: 2,
+            mimeType: 'audio/mpeg', metadata: { path: `/books/${folder}/${file}` },
+          };
+        });
+        publishedChapters = JSON.parse(await readFile(path.join(target, folder, 'metadata.json'), 'utf8')).chapters;
+        scanCount++;
+        return Response.json({});
+      }
+      if (url.pathname === '/api/libraries/lib-1/items') {
+        expect(auth).toBe('Bearer service-token');
+        return Response.json({ results: scanCount ? [{ id: itemId, path: `/books/${folder}` }] : [] });
+      }
+      if (url.pathname === `/api/items/${itemId}`) {
+        if (auth === 'Bearer token-bob-id') return new Response(null, { status: 403 });
+        return Response.json({
+          id: itemId, libraryId: 'lib-1', path: `/books/${folder}`,
+          media: { duration: 6, tracks: scannerTracksOrdered ? publishedTracks : [...publishedTracks].reverse(), chapters: publishedChapters },
+        });
+      }
+      if (url.pathname === `/api/items/${itemId}/play`) {
+        return Response.json({
+          id: 'play-session', libraryItemId: itemId, currentTime: 3, duration: 6,
+          audioTracks: publishedTracks, chapters: publishedChapters,
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const open = async () => {
+      const app = await buildApp({ config, grabPollIntervalMs: 10 });
+      apps.push(app);
+      return app;
+    };
+    const alice = { cookie: authCookie(config) };
+    const bob = { cookie: authCookie(config, 'bob-id', 'bob') };
+    const grab = (app: FastifyInstance, headers: typeof alice) => app.inject({
+      method: 'POST', url: '/api/jobs/grab', headers,
+      payload: { title: 'Multipart Audiobook', asins },
+    });
+    const jobUrl = '/api/jobs/grab-B000000001_B000000002_B000000003';
+    const read = async (app: FastifyInstance, headers = alice) =>
+      (await app.inject({ url: jobUrl, headers })).json().job;
+    try {
+      let app = await open();
+      await Promise.all([grab(app, alice), grab(app, bob)]);
+      await vi.waitFor(() => expect(transferFailed).toBe(true));
+      expect(await readdir(target)).toEqual([]);
+      expect(await read(app)).toMatchObject({ status: 'processing', libraryItemId: null });
+      await app.close();
+      apps.pop();
+
+      failMiddle = false;
+      app = await open();
+      await vi.waitFor(async () => {
+        const job = await read(app);
+        expect(scanCount).toBe(1);
+        expect(job).toMatchObject({ status: 'processing', libraryItemId: null });
+      }, { timeout: 5000 });
+      scannerTracksOrdered = true;
+      await vi.waitFor(async () => {
+        expect(await read(app)).toMatchObject({ status: 'ready', libraryItemId: itemId });
+      }, { timeout: 5000 });
+      expect(await read(app, bob)).toMatchObject({ status: 'processing', libraryItemId: null });
+      expect((await app.inject({ url: '/api/saved', headers: bob })).json().items[0].unstartedGrab)
+        .toMatchObject({ status: 'processing', libraryItemId: null });
+      const play = await app.inject({ url: `/api/player/${itemId}/play`, method: 'POST', headers: alice });
+      expect(play.json().session).toMatchObject({
+        libraryItemId: itemId, currentTime: 3,
+        tracks: [{ ino: 'final-0' }, { ino: 'final-1' }, { ino: 'final-2' }],
+        chapters: [
+          { start: 0, end: 2, title: 'Chapter 1' },
+          { start: 2, end: 4, title: 'Chapter 2' },
+          { start: 4, end: 6, title: 'Chapter 3' },
+        ],
+      });
+      await app.close();
+      apps.pop();
+      app = await open();
+      expect(await read(app)).toMatchObject({ status: 'ready', libraryItemId: itemId });
+      expect(submitted).toEqual(asins);
+      expect(scanCount).toBe(1);
+    } finally {
+      while (apps.length) await apps.pop()!.close();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('rehydrates grab state on a fresh server instance via GET /api/jobs/:id and SSE when BFF restarts mid-import', async () => {

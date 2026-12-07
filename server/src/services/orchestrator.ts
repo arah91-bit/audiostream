@@ -2,6 +2,7 @@ import type { CatalogBook, GrabJob, PlaybackSession, SavedBook } from '@audiostr
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrBook, SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
 import { extractPartInfo, normalizeKey, stripReleaseNoise } from './grouping.js';
+import type { MultipartPublisher, MultipartSource } from './multipart-publisher.js';
 
 const LEGACY_GRAB_TIMEOUT_MESSAGE =
   'This download is taking longer than expected. It will finish in the background.';
@@ -26,7 +27,10 @@ async function multipartRequests(spokarr: SpokarrClient, books: RemoteBook[], as
   });
 }
 
-function partSequenceProblem(books: RemoteBook[]): string | null {
+function partSequenceProblem(books: RemoteBook[], asins?: string[]): string | null {
+  if (asins && (new Set(asins).size !== asins.length || books.some((book, index) => book.asin !== asins[index]))) {
+    return 'The parts of this audiobook could not be verified in listening order.';
+  }
   const parts = books.map((book) => extractPartInfo(book.title ?? ''));
   const total = Math.max(...parts.map((part) => part?.totalParts ?? 1));
   if (total === 1 && books.length === 1) return null;
@@ -138,6 +142,11 @@ export class GrabOrchestrator {
       'triggerScan' | 'findItemByAsinOrTitle' | 'getDownloadSession'
     >,
     private readonly captureFailure?: (job: GrabJob) => Promise<GrabJob>,
+    private readonly multipart?: {
+      spokarr: SpokarrClient;
+      publisher: MultipartPublisher;
+      isConfigured: () => boolean;
+    },
   ) {}
 
   close(): void {
@@ -148,16 +157,36 @@ export class GrabOrchestrator {
     return this.jobs.get(jobId)?.job ?? null;
   }
 
-  subscribe(jobId: string, listener: JobListener): () => void {
+  subscribe(jobId: string, listener: JobListener, absToken?: string): () => void {
     const entry = this.jobs.get(jobId);
     if (!entry) {
       return () => {};
     }
-    entry.listeners.add(listener);
-    listener(entry.job);
-    return () => {
-      entry.listeners.delete(listener);
+    let active = true;
+    const deliver = (job: GrabJob) => {
+      if (job.asins.length < 2 || job.status !== 'ready') {
+        listener(job);
+        return;
+      }
+      void this.forListener(job, absToken).then((visible) => {
+        if (active) listener(visible);
+      });
     };
+    entry.listeners.add(deliver);
+    deliver(entry.job);
+    return () => {
+      active = false;
+      entry.listeners.delete(deliver);
+    };
+  }
+
+  private async forListener(job: GrabJob, absToken?: string): Promise<GrabJob> {
+    if (job.asins.length < 2 || !job.libraryItemId || job.status !== 'ready') return job;
+    if (absToken && this.abs && (!this.multipart || this.multipart.isConfigured())) {
+      const playback = await this.abs.getDownloadSession(absToken, job.libraryItemId).catch(() => null);
+      if (playback) return job;
+    }
+    return { ...job, status: 'processing', message: 'Waiting for a playable audiobook in your library…', libraryItemId: null };
   }
 
   private emit(entry: InternalJob, patch: Partial<GrabJob>) {
@@ -188,8 +217,10 @@ export class GrabOrchestrator {
         if (options?.authors?.length && existing.authors.length === 0) {
           existing.authors = options.authors;
         }
-        options?.onStart?.(existing.job);
-        return existing.job;
+        const visible = existing.job.status === 'ready'
+          ? await this.forListener(existing.job, options?.absToken) : existing.job;
+        options?.onStart?.(visible);
+        return visible;
       }
     }
 
@@ -240,7 +271,7 @@ export class GrabOrchestrator {
         existing.authors = options.authors;
       }
       await existing.failure;
-      return existing.job;
+      return this.forListener(existing.job, options?.absToken);
     }
 
     const asins =
@@ -265,7 +296,7 @@ export class GrabOrchestrator {
     const concurrent = this.jobs.get(jobId);
     if (concurrent) {
       await concurrent.failure;
-      return concurrent.job;
+      return this.forListener(concurrent.job, options?.absToken);
     }
 
     const key = asins.map((a) => a.toUpperCase()).join(',');
@@ -287,7 +318,7 @@ export class GrabOrchestrator {
       void this.runJob(entry, snapshot.tracking.missingMultipartRequests === true);
     }
 
-    return entry.job;
+    return this.forListener(entry.job, options?.absToken);
   }
 
   /** Reconciles Saved grabs against Spokarr and Audiobookshelf. */
@@ -330,6 +361,7 @@ export class GrabOrchestrator {
     fallbackAuthors,
     absToken,
     tracking = { triggeredScan: false },
+    publish = false,
   }: {
     jobId: string;
     fallbackTitle: string;
@@ -337,6 +369,7 @@ export class GrabOrchestrator {
     fallbackAuthors: string[];
     absToken?: string;
     tracking?: RemoteGrabTracking;
+    publish?: boolean;
   }): Promise<{
     job: GrabJob;
     authors: string[];
@@ -346,7 +379,7 @@ export class GrabOrchestrator {
     let { triggeredScan } = tracking;
     const { primaryRequestId } = tracking;
     if (asins.length > 1) {
-      return this.inspectMultipartGrab(jobId, fallbackTitle, asins, fallbackAuthors, tracking, absToken);
+      return this.inspectMultipartGrab(jobId, fallbackTitle, asins, fallbackAuthors, tracking, publish, absToken);
     }
 
     const primaryAsin = asins[0];
@@ -436,11 +469,13 @@ export class GrabOrchestrator {
     asins: string[],
     authors: string[],
     tracking: RemoteGrabTracking,
+    publish: boolean,
     absToken?: string,
   ) {
-    const books = await Promise.all(asins.map((asin) => this.spokarr.getBook(asin)));
-    const partProblem = partSequenceProblem(books);
-    const requests = partProblem ? [] : await multipartRequests(this.spokarr, books, asins);
+    const spokarr = this.multipart?.spokarr ?? this.spokarr;
+    const books = await Promise.all(asins.map((asin) => spokarr.getBook(asin)));
+    const partProblem = partSequenceProblem(books, asins);
+    const requests = partProblem ? [] : await multipartRequests(spokarr, books, asins);
 
     const snapshot = (
       status: GrabJob['status'],
@@ -485,10 +520,21 @@ export class GrabOrchestrator {
         : snapshot('searching', 0, 'Searching for all parts…');
     }
 
+    if (this.multipart?.isConfigured()) {
+      const parts = requests.flatMap<MultipartSource>((request) => request?.absId && request.id ? [{
+        asin: request.asin, requestId: request.id, itemId: request.absId,
+      }] : []);
+      if (parts.length === asins.length) {
+        const itemId = await this.multipart.publisher.reconcile(parts, books, false);
+        if (itemId) return snapshot('ready', 100, 'Ready to play!', 'available', itemId);
+        if (publish) void this.multipart.publisher.reconcile(parts, books, true);
+      }
+    }
+
     // Request IDs are the evidence of exact part identity. Spokarr's book availability
     // can be a title match, so it cannot prove every part belongs to the same item.
     const itemId = requests[0]?.absId;
-    if (itemId && requests.every((request) => request?.absId === itemId) && absToken && this.abs) {
+    if (!this.multipart && itemId && requests.every((request) => request?.absId === itemId) && absToken && this.abs) {
       const playback = await this.abs.getDownloadSession(absToken, itemId).catch(() => null);
       if (playback && completeTimeline(playback, books)) {
         return snapshot('ready', 100, 'Ready to play!', 'available', itemId);
@@ -504,15 +550,22 @@ export class GrabOrchestrator {
     const primaryAsin = entry.job.asins[0];
     try {
       if (submitRequests) {
+        const spokarr = entry.job.asins.length > 1 && this.multipart ? this.multipart.spokarr : this.spokarr;
+        if (entry.job.asins.length > 1 && this.multipart && !this.multipart.isConfigured()) {
+          await this.reportFailure(entry, {
+            ...entry.job, status: 'failed', message: 'Multipart audiobook imports are unavailable right now.',
+          });
+          return;
+        }
         let asinsToSubmit = entry.job.asins;
         if (entry.job.asins.length > 1) {
-          const books = await Promise.all(entry.job.asins.map((asin) => this.spokarr.getBook(asin)));
-          const partProblem = partSequenceProblem(books);
+          const books = await Promise.all(entry.job.asins.map((asin) => spokarr.getBook(asin)));
+          const partProblem = partSequenceProblem(books, entry.job.asins);
           if (partProblem) {
             await this.reportFailure(entry, { ...entry.job, status: 'failed', message: partProblem });
             return;
           }
-          const requests = await multipartRequests(this.spokarr, books, entry.job.asins);
+          const requests = await multipartRequests(spokarr, books, entry.job.asins);
           asinsToSubmit = entry.job.asins.filter((_, index) => {
             const request = requests[index];
             return !request || request.status === 'pending' || failedPartStatus(request.status);
@@ -520,7 +573,7 @@ export class GrabOrchestrator {
         }
         for (const asin of asinsToSubmit) {
           if (this.closed) return;
-          const req = await this.spokarr.createAndApproveRequest(asin);
+          const req = await spokarr.createAndApproveRequest(asin);
           if (asin === primaryAsin) entry.tracking.primaryRequestId = req.id;
         }
       }
@@ -533,6 +586,7 @@ export class GrabOrchestrator {
           fallbackAuthors: entry.authors,
           absToken: entry.absToken,
           tracking: entry.tracking,
+          publish: true,
         }).catch(() => null);
         if (this.closed) return;
 

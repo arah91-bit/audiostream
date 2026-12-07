@@ -36,6 +36,28 @@ After connecting Audiobookshelf, sign in to AudioStream on the web with an Audio
 
 To recover the owner dashboard, run the [one-time code command](README.md#install-and-play-your-first-book) again. Redeeming the new code replaces previous owner access. For scripted access and legacy environment migration, see the [versioned operator reference](https://github.com/arah91-bit/audiostream/blob/v0.1.1/README.md#manage-the-installation-from-files).
 
+## Enable multipart Spokarr imports
+
+Configure a dedicated Spokarr instance with its own request database and import location for multipart acquisitions. Set its Audiobookshelf destination to a separate audiobook library and limit that library to service and administrative accounts. Keep the primary Spokarr connection in the AudioStream dashboard for discovery and single-part acquisitions.
+
+On the host, create two directories inside one filesystem mount for AudioStream. Use one for the publisher's work files and the other for complete audiobooks. The work directory must be outside all Audiobookshelf library roots. Mount the complete-audiobook directory into Audiobookshelf and register it as a folder of the audiobook library selected in the AudioStream dashboard. In that library's scanner settings, give **Audiobookshelf metadata file** the highest precedence so Audiobookshelf reads the combined chapter list.
+
+Add these settings to the AudioStream service's `environment` or a private `env_file`, then recreate the service. Pass the variables to the container even when Compose reads their values from a project `.env` file.
+
+| Variable | Value |
+| --- | --- |
+| `MULTIPART_ABS_URL` | The same Audiobookshelf URL configured in the AudioStream dashboard |
+| `MULTIPART_ABS_API_KEY` | A server API key with access to the staging and target libraries and permission to trigger scans |
+| `MULTIPART_STAGING_LIBRARY_ID` | The separate audiobook library receiving multipart Spokarr imports |
+| `MULTIPART_TARGET_LIBRARY_ID` | The audiobook library ID selected in the AudioStream dashboard |
+| `MULTIPART_WORK_DIRECTORY` | The absolute work directory inside AudioStream, for example `/multipart/work` |
+| `MULTIPART_TARGET_DIRECTORY` | The absolute complete-audiobook directory inside AudioStream, for example `/multipart/books` |
+| `MULTIPART_ABS_TARGET_DIRECTORY` | The same complete-audiobook directory viewed from Audiobookshelf, for example `/audiobooks/multipart` |
+| `MULTIPART_SPOKARR_URL` | The URL of the dedicated Spokarr instance |
+| `MULTIPART_SPOKARR_USER`, `MULTIPART_SPOKARR_PASSWORD` | Its Spokarr administrator credentials |
+
+Mount the common parent of the work and target directories into AudioStream as a single writable volume so the completed folder can be renamed atomically. AudioStream reads the staged tracks from Audiobookshelf and remuxes MP3, M4A, M4B, FLAC, Ogg, Opus, AAC and WAV without audio re-encoding. The container image includes FFmpeg, FFprobe and GNU Coreutils. To run the multipart tests outside the image, install these tools and use GNU Coreutils 9.4 or newer. Keep the hidden `.audiostream-publication.json` file with each published folder when backing up or restoring the library. It lets AudioStream recover the publication after a restart. The individual Spokarr staging imports remain in their own library.
+
 ## Back up and restore
 
 The AudioStream volume contains the database, credentials, installation settings, and hidden configuration checkpoints. Back up Audiobookshelf and Spokarr separately. Run the following from the AudioStream Compose directory.
