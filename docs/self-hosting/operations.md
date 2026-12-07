@@ -58,6 +58,20 @@ Add these settings to the AudioStream service's `environment` or a private `env_
 
 Mount the common parent of the work and target directories into AudioStream as a single writable volume so the completed folder can be renamed atomically. AudioStream reads the staged tracks from Audiobookshelf and remuxes MP3, M4A, M4B, FLAC, Ogg, Opus, AAC and WAV without audio re-encoding. The container image includes FFmpeg, FFprobe and GNU Coreutils. To run the multipart tests outside the image, install these tools and use GNU Coreutils 9.4 or newer. Keep the hidden `.audiostream-publication.json` file with each published folder when backing up or restoring the library. It lets AudioStream recover the publication after a restart. The individual Spokarr staging imports remain in their own library.
 
+## Enable LibriVox imports
+
+Enable **LibriVox search** in the owner dashboard. To let listeners import and play recordings, the Audiobookshelf API key used by AudioStream must have access to the selected audiobook library and permission to scan it.
+
+Create a work directory outside every Audiobookshelf library and a publication directory registered in the selected audiobook library. Mount their common parent as one writable volume in AudioStream. Mount the publication directory in Audiobookshelf and give the scanner access to read it. Set these variables on AudioStream and recreate the container.
+
+| Variable | Example |
+| --- | --- |
+| `LIBRIVOX_WORK_DIRECTORY` | `/librivox/work` inside AudioStream |
+| `LIBRIVOX_TARGET_DIRECTORY` | `/librivox/books` inside AudioStream |
+| `LIBRIVOX_ABS_TARGET_DIRECTORY` | `/audiobooks/librivox` inside Audiobookshelf |
+
+Keep the hidden `.audiostream-publication.json` with each book when backing up or restoring Audiobookshelf. It records the exact recording and ordered tracks so AudioStream can verify the import after a restart.
+
 ## Back up and restore
 
 The AudioStream volume contains the database, credentials, installation settings, and hidden configuration checkpoints. Back up Audiobookshelf and Spokarr separately. Run the following from the AudioStream Compose directory.

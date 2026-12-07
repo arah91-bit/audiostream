@@ -104,3 +104,140 @@ it('finds separate performances by title alone and retains the selected project 
   expect(saved.statusCode).toBe(200);
   expect((await app.inject({ url: '/api/saved', headers })).json().items[0].book.defaultEdition).toEqual(selected);
 });
+
+it('resumes the exact staged recording across listeners and restart, then verifies the ordered ABS item', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtemp, mkdir, readdir, readFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = await mkdtemp(join(tmpdir(), 'audiostream-librivox-'));
+  try {
+    const stagingDirectory = join(root, 'stage');
+    const targetDirectory = join(root, 'library');
+    await Promise.all([mkdir(stagingDirectory), mkdir(targetDirectory)]);
+    const audio = execFileSync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+      '-f', 'mp3', 'pipe:1',
+    ]);
+    const raw = project('254', 'Pride and Prejudice (version 2)', ['Annie Coleman Rothenberg']);
+    const second = { ...raw.sections[0], id: '2254', section_number: '1',
+      listen_url: 'https://archive.org/download/project-254/chapter-2.mp3' };
+    const exact = { ...raw, num_sections: '2', totaltimesecs: 2, sections: [second, raw.sections[0]] };
+    const downloads: string[] = [];
+    let indexed = false;
+    let interruptSecondSection = true;
+    let incompleteManifest = false;
+    let scans = 0;
+    let listenersCanPlay = false;
+    let publicationName = '';
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.hostname === 'librivox.org') {
+        expect(url.searchParams.get('id')).toBe('254');
+        expect(url.searchParams.get('extended')).toBe('1');
+        return Response.json({ books: [project('253', 'Wrong recording', []), exact] });
+      }
+      if (url.hostname === 'archive.org') {
+        const section = url.pathname.split('/').at(-1)!;
+        downloads.push(section);
+        if (section === 'chapter-2.mp3' && interruptSecondSection) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+          });
+        }
+        return new Response(Uint8Array.from(audio), { headers: { 'Content-Length': String(audio.length) } });
+      }
+      if (url.pathname === '/api/libraries/library') return Response.json({
+        id: 'library', mediaType: 'book', folders: [{ path: '/books' }],
+      });
+      if (url.pathname === '/api/libraries/library/scan') {
+        scans++;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/libraries/library/items') return Response.json({
+        results: indexed ? [{ id: 'complete-edition', path: '/books/' + publicationName }] : [],
+      });
+      if (url.pathname === '/api/items/complete-edition') {
+        if (!listenersCanPlay && new Headers(init?.headers).get('Authorization') !== 'Bearer import-key') {
+          return new Response(null, { status: 403 });
+        }
+        const published = JSON.parse(await readFile(join(targetDirectory, publicationName, '.audiostream-publication.json'), 'utf8'));
+        const tracks = published.tracks.map(({ file, duration }: {file: string; duration: number}, i: number) => ({
+          index: i + 1, ino: String(i + 1), duration,
+          startOffset: i ? published.tracks[0].duration : 0,
+          metadata: { path: '/books/' + publicationName + '/' + file },
+        }));
+        return Response.json({
+          id: 'complete-edition', libraryId: 'library', path: '/books/' + publicationName,
+          media: { metadata: {}, duration: tracks[0].duration + (incompleteManifest ? 0 : tracks[1].duration),
+            tracks: incompleteManifest ? tracks.slice(0, 1) : tracks, chapters: [] },
+        });
+      }
+      throw new Error('Unexpected upstream request ' + url);
+    }));
+    const options = {
+      config: { ...config, dbPath: join(root, 'db.sqlite'), librivoxImport: {
+        stagingDirectory, targetDirectory, absTargetDirectory: '/books',
+      } },
+      initialInstallationSettings: { librivoxEnabled: 'true', absApiKey: 'import-key' },
+      grabPollIntervalMs: 20,
+    };
+    const ownerHeaders = { cookie: `${SESSION_COOKIE_NAME}=${sealSession({
+      absToken: 'listener-token', absServer: config.absUrl, user: { id: 'owner', username: 'alice', type: 'admin' },
+    }, config.sessionSecret)}` };
+    const secondHeaders = { cookie: `${SESSION_COOKIE_NAME}=${sealSession({
+      absToken: 'second-token', absServer: config.absUrl, user: { id: 'second', username: 'bob', type: 'user' },
+    }, config.sessionSecret)}` };
+    const payload = { source: { provider: 'librivox', recordingId: '254' }, asins: [], title: raw.title };
+    const start = async (cookie: typeof headers) => {
+      const response = await app!.inject({ method: 'POST', url: '/api/jobs/grab', headers: cookie, payload });
+      expect(response.statusCode).toBe(200);
+      return response.json().job;
+    };
+
+    app = await buildApp(options);
+    const job = await start(ownerHeaders);
+    expect((await start(secondHeaders)).id).toBe(job.id);
+    await vi.waitFor(() => expect(downloads).toEqual(['chapter.mp3', 'chapter-2.mp3']));
+    await vi.waitFor(async () => expect((await app!.inject({ url: '/api/jobs/' + job.id, headers: ownerHeaders })).json().job)
+      .toMatchObject({ status: 'downloading', progress: 50 }));
+    expect(await readdir(targetDirectory)).toEqual([]);
+    await app.close();
+
+    interruptSecondSection = false;
+    app = await buildApp(options);
+    await app.ready();
+    await vi.waitFor(() => expect(scans).toBeGreaterThan(0), { timeout: 5000 });
+    expect((await app.inject({ url: '/api/jobs/' + job.id, headers: ownerHeaders })).json().job.status).toBe('processing');
+    expect((await start(secondHeaders)).id).toBe(job.id);
+    const dirs = await readdir(targetDirectory);
+    expect(dirs).toHaveLength(1);
+    [publicationName] = dirs;
+    expect((await readdir(join(targetDirectory, publicationName))).filter((file) => file.endsWith('.mp3'))).toEqual([
+      '000001.mp3', '000002.mp3',
+    ]);
+    expect(downloads).toEqual(['chapter.mp3', 'chapter-2.mp3', 'chapter-2.mp3']);
+    await app.close();
+
+    app = await buildApp(options);
+    indexed = true;
+    incompleteManifest = true;
+    const jobUrl = '/api/jobs/' + job.id;
+    await vi.waitFor(async () => expect((await app!.inject({ url: jobUrl, headers: ownerHeaders })).json().job)
+      .toMatchObject({ status: 'processing', message: 'Waiting for Audiobookshelf to import the complete recording…' }));
+    incompleteManifest = false;
+    await vi.waitFor(async () => expect((await app!.inject({ url: jobUrl, headers: ownerHeaders })).json().job)
+      .toMatchObject({ status: 'processing', message: 'Waiting for a playable audiobook in your library…' }));
+    listenersCanPlay = true;
+    await vi.waitFor(async () => expect((await app!.inject({ url: jobUrl, headers: secondHeaders })).json().job)
+      .toMatchObject({ status: 'ready', libraryItemId: 'complete-edition' }));
+    expect((await app.inject({ url: '/api/saved', headers: secondHeaders })).json().items[0])
+      .toMatchObject({ book: { defaultEdition: { id: 'librivox::254', libraryItemId: 'complete-edition' } } });
+    expect(await readdir(targetDirectory)).toEqual(dirs);
+    expect(downloads).toEqual(['chapter.mp3', 'chapter-2.mp3', 'chapter-2.mp3']);
+  } finally {
+    await app?.close();
+    app = undefined;
+    await rm(root, { recursive: true, force: true });
+  }
+});

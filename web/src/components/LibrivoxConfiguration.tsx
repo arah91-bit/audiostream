@@ -28,7 +28,7 @@ export function LibrivoxConfiguration({ configuration, onSaved }: Props) {
     <section aria-labelledby="librivox-configuration" className="space-y-3">
       <h2 id="librivox-configuration" className="listening-title text-2xl">LibriVox</h2>
       <p className="text-sm text-[var(--text-secondary)]">
-        Find public-domain audiobook recordings and their narrators in search.
+        Find public-domain audiobook recordings and their narrators in search. Playing a recording requires a configured Audiobookshelf import directory.
       </p>
       <label className="flex items-start gap-2 text-sm font-semibold">
         <input

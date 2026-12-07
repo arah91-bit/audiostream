@@ -154,10 +154,10 @@ export const api = {
     jsonFetch<GenreCatalogResponse>(
       `/api/genres/${encodeURIComponent(name)}`
     ),
-  startGrab: (title: string, asins: string[], book?: CatalogBook) =>
+  startGrab: (title: string, asins: string[], book?: CatalogBook, source?: GrabJob['source']) =>
     jsonFetch<{ job: GrabJob }>('/api/jobs/grab', {
       method: 'POST',
-      body: JSON.stringify({ title, asins, ...(book ? { book } : {}) }),
+      body: JSON.stringify({ title, asins, ...(book ? { book } : {}), ...(source ? { source } : {}) }),
     }),
   getJob: (jobId: string) =>
     jsonFetch<{ job: GrabJob }>(`/api/jobs/${encodeURIComponent(jobId)}`),

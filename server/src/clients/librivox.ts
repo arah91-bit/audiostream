@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Edition } from '@audiostream/shared';
 import type { ConfigurationSetting } from '../lib/installation-configuration.js';
 import { isObject } from '../lib/installation-documents.js';
@@ -33,7 +34,12 @@ function nonnegativeInteger(value: unknown): number {
     Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : -1;
 }
 
-function parseProject(project: Record<string, unknown>): DiscoveryCandidate[] {
+export interface LibrivoxProject {
+  candidate: DiscoveryCandidate;
+  sections: { id: number; number: number; url: string }[];
+}
+
+function parseProject(project: Record<string, unknown>): LibrivoxProject | null {
   const recordingId = text(project.id);
   const recordingTitle = text(project.title);
   const title = recordingTitle.replace(/\s+\(version\s+\d+(?:,\s*dramatic reading)?\)$/i, '');
@@ -45,17 +51,19 @@ function parseProject(project: Record<string, unknown>): DiscoveryCandidate[] {
   const sections = rows(project.sections);
   if (!/^\d{1,16}$/.test(recordingId) || !title || !authors.length ||
       !catalog || catalog.protocol !== 'https:' || catalog.hostname !== 'librivox.org' ||
-      seconds <= 0 || sections.length !== nonnegativeInteger(project.num_sections) || !sections.length) return [];
+      seconds <= 0 || sections.length !== nonnegativeInteger(project.num_sections) || !sections.length) return null;
 
   const sectionIds = new Set<number>();
   const sectionNumbers = new Set<number>();
+  const orderedSections: LibrivoxProject['sections'] = [];
   for (const section of sections) {
     const id = nonnegativeInteger(section.id);
     const number = nonnegativeInteger(section.section_number);
     const audio = URL.parse(text(section.listen_url));
     if (id <= 0 || number < 0 || sectionIds.has(id) || sectionNumbers.has(number) ||
         !audio || !['https:', 'http:'].includes(audio.protocol) ||
-        !/\.mp3$/i.test(audio.pathname)) return [];
+        !/\.mp3$/i.test(audio.pathname)) return null;
+    orderedSections.push({ id, number, url: audio.href });
     sectionIds.add(id);
     sectionNumbers.add(number);
   }
@@ -81,7 +89,7 @@ function parseProject(project: Record<string, unknown>): DiscoveryCandidate[] {
     publisher: 'LibriVox',
     libraryItemId: null,
   };
-  return [{
+  const candidate: DiscoveryCandidate = {
     language,
     sourceTitle: recordingTitle,
     book: {
@@ -98,11 +106,13 @@ function parseProject(project: Record<string, unknown>): DiscoveryCandidate[] {
       defaultEdition: edition,
       editions: [edition],
     },
-  }];
+  };
+  return { sections: orderedSections.sort((a, b) => a.number - b.number), candidate };
 }
 
 export class LibrivoxClient {
   private readonly cache = new TtlCache<DiscoveryCandidate[]>();
+  private readonly projects = new TtlCache<LibrivoxProject>(30 * 60_000);
   private pending = false;
   private retryAt = 0;
 
@@ -112,7 +122,14 @@ export class LibrivoxClient {
     const title = query.trim();
     if (!this.enabled() || title.length < 3 || title.length > 256) return [];
     try {
-      const results = await this.cache.getOrLoad(title.toLowerCase(), () => this.load(title));
+      const results = await this.cache.getOrLoad(title.toLowerCase(), async () => {
+        const books = await this.load({ title: `^${title}`, limit: String(maxProjects) });
+        return books.slice(0, maxProjects).flatMap((raw) => {
+          const project = parseProject(raw);
+          if (!project) return [];
+          return [project.candidate];
+        });
+      });
       return this.enabled() ? results : [];
     } catch (error) {
       if (error === coolingDown) return [];
@@ -120,17 +137,30 @@ export class LibrivoxClient {
     }
   }
 
-  private async load(title: string): Promise<DiscoveryCandidate[]> {
+  async getProject(id: string, signal: AbortSignal): Promise<LibrivoxProject> {
+    return this.projects.getOrLoad(id, async () => {
+      while (this.pending || Date.now() < this.retryAt) {
+        await delay(Math.min(3000, Math.max(100, this.retryAt - Date.now())), undefined, { signal });
+      }
+      signal.throwIfAborted();
+      const raw = (await this.load({ id }, signal)).find((project) => text(project.id) === id);
+      const project = raw && parseProject(raw);
+      if (!project) throw new Error('LibriVox did not provide the selected recording and all its sections.');
+      return project;
+    });
+  }
+
+  private async load(params: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>[]> {
     if (this.pending || Date.now() < this.retryAt) throw coolingDown;
     this.pending = true;
 
     const url = new URL(endpoint);
-    url.search = new URLSearchParams({ title: `^${title}`, format: 'json', extended: '1', limit: String(maxProjects) }).toString();
+    url.search = new URLSearchParams({ ...params, format: 'json', extended: '1' }).toString();
     try {
       const response = await fetch(url, {
         headers: { Accept: 'application/json' },
         redirect: 'error',
-        signal: AbortSignal.timeout(requestTimeoutMs),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]) : AbortSignal.timeout(requestTimeoutMs),
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -142,7 +172,7 @@ export class LibrivoxClient {
         throw new Error(`LibriVox search failed with HTTP ${response.status}`);
       }
       const payload: unknown = await response.json();
-      return isObject(payload) ? rows(payload.books).slice(0, maxProjects).flatMap(parseProject) : [];
+      return isObject(payload) ? rows(payload.books) : [];
     } finally {
       this.pending = false;
       this.retryAt = Math.max(this.retryAt, Date.now() + requestGapMs);

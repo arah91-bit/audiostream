@@ -35,16 +35,16 @@ const AUDIO_DEMUXERS = new Map([
 ]);
 const run = promisify(execFile);
 
-function within(parent: string, entry: string): boolean {
+export function within(parent: string, entry: string): boolean {
   const relative = path.posix.relative(parent, entry);
   return !relative || (relative !== '..' && !relative.startsWith('../') && !path.posix.isAbsolute(relative));
 }
 
-function matchingDuration(a: number, b: number): boolean {
+export function matchingDuration(a: number, b: number): boolean {
   return Math.abs(a - b) <= 0.25;
 }
 
-function orderedSource(session: PlaybackSession, minimumDuration: number): boolean {
+export function orderedSource(session: PlaybackSession, minimumDuration: number): boolean {
   let offset = 0;
   let previousIndex = -1;
   const inodes = new Set<string>();

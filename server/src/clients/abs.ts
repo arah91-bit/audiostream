@@ -441,7 +441,8 @@ export class AbsClient {
       signal,
     });
     if (!res.ok) throw new Error(`ABS library fetch failed (${res.status})`);
-    return res.json();
+    const payload = await res.json();
+    return payload.library ?? payload;
   }
 
   async getLibraryItems(token: string, pageSize = 500, signal?: AbortSignal): Promise<AbsRawItem[]> {

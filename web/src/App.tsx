@@ -13,6 +13,7 @@ import {
 import {
   applyReadyGrabToBook,
   getEditionLibraryItemId,
+  grabMatchesEdition,
   isAudiobookshelfAdmin,
   parseSeriesLabel,
   type AuthUser,
@@ -1375,7 +1376,7 @@ function ListenerApp({
     }
 
     const existingGrab = savedItemsRef.current.find(
-      (s) => s.id === item.book.id && s.unstartedGrab?.asins[0] === item.edition.primaryAsin
+      (s) => s.id === item.book.id && s.unstartedGrab && grabMatchesEdition(s.unstartedGrab, item.edition)
     )?.unstartedGrab;
     if (existingGrab && existingGrab.status !== 'failed') {
       if (existingGrab.status === 'ready' && existingGrab.libraryItemId) {
@@ -1704,7 +1705,11 @@ function ListenerApp({
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
     if (dismissedGrabsRef.current.get(book.id) === job.id) return;
     const now = Date.now();
-    const enrichedBook = applyReadyGrabToBook(book, job);
+    const savedBookForGrab = (candidate: CatalogBook) => {
+      const selected = job.source && (candidate.editions.find((edition) => grabMatchesEdition(job, edition)) ??
+        book.editions.find((edition) => grabMatchesEdition(job, edition)));
+      return applyReadyGrabToBook(selected ? { ...candidate, defaultEdition: selected } : candidate, job);
+    };
     setSavedItems((prev) => {
       const existing = prev.find(
         (item) => item.id === book.id || item.unstartedGrab?.id === job.id
@@ -1714,7 +1719,7 @@ function ListenerApp({
           item.id === existing.id
             ? {
                 ...item,
-                book: applyReadyGrabToBook(item.book, job),
+                book: savedBookForGrab(item.book),
                 unstartedGrab: job,
                 bookmarkUpdatedAt:
                   item.bookmarkUpdatedAt ?? (item.isBookmarked ? item.updatedAt : undefined),
@@ -1726,7 +1731,7 @@ function ListenerApp({
       return [
         {
           id: book.id,
-          book: enrichedBook,
+          book: savedBookForGrab(book),
           isBookmarked: false,
           unstartedGrab: job,
           savedAt: now,
@@ -1815,7 +1820,7 @@ function ListenerApp({
               ? {
                   ...q,
                   book: applyReadyGrabToBook(q.book, updated),
-                  edition: q.edition.primaryAsin === updated.asins[0]
+                  edition: grabMatchesEdition(updated, q.edition)
                     ? { ...q.edition, libraryItemId: resolvedId }
                     : q.edition,
                 }
@@ -1929,10 +1934,11 @@ function ListenerApp({
         editions: [edition],
       };
 
+    const source = edition.asins.length ? undefined : edition.sources?.find((entry) => entry.provider === 'librivox');
     if (!background) grabIntent.current = null;
     const intent = beginGrabIntent(targetBook, !background && options?.playOnReady !== false);
     try {
-      const { job } = await api.startGrab(title, edition.asins, targetBook);
+      const { job } = await api.startGrab(title, edition.asins, targetBook, source);
       dismissedGrabsRef.current.delete(targetBook.id);
       const waiting = Boolean(intent && grabIntent.current === intent);
       const showProgress = !background && (waiting || (!intent && selectedBookRef.current?.id === targetBook.id));
@@ -1950,6 +1956,7 @@ function ListenerApp({
           id: 'error',
           title,
           asins: edition.asins,
+          source,
           status: 'failed',
           progress: 0,
           message:

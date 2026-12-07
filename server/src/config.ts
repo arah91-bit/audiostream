@@ -15,6 +15,12 @@ export interface MultipartImportConfig {
   spokarrAdminPass: string;
 }
 
+export interface LibrivoxImportConfig {
+  stagingDirectory: string;
+  targetDirectory: string;
+  absTargetDirectory: string;
+}
+
 export interface AppConfig {
   port: number;
   nodeEnv: string;
@@ -30,6 +36,7 @@ export interface AppConfig {
   pushbulletApiKey: string;
   dbPath: string;
   multipart?: MultipartImportConfig;
+  librivoxImport?: LibrivoxImportConfig;
 }
 
 function env(name: string, fallback = ''): string {
@@ -61,6 +68,18 @@ function multipartImportConfig(): MultipartImportConfig | undefined {
   return settings;
 }
 
+function librivoxImportConfig(): LibrivoxImportConfig | undefined {
+  const settings = {
+    stagingDirectory: env('LIBRIVOX_WORK_DIRECTORY'),
+    targetDirectory: env('LIBRIVOX_TARGET_DIRECTORY'),
+    absTargetDirectory: env('LIBRIVOX_ABS_TARGET_DIRECTORY'),
+  };
+  const paths = Object.values(settings);
+  if (paths.every((value) => !value)) return undefined;
+  if (!paths.every(isAbsolute)) throw new Error('Set all LIBRIVOX_ import directories to absolute paths.');
+  return settings;
+}
+
 export function loadConfig(): AppConfig {
   return {
     port: Number(env('PORT', '5058')) || 5058,
@@ -74,6 +93,7 @@ export function loadConfig(): AppConfig {
     pushbulletApiKey: '',
     dbPath: env('DB_PATH', './data/audiostream.db'),
     multipart: multipartImportConfig(),
+    librivoxImport: librivoxImportConfig(),
   };
 }
 

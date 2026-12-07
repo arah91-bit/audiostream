@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { LibrivoxPublisher } from './librivox-publisher.js';
 import type { CatalogBook, GrabJob, PlaybackSession, SavedBook } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrBook, SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
@@ -147,6 +149,7 @@ export class GrabOrchestrator {
       publisher: MultipartPublisher;
       isConfigured: () => boolean;
     },
+    private readonly librivox?: LibrivoxPublisher,
   ) {}
 
   close(): void {
@@ -163,26 +166,39 @@ export class GrabOrchestrator {
       return () => {};
     }
     let active = true;
+    const runInListenerContext = AsyncLocalStorage.snapshot();
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const deliver = (job: GrabJob) => {
-      if (job.asins.length < 2 || job.status !== 'ready') {
+      if ((!job.source && job.asins.length < 2) || job.status !== 'ready') {
         listener(job);
         return;
       }
-      void this.forListener(job, absToken).then((visible) => {
-        if (active) listener(visible);
+      void runInListenerContext(() => this.forListener(job, absToken)).then((visible) => {
+        if (!active || this.closed) return;
+        listener(visible);
+        if (job.source && visible.status === 'processing') {
+          if (!active) return;
+          retry = setTimeout(() => deliver(job), this.pollIntervalMs);
+          retry.unref();
+        }
       });
     };
     entry.listeners.add(deliver);
     deliver(entry.job);
     return () => {
       active = false;
+      clearTimeout(retry);
       entry.listeners.delete(deliver);
     };
   }
 
   private async forListener(job: GrabJob, absToken?: string): Promise<GrabJob> {
-    if (job.asins.length < 2 || !job.libraryItemId || job.status !== 'ready') return job;
-    if (absToken && this.abs && (!this.multipart || this.multipart.isConfigured())) {
+    if ((!job.source && job.asins.length < 2) || !job.libraryItemId || job.status !== 'ready') return job;
+    if (job.source && absToken &&
+        await this.librivox?.verifyForListener(job.source.recordingId, job.libraryItemId, absToken).catch(() => false)) {
+      return job;
+    }
+    if (!job.source && absToken && this.abs && (!this.multipart || this.multipart.isConfigured())) {
       const playback = await this.abs.getDownloadSession(absToken, job.libraryItemId).catch(() => null);
       if (playback) return job;
     }
@@ -194,6 +210,43 @@ export class GrabOrchestrator {
     for (const listener of entry.listeners) {
       listener(entry.job);
     }
+  }
+
+  canAcquireLibrivox(): boolean {
+    return this.librivox?.isConfigured() ?? false;
+  }
+
+  async startLibrivoxGrab(
+    source: NonNullable<GrabJob['source']>,
+    title: string,
+    options?: { absToken?: string; onStart?: (job: GrabJob) => void },
+  ): Promise<GrabJob> {
+    const id = `grab-librivox-${source.recordingId}`;
+    const existing = this.jobs.get(id);
+    if (existing && existing.job.status !== 'failed') {
+      const visible = await this.forListener(existing.job, options?.absToken);
+      options?.onStart?.(visible);
+      return visible;
+    }
+    const job: GrabJob = {
+      id, title, source, asins: [], status: 'searching', progress: 0,
+      message: 'Preparing the selected LibriVox recording…', libraryItemId: null,
+    };
+    const entry: InternalJob = {
+      job, listeners: existing?.listeners ?? new Set(), running: true, authors: [],
+      tracking: { triggeredScan: false },
+    };
+    options?.onStart?.(job);
+    this.jobs.set(id, entry);
+    const operation = this.librivox!.acquire(source.recordingId, (patch) => this.emit(entry, patch));
+    void operation.then((libraryItemId) => {
+      if (!this.closed) this.emit(entry, { status: 'ready', progress: 100, message: null, libraryItemId });
+    }, () => {
+      if (!this.closed) this.emit(entry, {
+        status: 'failed', message: 'LibriVox import failed. Play again to retry the recording.',
+      });
+    });
+    return job;
   }
 
   async startGrab(
@@ -264,6 +317,7 @@ export class GrabOrchestrator {
   ): Promise<GrabJob | null> {
     const existing = this.jobs.get(jobId);
     if (existing) {
+      if (existing.job.source && options?.fallbackGrab?.id !== jobId) return null;
       if (options?.absToken && !existing.absToken) {
         existing.absToken = options.absToken;
       }
@@ -272,6 +326,18 @@ export class GrabOrchestrator {
       }
       await existing.failure;
       return this.forListener(existing.job, options?.absToken);
+    }
+
+    const fallback = options?.fallbackGrab;
+    if (fallback?.source?.provider === 'librivox' &&
+        /^\d{1,16}$/.test(fallback.source.recordingId) &&
+        jobId === `grab-librivox-${fallback.source.recordingId}`) {
+      if (fallback.status === 'failed') return fallback;
+      if (!this.canAcquireLibrivox()) {
+        return fallback.status === 'ready' ? this.forListener(fallback, options?.absToken)
+          : { ...fallback, status: 'failed', message: 'LibriVox import is unavailable.' };
+      }
+      return this.startLibrivoxGrab(fallback.source, fallback.title, { absToken: options?.absToken });
     }
 
     const asins =
@@ -331,7 +397,7 @@ export class GrabOrchestrator {
       const grab = item.unstartedGrab;
       if (
         !grab ||
-        (grab.status === 'ready' && grab.asins.length < 2) ||
+        (grab.status === 'ready' && !grab.source && grab.asins.length < 2) ||
         (grab.status === 'failed' &&
           grab.message !== LEGACY_GRAB_TIMEOUT_MESSAGE &&
           item.recordingRequest !== undefined)

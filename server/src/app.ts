@@ -38,6 +38,7 @@ import { RecordingRequests } from './services/recording-requests.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
 import { mergeDiscoverySearch, searchOptionalCatalogs } from './services/catalog.js';
+import { LibrivoxPublisher } from './services/librivox-publisher.js';
 import { MultipartPublisher } from './services/multipart-publisher.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
 import { makePlaybackProgressReconciler } from './services/playback-progress.js';
@@ -142,6 +143,11 @@ export async function buildApp(
   const stagingSpokarr = multipart && new SpokarrClient(
     multipart.spokarrUrl, multipart.spokarrAdminUser, multipart.spokarrAdminPass,
   );
+  const librivox = new LibrivoxClient(() => configuration.snapshot().librivoxEnabled === 'true');
+  const librivoxPublisher = config.librivoxImport && new LibrivoxPublisher(
+    librivox, config.librivoxImport, absSettings, options.grabPollIntervalMs,
+    (error) => app.log.warn({ err: error }, 'LibriVox publication failed'),
+  );
   const orchestrator = new GrabOrchestrator(
     spokarr,
     options.grabPollIntervalMs,
@@ -156,11 +162,19 @@ export async function buildApp(
           settings.spokarrUrl !== multipart.spokarrUrl;
       },
     } : undefined,
+    librivoxPublisher,
   );
+  app.addHook('onReady', () => {
+    if (!orchestrator.canAcquireLibrivox()) return;
+    for (const job of savedStore.pendingLibrivoxGrabs()) {
+      void orchestrator.startLibrivoxGrab(job.source!, job.title).catch((error: unknown) =>
+        app.log.warn({ err: error }, 'Could not restore the LibriVox import'));
+    }
+  });
   app.addHook('onClose', async () => {
     configuration.close();
     orchestrator.close();
-    await publisher?.close();
+    await Promise.all([publisher?.close(), librivoxPublisher?.close()]);
     await recordingRequests.drain();
     await alerts.drain();
     db.close();
@@ -178,7 +192,7 @@ export async function buildApp(
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
   const optionalCatalogs = [
     new AudiobookDbClient(() => configuration.snapshot(), version),
-    new LibrivoxClient(() => configuration.snapshot().librivoxEnabled === 'true'),
+    librivox,
   ];
   registerOwnerRoutes(app, ownerAccess, requireOwner);
   registerRecordingRequestRoutes(

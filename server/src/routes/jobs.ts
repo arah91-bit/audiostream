@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { CatalogBook, Edition } from '@audiostream/shared';
+import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
@@ -77,7 +77,7 @@ export function registerJobRoutes(
 ): void {
   const requireAuth = makeAuthGuard(config);
 
-  app.post<{ Body: { title?: string; asins?: string[]; book?: CatalogBook } }>(
+  app.post<{ Body: { title?: string; asins?: string[]; book?: CatalogBook; source?: GrabJob['source'] } }>(
     '/api/jobs/grab',
     { preHandler: requireAuth },
     async (request, reply) => {
@@ -85,25 +85,43 @@ export function registerJobRoutes(
       const asins = (request.body?.asins ?? []).filter((a) =>
         /^[A-Z0-9]{10}$/i.test(a)
       );
-      if (asins.length === 0) {
+      const source = request.body?.source;
+      if (source !== undefined && (source?.provider !== 'librivox' ||
+        typeof source.recordingId !== 'string' || !/^\d{1,16}$/.test(source.recordingId) || asins.length)) {
+        return reply.code(400).send({ error: 'Select one valid LibriVox recording' });
+      }
+      if (source && !orchestrator.canAcquireLibrivox()) {
+        return reply.code(503).send({ error: 'LibriVox import is unavailable' });
+      }
+      if (!source && asins.length === 0) {
         return reply.code(400).send({ error: 'Valid ASINs are required' });
       }
       const rawBook = request.body?.book;
-      const targetBook =
+      let targetBook =
         rawBook && typeof rawBook.id === 'string' && rawBook.id.trim()
           ? rawBook
-          : fallbackCatalogBook(title, asins);
+          : fallbackCatalogBook(title, source ? [`librivox::${source.recordingId}`] : asins);
+      if (source) {
+        const id = `librivox::${source.recordingId}`;
+        const selected = targetBook.editions?.find((edition) => edition.id === id);
+        const edition: Edition = {
+          ...(selected ?? fallbackCatalogBook(title, [id]).defaultEdition), id, sources: [source], asins: [], primaryAsin: id,
+          libraryItemId: null,
+        };
+        targetBook = {
+          ...targetBook, defaultEdition: edition,
+          editions: [...(targetBook.editions ?? []).filter((entry) => entry.id !== id), edition],
+        };
+      }
 
       const userId = request.session!.user.id;
-      const job = await orchestrator.startGrab(
-        title,
-        asins,
-        {
-          absToken: request.session!.absToken,
-          authors: targetBook.authors,
-          onStart: (started) => recordingRequests.startGrab(userId, targetBook, started),
-        }
-      );
+      const options = {
+        absToken: request.session!.absToken,
+        authors: targetBook.authors,
+        onStart: (started: GrabJob) => recordingRequests.startGrab(userId, targetBook, started),
+      };
+      const job = source ? await orchestrator.startLibrivoxGrab(source, title, options)
+        : await orchestrator.startGrab(title, asins, options);
 
       if (savedStore) {
         bindSavedGrabUpdates(

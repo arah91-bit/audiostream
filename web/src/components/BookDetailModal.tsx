@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   getEditionLibraryItemId,
+  grabMatchesEdition,
   isSameEdition,
   splitGenreSegments,
   type CatalogBook,
@@ -165,19 +166,20 @@ export function BookDetailModal({
   const selected = editions[selectedIdx] ?? book.defaultEdition;
 
   const resolvedItemId = getEditionLibraryItemId(book, selected);
-  const canImport = selected.asins.length > 0;
+  const canImport = selected.asins.length > 0 ||
+    (selected.sources?.some((source) => source.provider === 'librivox') ?? false);
 
   const isGrabbingThis =
     !resolvedItemId &&
     activeGrab !== null &&
-    activeGrab.asins[0] === selected.primaryAsin &&
+    grabMatchesEdition(activeGrab, selected) &&
     activeGrab.status !== 'failed' &&
     activeGrab.status !== 'ready';
 
   const isFailedThis =
     !resolvedItemId &&
     activeGrab !== null &&
-    activeGrab.asins[0] === selected.primaryAsin &&
+    grabMatchesEdition(activeGrab, selected) &&
     activeGrab.status === 'failed';
 
   function handlePlayClick() {
