@@ -128,3 +128,21 @@ Create the work and target directories on the same filesystem and keep the work
 directory outside the watched library. On Play, AudioStream looks for a complete
 account torrent with matching title, author and narrator credits. Label multipart
 files in listening order, such as `Part 1 of 2.m4b` and `Part 2 of 2.m4b`. AudioStream checks the ordered Audiobookshelf tracks and each listener's access before playback.
+
+## Acquire personal torrents with qBittorrent
+
+Save the personal Prowlarr URL and API key in **Owner setup → Personal Prowlarr and qBittorrent**. Release search is checked independently from the local qBittorrent Web API connection. Enter a local qBittorrent URL, username and password to use the downloader. Release searches run when listeners Play a verified catalog recording or the owner retries a matching request.
+
+Set these environment variables on the AudioStream container and recreate it to enable torrent download and import.
+
+| Setting | Value |
+| --- | --- |
+| `PERSONAL_TORRENT_REMOTE_DIRECTORY` | Absolute qBittorrent container path for the designated downloads directory |
+| `PERSONAL_TORRENT_COMPLETED_DIRECTORY` | Same directory mounted read-only in the AudioStream container |
+| `PERSONAL_TORRENT_WORK_DIRECTORY` | Writable AudioStream work directory outside the Audiobookshelf library |
+| `PERSONAL_TORRENT_TARGET_DIRECTORY` | Writable AudioStream path to the folder where it publishes complete recordings |
+| `PERSONAL_TORRENT_ABS_TARGET_DIRECTORY` | Corresponding target path in the Audiobookshelf container |
+
+The completed mount must be separate from the work and target directories. Work and target need separate directories on the same filesystem. The target must be inside the selected Audiobookshelf audiobook library. Use an Audiobookshelf API key with access and scan permission for that library.
+
+Personal release links and torrent data stay within the personal Prowlarr and local qBittorrent route. AudioStream watches the local download and imports the supported audio files after completion. It verifies the complete Audiobookshelf item and listener access before showing it as ready.

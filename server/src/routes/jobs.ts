@@ -88,7 +88,7 @@ export function registerJobRoutes(
       const submittedAsins = request.body?.asins ?? [];
       if (!Array.isArray(submittedAsins)) return reply.code(400).send({ error: 'Valid ASINs are required' });
       const asins = submittedAsins.filter((a) => typeof a === 'string' && /^[A-Z0-9]{10}$/i.test(a));
-      const source = request.body?.source;
+      let source = request.body?.source;
       const validSource = source && (source.provider === 'librivox'
         ? typeof source.recordingId === 'string' && /^\d{1,16}$/.test(source.recordingId)
         : source.provider === 'audiobookdb' && typeof source.workId === 'string' &&
@@ -96,6 +96,11 @@ export function registerJobRoutes(
           /^[A-Za-z0-9_-]{1,64}$/.test(source.recordingId));
       if (source !== undefined && (!validSource || submittedAsins.length)) {
         return reply.code(400).send({ error: 'Select one valid catalog recording' });
+      }
+      if (source?.provider === 'audiobookdb') {
+        source = { provider: source.provider, workId: source.workId, recordingId: source.recordingId };
+      } else if (source?.provider === 'librivox') {
+        source = { provider: source.provider, recordingId: source.recordingId };
       }
       if (source?.provider === 'librivox' && !orchestrator.canAcquireLibrivox()) {
         return reply.code(503).send({ error: 'LibriVox import is unavailable' });
@@ -105,13 +110,15 @@ export function registerJobRoutes(
       }
       const rawBook = request.body?.book;
       const external = source?.provider === 'audiobookdb' ? source : null;
-      if (external && !orchestrator.canAcquireTorbox() && !canAcquireSpokarr()) {
+      const local = source?.provider !== 'librivox' && orchestrator.canAcquirePersonal({ asins, source });
+      if (external && !local && !orchestrator.canAcquireTorbox() && !canAcquireSpokarr()) {
         return reply.code(503).send({ error: 'Spokarr acquisition is unavailable' });
       }
-      const candidate = external && (await audiobookDb.search(typeof rawBook?.title === 'string' ? rawBook.title : title).catch(() => []))
+      const localRecordingKnown = local && orchestrator.hasPersonalRecording({ asins, source });
+      const candidate = external && !localRecordingKnown ? (await audiobookDb.search(typeof rawBook?.title === 'string' ? rawBook.title : title).catch(() => []))
         .find(({ book }) => book.defaultEdition.sources?.some((entry) => entry.provider === 'audiobookdb' &&
-          entry.workId === external.workId && entry.recordingId === external.recordingId));
-      if (external && !candidate) {
+          entry.workId === external.workId && entry.recordingId === external.recordingId)) : undefined;
+      if (external && !candidate && !localRecordingKnown) {
         return reply.code(422).send({ error: 'The selected recording could not be verified' });
       }
       let targetBook =
@@ -151,17 +158,19 @@ export function registerJobRoutes(
       const selected = candidate?.book.defaultEdition ?? targetBook.editions?.find((edition) =>
         Array.isArray(edition.asins) && edition.asins.length === asins.length &&
         edition.asins.every((asin, index) => typeof asin === 'string' && asin.toUpperCase() === asins[index].toUpperCase()));
-      const accountJob = selected && source?.provider !== 'librivox' && request.body?.play !== false
+      const accountJob = !local && selected && source?.provider !== 'librivox' && request.body?.play !== false
         ? await orchestrator.startTorboxGrab(targetBook, selected, asins, external ?? undefined, options)
         : null;
-      if (!accountJob && external && !canAcquireSpokarr()) {
+      if (!local && !accountJob && external && !canAcquireSpokarr()) {
         return reply.code(503).send({ error: 'Spokarr acquisition is unavailable' });
       }
       const job = accountJob ?? (source?.provider === 'librivox'
         ? await orchestrator.startLibrivoxGrab(source, title, options)
-        : external && candidate
-          ? await orchestrator.startManualGrab(external, candidate.book.defaultEdition.title, candidate, options)
-          : await orchestrator.startGrab(title, asins, options));
+        : local && external
+          ? await orchestrator.startPersonalGrab({ asins, source: external }, title, candidate ?? null, options)
+          : external && candidate
+            ? await orchestrator.startManualGrab(external, candidate.book.defaultEdition.title, candidate, options)
+            : await orchestrator.startGrab(title, asins, options));
       if (!job) return reply.code(503).send({ error: 'Acquisition is unavailable' });
 
       if (savedStore) {

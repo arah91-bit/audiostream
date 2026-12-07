@@ -172,19 +172,37 @@ export class RecordingRequests {
       return 'fulfilled';
     }
 
-    const catalog = await search(request.title, token);
-    if (this.resolution(id)) return null;
     if (this.watchedRetries.has(id)) return 'acquiring';
-    const candidates = catalog.flatMap((book) => (book.editions.length ? book.editions : [book.defaultEdition])
-      .filter((edition) => matchesMetadata(request, book, edition)));
-    if (!asins.length && candidates.length !== 1) return 'open';
-    const chosen = asins.length ? asins : candidates[0].asins.map((asin) => asin.trim().toUpperCase());
-    if (!this.canAcquire() || !chosen.length || !chosen.every((asin) => /^[A-Z0-9]{10}$/.test(asin))) return 'open';
+    const local = this.db.prepare(`
+      SELECT sb.grab_job_json FROM saved_books sb
+      JOIN saved_recording_requests sr ON sr.user_id = sb.user_id AND sr.book_id = sb.book_id
+      WHERE sr.request_id = ? AND sb.grab_job_id LIKE 'grab-personal-%' AND sb.grab_job_json IS NOT NULL
+      LIMIT 1
+    `).get(id);
+    let job: GrabJob | null;
+    if (typeof local?.grab_job_json === 'string') {
+      const previous = JSON.parse(local.grab_job_json) as GrabJob;
+      job = await orchestrator.retryPersonalGrab(previous, {
+        absToken: token,
+        onStart: (started) => {
+          for (const { userId, item } of this.saved.listByJobId(started.id)) this.saved.updateGrab(userId, item.book, started);
+        },
+      });
+      if (!job) return 'open';
+    } else {
+      const catalog = await search(request.title, token);
+      if (this.resolution(id)) return null;
+      const candidates = catalog.flatMap((book) => (book.editions.length ? book.editions : [book.defaultEdition])
+        .filter((edition) => matchesMetadata(request, book, edition)));
+      if (!asins.length && candidates.length !== 1) return 'open';
+      const chosen = asins.length ? asins : candidates[0].asins.map((asin) => asin.trim().toUpperCase());
+      if (!this.canAcquire() || !chosen.length || !chosen.every((asin) => /^[A-Z0-9]{10}$/.test(asin))) return 'open';
 
-    const job = await orchestrator.startGrab(request.title, chosen, {
-      absToken: token,
-      authors: request.author ? [request.author] : [],
-    });
+      job = await orchestrator.startGrab(request.title, chosen, {
+        absToken: token,
+        authors: request.author ? [request.author] : [],
+      });
+    }
     if (this.resolution(id)) return null;
     if (job.status === 'ready' && job.libraryItemId) {
       this.recordRetryTarget(id, job.libraryItemId);

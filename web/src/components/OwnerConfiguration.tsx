@@ -10,6 +10,7 @@ import { InstallationSecrets } from './InstallationSecrets';
 import { LibrivoxConfiguration } from './LibrivoxConfiguration';
 import { QualityProfileConfiguration } from './QualityProfileConfiguration';
 import { SpokarrConfiguration } from './SpokarrConfiguration';
+import { PersonalTorrentConfiguration } from './PersonalTorrentConfiguration';
 
 const serviceNames: Record<string, string> = {
   audiobookshelf: 'Audiobookshelf',
@@ -150,6 +151,7 @@ export function OwnerConfiguration() {
       )}
       {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <SpokarrConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <PersonalTorrentConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <AudiobookDbConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <AudnexusConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <HardcoverConfiguration configuration={configuration} onSaved={setConfiguration} />}

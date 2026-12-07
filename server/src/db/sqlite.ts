@@ -101,6 +101,18 @@ export function openDatabase(dbPath: string): DatabaseSync {
       UNIQUE (scope, request_key)
     );
 
+    CREATE TABLE IF NOT EXISTS personal_grabs (
+      job_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      recording TEXT NOT NULL,
+      protocol TEXT,
+      route_scope TEXT,
+      release TEXT,
+      payload TEXT,
+      remote_id TEXT,
+      PRIMARY KEY (job_id, scope)
+    );
+
     CREATE TABLE IF NOT EXISTS recording_requests (
       id TEXT PRIMARY KEY,
       recording_key TEXT NOT NULL UNIQUE,

@@ -21,6 +21,11 @@ export interface AudioImportConfig {
   absTargetDirectory: string;
 }
 
+export interface PersonalImportConfig extends AudioImportConfig {
+  completedDirectory: string;
+  remoteDirectory: string;
+}
+
 export interface AppConfig {
   port: number;
   nodeEnv: string;
@@ -38,6 +43,7 @@ export interface AppConfig {
   multipart?: MultipartImportConfig;
   librivoxImport?: AudioImportConfig;
   torboxImport?: AudioImportConfig;
+  personalTorrentImport?: PersonalImportConfig;
 }
 
 function env(name: string, fallback = ''): string {
@@ -71,7 +77,7 @@ function multipartImportConfig(): MultipartImportConfig | undefined {
 
 export type LibrivoxImportConfig = AudioImportConfig;
 
-function audioImportConfig(provider: 'LIBRIVOX' | 'TORBOX'): AudioImportConfig | undefined {
+function audioImportConfig(provider: 'LIBRIVOX' | 'TORBOX' | 'PERSONAL_TORRENT' | 'PERSONAL_NZB'): AudioImportConfig | undefined {
   const settings = {
     stagingDirectory: env(`${provider}_WORK_DIRECTORY`),
     targetDirectory: env(`${provider}_TARGET_DIRECTORY`),
@@ -81,6 +87,17 @@ function audioImportConfig(provider: 'LIBRIVOX' | 'TORBOX'): AudioImportConfig |
   if (paths.every((value) => !value)) return undefined;
   if (!paths.every(isAbsolute)) throw new Error(`Set all ${provider}_ import directories to absolute paths.`);
   return settings;
+}
+
+export function personalImportConfig(provider: 'PERSONAL_TORRENT' | 'PERSONAL_NZB'): PersonalImportConfig | undefined {
+  const audio = audioImportConfig(provider);
+  const completedDirectory = env(`${provider}_COMPLETED_DIRECTORY`);
+  const remoteDirectory = env(`${provider}_REMOTE_DIRECTORY`);
+  if (!audio && !completedDirectory && !remoteDirectory) return undefined;
+  if (!audio || !isAbsolute(completedDirectory) || !isAbsolute(remoteDirectory)) {
+    throw new Error(`Set all ${provider}_ import directories to absolute paths.`);
+  }
+  return { ...audio, completedDirectory, remoteDirectory };
 }
 
 export function loadConfig(): AppConfig {
@@ -98,6 +115,7 @@ export function loadConfig(): AppConfig {
     multipart: multipartImportConfig(),
     librivoxImport: audioImportConfig('LIBRIVOX'),
     torboxImport: audioImportConfig('TORBOX'),
+    personalTorrentImport: personalImportConfig('PERSONAL_TORRENT'),
   };
 }
 

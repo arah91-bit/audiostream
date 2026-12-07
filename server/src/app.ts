@@ -11,8 +11,11 @@ import { AudnexusClient, audnexusSettings } from './clients/audnexus.js';
 import { LibrivoxClient, librivoxSetting } from './clients/librivox.js';
 import { AudiobookDbClient, audiobookDbSettings, validateAudiobookDbSettings } from './clients/audiobookdb.js';
 import { HardcoverClient, hardcoverSettings, validateHardcoverSettings } from './clients/hardcover.js';
+import { personalProwlarrConnection, personalProwlarrSettings } from './clients/personal-prowlarr.js';
+import { createQBittorrentAdapter, personalTorrentConnection, personalTorrentImportConnection, personalTorrentSettings } from './clients/local-qbittorrent.js';
 import { SpokarrClient } from './clients/spokarr.js';
 import { torboxApiKeySetting } from './clients/torbox.js';
+import { PersonalGrab } from './services/personal-grab.js';
 import { StagedAudioPublisher } from './services/staged-audio-publisher.js';
 import { TorboxAccount } from './services/torbox-account.js';
 import { loadConfig, type AppConfig } from './config.js';
@@ -42,7 +45,7 @@ import { registerRecordingRequestRoutes } from './routes/recording-requests.js';
 import { RecordingRequests } from './services/recording-requests.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
-import { mergeDiscoverySearch, searchOptionalCatalogs } from './services/catalog.js';
+import { mergeDiscoverySearch, searchOptionalCatalogs, spokarrDiscoveryCandidates } from './services/catalog.js';
 import { SpokarrManualGrab } from './services/spokarr-manual-grab.js';
 import { LibrivoxPublisher } from './services/librivox-publisher.js';
 import { MultipartPublisher } from './services/multipart-publisher.js';
@@ -86,6 +89,8 @@ export async function buildApp(
       ...audnexusSettings,
       ...hardcoverSettings,
       librivoxSetting,
+      ...personalProwlarrSettings,
+      ...personalTorrentSettings,
       torboxApiKeySetting,
       {
         name: 'sessionSecret',
@@ -108,7 +113,8 @@ export async function buildApp(
       validateAudiobookDbSettings(settings);
       validateHardcoverSettings(settings);
     },
-    [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection],
+    [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection,
+      personalProwlarrConnection, personalTorrentConnection, personalTorrentImportConnection(config.personalTorrentImport)],
     options.initialInstallationSettings,
     (settings) => app.log.info({ settings }, 'Restart AudioStream to apply these settings'),
   );
@@ -146,7 +152,12 @@ export async function buildApp(
     const { spokarrUrl, spokarrAdminUser, spokarrAdminPass } = configuration.snapshot();
     return Boolean(options.spokarr || (spokarrUrl && spokarrAdminUser && spokarrAdminPass));
   };
-  const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs, canAcquireSpokarr);
+  const personal = new PersonalGrab(db, absSettings, config.personalTorrentImport ? [{
+    protocol: 'torrent', config: config.personalTorrentImport, fields: personalTorrentConnection.fields,
+    create: createQBittorrentAdapter,
+  }] : [], options.grabPollIntervalMs);
+  const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs,
+    () => canAcquireSpokarr() || personal.isConfigured());
   const multipart = config.multipart;
   const publisher = multipart && new MultipartPublisher(
     new AbsClient(multipart.absUrl, multipart.targetLibraryId),
@@ -164,6 +175,13 @@ export async function buildApp(
   const torbox = config.torboxImport && new TorboxAccount(
     db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
   );
+  const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
+  const optionalCatalogs = [
+    audiobookDb,
+    new AudnexusClient(() => configuration.snapshot()),
+    new HardcoverClient(() => configuration.snapshot()),
+    librivox,
+  ];
   const orchestrator = new GrabOrchestrator(
     spokarr,
     options.grabPollIntervalMs,
@@ -181,8 +199,27 @@ export async function buildApp(
     librivoxPublisher,
     new SpokarrManualGrab(spokarr, abs, db, absSettings),
     torbox,
+    personal,
+    async (title, asins) => {
+      if (asins.length !== 1) return null;
+      const [asin] = asins;
+      const matchesAsin = ({ book }: ReturnType<typeof spokarrDiscoveryCandidates>[number]) =>
+        book.defaultEdition.asins.length === 1 && book.defaultEdition.asins[0].toUpperCase() === asin;
+      if (canAcquireSpokarr()) {
+        const spokarrBook = await spokarr.getBook(asin).catch(() => null);
+        if (spokarrBook?.asin.toUpperCase() === asin) {
+          const match = spokarrDiscoveryCandidates([spokarrBook]).find(matchesAsin);
+          if (match) return match;
+        }
+      }
+      const matches = (await searchOptionalCatalogs(optionalCatalogs, title)).filter(matchesAsin);
+      return matches.length === 1 ? matches[0] : null;
+    },
   );
   app.addHook('onReady', () => {
+    for (const job of savedStore.pendingPersonalGrabs()) {
+      void orchestrator.restorePersonalGrab(job).catch(() => app.log.warn('Could not restore the personal import'));
+    }
     for (const job of savedStore.pendingTorboxGrabs()) {
       void orchestrator.restoreTorboxGrab(job).catch(() => app.log.warn('Could not restore the TorBox import'));
     }
@@ -196,7 +233,7 @@ export async function buildApp(
   app.addHook('onClose', async () => {
     configuration.close();
     orchestrator.close();
-    await Promise.all([publisher?.close(), librivoxPublisher?.close(), torbox?.close()]);
+    await Promise.all([publisher?.close(), librivoxPublisher?.close(), torbox?.close(), personal.close()]);
     await recordingRequests.drain();
     await alerts.drain();
     db.close();
@@ -212,13 +249,6 @@ export async function buildApp(
   });
 
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
-  const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
-  const optionalCatalogs = [
-    audiobookDb,
-    new AudnexusClient(() => configuration.snapshot()),
-    new HardcoverClient(() => configuration.snapshot()),
-    librivox,
-  ];
   registerOwnerRoutes(app, ownerAccess, requireOwner);
   registerRecordingRequestRoutes(
     app, recordingRequests, config, requireOwner, orchestrator,
