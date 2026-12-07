@@ -14,7 +14,7 @@ A book presented in search or discovery, grouping one or more **Editions** of th
 A specific Audible/Spokarr release of a `CatalogBook`, identified by one or more `asin` values (a single ASIN for standard editions, or ordered part ASINs for multi-part GraphicAudio splits). Ranked by preference: **GraphicAudio > Unabridged > USA region > Newest release**.
 
 ### `GrabJob`
-An on-demand acquisition workflow triggered when a user clicks **Play** on an unowned `CatalogBook`. Backed statelessly by Spokarr's persistent request queue. Transitions through `searching` → `downloading` (with `%` progress) → `processing` (importing & ABS scan) → `ready` (with `libraryItemId`) or `failed`. For multi-part GraphicAudio editions, grabs all part ASINs and becomes `ready` as soon as Part 1 is available.
+An on-demand acquisition workflow triggered when a user clicks **Play** on an unowned `CatalogBook`. Backed statelessly by Spokarr's persistent request queue. Transitions through `searching` → `downloading` (with `%` progress) → `processing` (importing & ABS scan) → `ready` (with `libraryItemId`) or `failed`. For multipart GraphicAudio editions, requests every ordered part ASIN and becomes `ready` only when Audiobookshelf exposes one verified complete item.
 
 ### `PlaybackSession`
 One listener's session with a **LibraryItem**, used to record listening position and time listened.

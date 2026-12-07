@@ -6,7 +6,6 @@ import { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
-import { PushbulletAlerts } from '../services/pushbullet.js';
 
 function makeTestConfig(): AppConfig {
   return {
@@ -27,6 +26,7 @@ function authCookie(config: AppConfig, userId = 'alice-id', username = 'alice'):
   const sealed = sealSession(
     {
       absToken: `token-${userId}`,
+      absServer: config.absUrl,
       user: { id: userId, username, type: 'user' },
     },
     config.sessionSecret
@@ -195,62 +195,193 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     expect(sseRes.body).toContain('"libraryItemId":"abs-holly-1"');
   });
 
-  it('keeps polling Part 1 when a later part cannot be submitted', async () => {
+  it('fails when the requested production omits the middle part', async () => {
     const config = makeTestConfig();
-    const primaryAsin = 'B000000001';
-    const secondaryAsin = 'B000000002';
-    const primaryRequest = {
-      id: 'req-part-1',
-      asin: primaryAsin,
-      status: 'available' as const,
-      progress: 100,
-      absId: 'abs-part-1',
-    };
-    const createAndApproveRequest = vi.fn(async (asin: string) => {
-      if (asin === secondaryAsin) throw new Error('Spokarr unavailable for Part 2');
-      return primaryRequest;
+    const asins = ['B000000001', 'B000000003'];
+    const upstream = new Map(asins.map((asin, index) => [asin, {
+      asin,
+      title: `Multipart Audiobook (Part ${index * 2 + 1} of 3)`,
+      status: { state: 'available', absId: 'abs-part-1' },
+      request: { id: `req-${asin}`, asin, status: 'available', progress: 100, absId: 'abs-part-1' },
+    }]));
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/auth/login') {
+        return Response.json({}, { headers: { 'set-cookie': 'spokarr_session=token' } });
+      }
+      if (url.pathname === '/api/requests' && init?.method === 'POST') {
+        return Response.json(upstream.get(JSON.parse(String(init.body)).asin)?.request);
+      }
+      const book = upstream.get(url.pathname.split('/').at(-1)!);
+      if (book) return Response.json(book);
+      throw new Error(`Unexpected fetch: ${url}`);
     });
-    const getBook = vi.fn(async () => ({
-      title: 'Multipart Audiobook',
-      request: primaryRequest,
-    }));
-    const sendAlert = vi.spyOn(PushbulletAlerts.prototype, 'send').mockResolvedValue();
+
     const app = await buildApp({
       config,
       db: openDatabase(':memory:'),
-      spokarr: { createAndApproveRequest, getBook } as unknown as SpokarrClient,
-      abs: {} as AbsClient,
       grabPollIntervalMs: 10,
     });
     apps.push(app);
-
-    const cookie = authCookie(config);
-    const grabRes = await app.inject({
+    const headers = { cookie: authCookie(config) };
+    const grab = await app.inject({
       method: 'POST',
       url: '/api/jobs/grab',
-      headers: { cookie },
-      payload: { title: 'Multipart Audiobook', asins: [primaryAsin, secondaryAsin] },
+      headers,
+      payload: { title: 'Multipart Audiobook', asins },
     });
-    expect(grabRes.statusCode).toBe(200);
-    const { job } = grabRes.json();
+    expect(grab.statusCode).toBe(200);
 
     await vi.waitFor(async () => {
-      const status = await app.inject({
-        method: 'GET',
-        url: `/api/jobs/${job.id}`,
-        headers: { cookie },
+      const response = await app.inject({
+        url: `/api/jobs/${grab.json().job.id}`,
+        headers,
       });
-      expect(status.json().job).toMatchObject({
-        status: 'ready',
-        libraryItemId: 'abs-part-1',
+      expect(response.json().job).toMatchObject({
+        status: 'failed',
+        message: 'This audiobook is missing Part 2 of 3.',
+        libraryItemId: null,
       });
     });
-    expect(createAndApproveRequest.mock.calls).toEqual([[primaryAsin], [secondaryAsin]]);
-    expect(getBook.mock.calls).toEqual([[primaryAsin]]);
-    expect(sendAlert).toHaveBeenCalledExactlyOnceWith(
-      'AudioStream Grab Error: Multipart Audiobook',
-      expect.stringContaining(`(ASIN: ${secondaryAsin})`)
-    );
+  });
+
+  it('waits for one ordered item and shares it across simultaneous Play and restart', async () => {
+    const config = makeTestConfig();
+    const asins = ['B000000001', 'B000000002', 'B000000003'];
+    const submissions: string[] = [];
+    const requestedParts = new Set<string>();
+    let imported = false;
+    let completeItem = false;
+    let orderedTracks = false;
+    let orderedChapters = false;
+    const itemId = 'abs-full-production';
+    const tracks = [0, 1, 2].map((index) => ({
+      index: index + 1,
+      ino: `track-${index + 1}`,
+      startOffset: 120 * index,
+      duration: 120,
+      mimeType: 'audio/mpeg',
+    }));
+    const chapters = [0, 1, 2].map((index) => ({
+      id: index,
+      start: 120 * index,
+      end: 120 * (index + 1),
+      title: `Part ${index + 1}`,
+    }));
+    const requestFor = (asin: string) => ({
+      id: `req-${asin}`,
+      asin,
+      status: imported ? 'available' : 'downloading',
+      progress: imported ? 100 : 20,
+      absId: imported ? (completeItem ? itemId : `partial-${asin}`) : null,
+    });
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/auth/login') {
+        return Response.json({}, { headers: { 'set-cookie': 'spokarr_session=token' } });
+      }
+      if (url.pathname === '/api/requests') {
+        if (init?.method !== 'POST') return Response.json([...requestedParts].map(requestFor));
+        const { asin } = JSON.parse(String(init.body));
+        submissions.push(asin);
+        if (requestedParts.has(asin)) return Response.json({}, { status: 409 });
+        requestedParts.add(asin);
+        return Response.json(requestFor(asin));
+      }
+      if (url.pathname.startsWith('/api/book/')) {
+        const asin = url.pathname.split('/').at(-1)!;
+        return Response.json({
+          asin,
+          title: `Multipart Audiobook (Part ${asins.indexOf(asin) + 1} of 3)`,
+          minutes: 2,
+          authors: ['An Author'],
+          request: requestedParts.has(asin) ? requestFor(asin) : null,
+        });
+      }
+      if (url.pathname === `/api/items/${itemId}`) {
+        return Response.json({
+          media: {
+            duration: 360,
+            tracks: orderedTracks ? tracks : [...tracks].reverse(),
+            chapters: orderedChapters ? chapters : [...chapters].reverse(),
+          },
+        });
+      }
+      if (url.pathname === `/api/items/${itemId}/play`) {
+        const authorization = new Headers(init?.headers).get('authorization');
+        return Response.json({
+          id: 'play-session',
+          libraryItemId: itemId,
+          currentTime: authorization === 'Bearer token-alice-id' ? 184 : 0,
+          duration: 360,
+          audioTracks: tracks,
+          chapters,
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const openApp = async () => {
+      const app = await buildApp({ config, db: openDatabase(':memory:'), grabPollIntervalMs: 10 });
+      apps.push(app);
+      return app;
+    };
+    const alice = { cookie: authCookie(config) };
+    const bob = { cookie: authCookie(config, 'bob-id', 'bob') };
+    const grab = (app: FastifyInstance, headers: typeof alice) => app.inject({
+      method: 'POST',
+      url: '/api/jobs/grab',
+      headers,
+      payload: { title: 'Multipart Audiobook', asins },
+    });
+
+    const first = await openApp();
+    const [aliceGrab, bobGrab] = await Promise.all([grab(first, alice), grab(first, bob)]);
+    const jobUrl = `/api/jobs/${aliceGrab.json().job.id}`;
+    expect(aliceGrab.statusCode).toBe(200);
+    expect(bobGrab.json().job.id).toBe(aliceGrab.json().job.id);
+    const readJob = async (app: FastifyInstance) => (await app.inject({ url: jobUrl, headers: alice })).json().job;
+    await vi.waitFor(async () => {
+      expect(await readJob(first)).toMatchObject({ status: 'downloading', progress: 20, libraryItemId: null });
+    });
+    imported = true;
+    await vi.waitFor(async () => {
+      expect(await readJob(first)).toMatchObject({ status: 'processing', libraryItemId: null });
+    });
+    completeItem = true;
+
+    // Fresh servers recheck the manifest even when Spokarr reports all parts available.
+    await first.close();
+    apps.pop();
+    const restarted = await openApp();
+    expect(await readJob(restarted)).toMatchObject({ status: 'processing', libraryItemId: null });
+    orderedTracks = true;
+    await restarted.close();
+    apps.pop();
+
+    const chapterCheck = await openApp();
+    expect(await readJob(chapterCheck)).toMatchObject({ status: 'processing', libraryItemId: null });
+    orderedChapters = true;
+    await vi.waitFor(async () => {
+      expect(await readJob(chapterCheck)).toMatchObject({ status: 'ready', libraryItemId: itemId });
+    });
+    expect((await grab(chapterCheck, alice)).json().job.libraryItemId).toBe(itemId);
+    expect(submissions).toEqual(asins);
+
+    const play = async (headers: typeof alice) => (await chapterCheck.inject({
+      method: 'POST',
+      url: `/api/player/${itemId}/play`,
+      headers,
+    })).json().session;
+    expect(await play(alice)).toMatchObject({
+      libraryItemId: itemId,
+      currentTime: 184,
+      tracks,
+      chapters,
+    });
+    expect(await play(bob)).toMatchObject({ libraryItemId: itemId, currentTime: 0 });
   });
 
   it('rehydrates grab state on a fresh server instance via GET /api/jobs/:id and SSE when BFF restarts mid-import', async () => {

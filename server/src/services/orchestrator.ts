@@ -1,6 +1,7 @@
-import type { CatalogBook, GrabJob, SavedBook } from '@audiostream/shared';
+import type { CatalogBook, GrabJob, PlaybackSession, SavedBook } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
-import type { SpokarrClient } from '../clients/spokarr.js';
+import type { SpokarrBook, SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
+import { extractPartInfo, normalizeKey, stripReleaseNoise } from './grouping.js';
 import type { PushbulletAlerts } from './pushbullet.js';
 
 const LEGACY_GRAB_TIMEOUT_MESSAGE =
@@ -11,6 +12,84 @@ type JobListener = (job: GrabJob) => void;
 interface RemoteGrabTracking {
   triggeredScan: boolean;
   primaryRequestId?: string;
+  missingMultipartRequests?: boolean;
+}
+
+type RemoteBook = SpokarrBook & { request?: SpokarrRequest | null };
+
+async function multipartRequests(spokarr: SpokarrClient, books: RemoteBook[], asins: string[]) {
+  const queue = books.some((book, index) => book.request?.asin !== asins[index])
+    ? await spokarr.getRequests()
+    : [];
+  return books.map((book, index) => {
+    const asin = asins[index];
+    return book.request?.asin === asin ? book.request : queue.find((request) => request.asin === asin);
+  });
+}
+
+function partSequenceProblem(books: RemoteBook[]): string | null {
+  const parts = books.map((book) => extractPartInfo(book.title ?? ''));
+  const total = Math.max(...parts.map((part) => part?.totalParts ?? 1));
+  if (total === 1 && books.length === 1) return null;
+
+  const numbers = new Set(parts.filter((part) => part?.totalParts === total).map((part) => part!.partNumber));
+  for (let part = 1; part <= total; part++) {
+    if (!numbers.has(part)) return `This audiobook is missing Part ${part} of ${total}.`;
+  }
+
+  const key = (book: SpokarrBook) => [
+    normalizeKey(stripReleaseNoise(book.title)),
+    normalizeKey(book.authors?.[0] ?? ''),
+  ].join('::');
+  if (
+    total < 2 ||
+    total !== books.length ||
+    books.some((book, index) => key(book) !== key(books[0]) || parts[index]?.partNumber !== index + 1)
+  ) {
+    return 'The parts of this audiobook could not be verified in listening order.';
+  }
+  return null;
+}
+
+function failedPartStatus(state?: string): boolean {
+  return state === 'not_found' || state === 'failed' || state === 'declined';
+}
+
+function completeTimeline(playback: PlaybackSession, books: RemoteBook[]): boolean {
+  const { tracks, chapters, duration } = playback;
+  if (!Number.isFinite(duration) || duration <= 0 || !tracks.length || !chapters.length) return false;
+
+  // Catalog runtimes are rounded to minutes. For releases with runtimes, reject
+  // a manifest that is shorter than the sum even after allowing for rounding.
+  const minimumDuration = books.reduce((total, book) => total + Math.max(0, (book.minutes ?? 0) - 1) * 60, 0);
+  if (duration < minimumDuration) return false;
+
+  let nextOffset = 0;
+  const trackFiles = new Set<string>();
+  for (const [index, track] of tracks.entries()) {
+    if (
+      !Number.isFinite(track.duration) || track.duration <= 0 ||
+      !Number.isFinite(track.startOffset) || Math.abs(track.startOffset - nextOffset) > 0.1 ||
+      (index > 0 && track.index <= tracks[index - 1].index) ||
+      trackFiles.has(track.ino)
+    ) return false;
+    trackFiles.add(track.ino);
+    nextOffset += track.duration;
+  }
+  if (Math.abs(nextOffset - duration) > 0.1) return false;
+
+  let previousEnd = 0;
+  const chapterIds = new Set<number>();
+  for (const chapter of chapters) {
+    if (
+      !Number.isFinite(chapter.start) || !Number.isFinite(chapter.end) ||
+      chapter.start < previousEnd - 0.1 || chapter.end <= chapter.start ||
+      chapter.end > duration + 0.1 || chapterIds.has(chapter.id)
+    ) return false;
+    chapterIds.add(chapter.id);
+    previousEnd = chapter.end;
+  }
+  return true;
 }
 
 interface InternalJob {
@@ -58,7 +137,7 @@ export class GrabOrchestrator {
     private readonly pollIntervalMs = 2500,
     private readonly abs?: Pick<
       AbsClient,
-      'triggerScan' | 'findItemByAsinOrTitle'
+      'triggerScan' | 'findItemByAsinOrTitle' | 'getDownloadSession'
     >
   ) {}
 
@@ -201,7 +280,7 @@ export class GrabOrchestrator {
     if (entry.job.status === 'failed') {
       await this.reportRemoteFailure(entry, snapshot.job, snapshot.state);
     } else if (entry.running) {
-      void this.runJob(entry, undefined, false);
+      void this.runJob(entry, undefined, snapshot.tracking.missingMultipartRequests === true);
     }
 
     return entry.job;
@@ -219,7 +298,7 @@ export class GrabOrchestrator {
       const grab = item.unstartedGrab;
       if (
         !grab ||
-        grab.status === 'ready' ||
+        (grab.status === 'ready' && grab.asins.length < 2) ||
         (grab.status === 'failed' &&
           grab.message !== LEGACY_GRAB_TIMEOUT_MESSAGE &&
           !this.alerts.enabled)
@@ -264,6 +343,10 @@ export class GrabOrchestrator {
   } | null> {
     let { triggeredScan } = tracking;
     const { primaryRequestId } = tracking;
+    if (asins.length > 1) {
+      return this.inspectMultipartGrab(jobId, fallbackTitle, asins, fallbackAuthors, tracking, absToken);
+    }
+
     const primaryAsin = asins[0];
     const bookInfo = await this.spokarr.getBook(primaryAsin);
     let req = bookInfo.request;
@@ -296,7 +379,10 @@ export class GrabOrchestrator {
       state,
     });
 
-    if (state === 'not_found' || state === 'failed' || state === 'declined') {
+    const partProblem = partSequenceProblem([bookInfo]);
+    if (partProblem) return snapshot('failed', 0, partProblem);
+
+    if (failedPartStatus(state)) {
       return snapshot(
         'failed',
         0,
@@ -321,7 +407,7 @@ export class GrabOrchestrator {
             primaryAsin,
             title,
             authors,
-            asins.length > 1
+            false
           );
         }
       }
@@ -342,6 +428,73 @@ export class GrabOrchestrator {
     return snapshot('searching', 0, 'Searching for audiobook…');
   }
 
+  private async inspectMultipartGrab(
+    jobId: string,
+    title: string,
+    asins: string[],
+    authors: string[],
+    tracking: RemoteGrabTracking,
+    absToken?: string,
+  ) {
+    const books = await Promise.all(asins.map((asin) => this.spokarr.getBook(asin)));
+    const partProblem = partSequenceProblem(books);
+    const requests = partProblem ? [] : await multipartRequests(this.spokarr, books, asins);
+
+    const snapshot = (
+      status: GrabJob['status'],
+      progress: number,
+      message: string,
+      state = status as string,
+      libraryItemId: string | null = null,
+    ) => ({
+      job: { id: jobId, title, asins, status, progress, message, libraryItemId },
+      authors,
+      tracking: {
+        ...tracking,
+        primaryRequestId: requests[0]?.id ?? tracking.primaryRequestId,
+        missingMultipartRequests: requests.some((request) => !request),
+      },
+      state,
+    });
+
+    if (partProblem) return snapshot('failed', 0, partProblem, 'incomplete_edition');
+    if (requests.every((request) => !request)) return null;
+
+    const failedPart = requests.findIndex((request) => failedPartStatus(request?.status));
+    if (failedPart !== -1) {
+      return snapshot(
+        'failed',
+        0,
+        `Couldn't find a playable copy of Part ${failedPart + 1} of ${asins.length}.`,
+        requests[failedPart]?.status,
+      );
+    }
+
+    if (!requests.every((request) => request?.status === 'available')) {
+      const progress = Math.round(requests.reduce((sum, request) => {
+        if (request?.status === 'available' || request?.status === 'processing') return sum + 100;
+        return sum + Math.max(0, Math.min(100, request?.progress ?? 0));
+      }, 0) / asins.length);
+      if (requests.every((request) => request?.status === 'available' || request?.status === 'processing')) {
+        return snapshot('processing', 100, 'Importing into your library…');
+      }
+      return progress > 0 || requests.some((request) => request?.status === 'downloading')
+        ? snapshot('downloading', progress, `Downloading all parts (${progress}%)…`)
+        : snapshot('searching', 0, 'Searching for all parts…');
+    }
+
+    // Request IDs are the evidence of exact part identity. Spokarr's book availability
+    // can be a title match, so it cannot prove every part belongs to the same item.
+    const itemId = requests[0]?.absId;
+    if (itemId && requests.every((request) => request?.absId === itemId) && absToken && this.abs) {
+      const playback = await this.abs.getDownloadSession(absToken, itemId).catch(() => null);
+      if (playback && completeTimeline(playback, books)) {
+        return snapshot('ready', 100, 'Ready to play!', 'available', itemId);
+      }
+    }
+    return snapshot('processing', 100, 'Waiting for one complete audiobook in your library…');
+  }
+
   private async runJob(
     entry: InternalJob,
     requestedByUsername: string | undefined,
@@ -350,16 +503,24 @@ export class GrabOrchestrator {
     const primaryAsin = entry.job.asins[0];
     try {
       if (submitRequests) {
-        // Submit and approve Part 1 first, followed by the remaining parts.
-        for (const asin of entry.job.asins) {
-          try {
-            const req = await this.spokarr.createAndApproveRequest(asin);
-            if (asin === primaryAsin) entry.tracking.primaryRequestId = req.id;
-          } catch (err) {
-            if (asin === primaryAsin) throw err;
-            if (this.closed) return;
-            void this.reportGrabError(entry.job.title, asin, requestedByUsername, err);
+        let asinsToSubmit = entry.job.asins;
+        if (entry.job.asins.length > 1) {
+          const books = await Promise.all(entry.job.asins.map((asin) => this.spokarr.getBook(asin)));
+          const partProblem = partSequenceProblem(books);
+          if (partProblem) {
+            this.emit(entry, { status: 'failed', message: partProblem });
+            return;
           }
+          const requests = await multipartRequests(this.spokarr, books, entry.job.asins);
+          asinsToSubmit = entry.job.asins.filter((_, index) => {
+            const request = requests[index];
+            return !request || request.status === 'pending' || failedPartStatus(request.status);
+          });
+        }
+        for (const asin of asinsToSubmit) {
+          if (this.closed) return;
+          const req = await this.spokarr.createAndApproveRequest(asin);
+          if (asin === primaryAsin) entry.tracking.primaryRequestId = req.id;
         }
       }
 
