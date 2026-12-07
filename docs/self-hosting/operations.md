@@ -129,6 +129,22 @@ directory outside the watched library. On Play, AudioStream looks for a complete
 account torrent with matching title, author and narrator credits. Label multipart
 files in listening order, such as `Part 1 of 2.m4b` and `Part 2 of 2.m4b`. AudioStream checks the ordered Audiobookshelf tracks and each listener's access before playback.
 
+## Enable public Prowlarr acquisition through TorBox
+
+Use the TorBox and Audiobookshelf keys and import directories above. In
+`config.json`, set `publicProwlarrUrl` to the separate public Prowlarr
+instance and `publicProwlarrIndexerIds` to a comma-separated list of explicitly
+approved indexer IDs, such as `"4,5"`. Set `publicProwlarrApiKey` in
+`secrets.json` using that instance's key. The public and personal connections
+require different URLs and keys.
+
+AudioStream verifies the selected recording against its catalog metadata
+before looking up a matching complete recording on Play. Each approved
+indexer must still be enabled, public, and configured for torrents. AudioStream
+submits only a magnet built from a confirmed result's BitTorrent v1 hash. TorBox
+can serve the cached recording or download it before AudioStream imports it.
+Library and catalog search do not contact TorBox.
+
 ## Acquire personal torrents with qBittorrent
 
 Save the personal Prowlarr URL and API key in **Owner setup → Personal Prowlarr and qBittorrent**. Release search is checked independently from the local qBittorrent Web API connection. Enter a local qBittorrent URL, username and password to use the downloader. Release searches run when listeners Play a verified catalog recording or the owner retries a matching request.

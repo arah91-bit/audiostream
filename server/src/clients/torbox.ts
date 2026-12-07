@@ -13,8 +13,9 @@ export const torboxApiKeySetting: ConfigurationSetting = {
   },
 };
 
-async function get(url: URL, signal: AbortSignal, token?: string): Promise<unknown> {
+async function request(url: URL, signal: AbortSignal, token?: string, form?: FormData): Promise<unknown> {
   const response = await fetch(url, {
+    ...(form && { method: 'POST', body: form }),
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
@@ -29,14 +30,15 @@ async function get(url: URL, signal: AbortSignal, token?: string): Promise<unkno
 }
 
 export class TorboxClient {
-  async list(token: string, signal: AbortSignal): Promise<unknown[]> {
+  async list(token: string, signal: AbortSignal, fresh = false): Promise<unknown[]> {
     const pageSize = 100;
     signal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
     const torrents: unknown[] = [];
     for (let offset = 0; offset < 10_000; offset += pageSize) {
       const url = new URL(origin + '/mylist');
       url.search = new URLSearchParams({ offset: String(offset), limit: String(pageSize) }).toString();
-      const page = await get(url, signal, token);
+      if (fresh) url.searchParams.set('bypass_cache', 'true');
+      const page = await request(url, signal, token);
       if (!Array.isArray(page) || page.length > pageSize) throw new Error('TorBox inventory could not be verified.');
       torrents.push(...page);
       if (page.length < pageSize) return torrents;
@@ -44,18 +46,26 @@ export class TorboxClient {
     throw new Error('TorBox inventory exceeds the supported size.');
   }
 
-  byId(token: string, id: number, signal: AbortSignal): Promise<unknown> {
+  byId(token: string, id: number, signal: AbortSignal, fresh = false): Promise<unknown> {
     const url = new URL(origin + '/mylist');
     url.searchParams.set('id', String(id));
-    return get(url, signal, token);
+    if (fresh) url.searchParams.set('bypass_cache', 'true');
+    return request(url, signal, token);
+  }
+
+  createPublicTorrent(token: string, hash: string, signal: AbortSignal): Promise<unknown> {
+    if (!/^[a-f0-9]{40}$/.test(hash)) throw new Error('Invalid public torrent hash.');
+    const form = new FormData();
+    form.set('magnet', 'magnet:?xt=urn:btih:' + hash);
+    return request(new URL(origin + '/createtorrent'), signal, token, form);
   }
 
   async open(token: string, torrentId: number, fileId: number, signal: AbortSignal): Promise<Response> {
-    const request = new URL(origin + '/requestdl');
-    request.search = new URLSearchParams({
+    const download = new URL(origin + '/requestdl');
+    download.search = new URLSearchParams({
       token, torrent_id: String(torrentId), file_id: String(fileId),
     }).toString();
-    const link = await get(request, signal);
+    const link = await request(download, signal);
     let url = typeof link === 'string' ? URL.parse(link) : null;
     for (let redirects = 0; redirects <= 5; redirects++) {
       if (!url || url.protocol !== 'https:' || url.username || url.password || url.port ||

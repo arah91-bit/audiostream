@@ -15,10 +15,11 @@ import { HardcoverClient, hardcoverSettings, validateHardcoverSettings } from '.
 import { personalProwlarrConnection, personalProwlarrSettings } from './clients/personal-prowlarr.js';
 import { createQBittorrentAdapter, personalTorrentConnection, personalTorrentImportConnection, personalTorrentSettings } from './clients/local-qbittorrent.js';
 import { SpokarrClient } from './clients/spokarr.js';
+import { publicProwlarrConnection, publicProwlarrSettings, validatePublicProwlarr } from './clients/public-prowlarr.js';
 import { torboxApiKeySetting } from './clients/torbox.js';
 import { PersonalGrab } from './services/personal-grab.js';
 import { StagedAudioPublisher } from './services/staged-audio-publisher.js';
-import { TorboxAccount } from './services/torbox-account.js';
+import { TorboxAccount, TorboxPublic } from './services/torbox-account.js';
 import { loadConfig, type AppConfig } from './config.js';
 import { QualityProfileStore } from './db/quality-profile-store.js';
 import { registerQualityProfileRoutes } from './routes/quality-profiles.js';
@@ -94,6 +95,7 @@ export async function buildApp(
       ...personalProwlarrSettings,
       ...personalTorrentSettings,
       torboxApiKeySetting,
+      ...publicProwlarrSettings,
       {
         name: 'sessionSecret',
         file: 'secrets.json',
@@ -114,9 +116,10 @@ export async function buildApp(
     (settings) => {
       validateAudiobookDbSettings(settings);
       validateHardcoverSettings(settings);
+      validatePublicProwlarr(settings);
     },
     [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection,
-      personalProwlarrConnection, personalTorrentConnection, personalTorrentImportConnection(config.personalTorrentImport)],
+      publicProwlarrConnection, personalProwlarrConnection, personalTorrentConnection, personalTorrentImportConnection(config.personalTorrentImport)],
     options.initialInstallationSettings,
     (settings) => app.log.info({ settings }, 'Restart AudioStream to apply these settings'),
   );
@@ -177,6 +180,10 @@ export async function buildApp(
   const torbox = config.torboxImport && new TorboxAccount(
     db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
   );
+  const publicTorbox = config.torboxImport && new TorboxPublic(
+    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
+    options.grabPollIntervalMs,
+  );
   const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
   const optionalCatalogs = [
     audiobookDb,
@@ -201,6 +208,7 @@ export async function buildApp(
     librivoxPublisher,
     new SpokarrManualGrab(spokarr, abs, db, absSettings),
     torbox,
+    publicTorbox,
     personal,
     async (title, asins) => {
       if (asins.length !== 1) return null;
@@ -235,7 +243,7 @@ export async function buildApp(
   app.addHook('onClose', async () => {
     configuration.close();
     orchestrator.close();
-    await Promise.all([publisher?.close(), librivoxPublisher?.close(), torbox?.close(), personal.close()]);
+    await Promise.all([publisher?.close(), librivoxPublisher?.close(), torbox?.close(), publicTorbox?.close(), personal.close()]);
     await recordingRequests.drain();
     await alerts.drain();
     db.close();

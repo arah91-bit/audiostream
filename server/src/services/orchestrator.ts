@@ -8,11 +8,12 @@ import type { MultipartPublisher, MultipartSource } from './multipart-publisher.
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { manualGrabId, type ExternalRecordingSource, type SpokarrManualGrab } from './spokarr-manual-grab.js';
 
-import { torboxGrabId, type TorboxAccount } from './torbox-account.js';
+import { torboxGrabId, type TorboxAccount, type TorboxPublic } from './torbox-account.js';
 
 import { isPersonalGrab, personalGrabId, type PersonalGrab } from './personal-grab.js';
 
-const isTorboxGrab = (job: GrabJob) => /^grab-torbox-[a-f0-9]{64}$/.test(job.id);
+const isTorboxGrab = (job: GrabJob) => /^grab-torbox-(?:public-)?[a-f0-9]{64}$/.test(job.id);
+const isPublicTorboxGrab = (id: string) => id.startsWith('grab-torbox-public-');
 
 const LEGACY_GRAB_TIMEOUT_MESSAGE =
   'This download is taking longer than expected. It will finish in the background.';
@@ -164,8 +165,9 @@ export class GrabOrchestrator {
     private readonly librivox?: LibrivoxPublisher,
     private readonly manual?: SpokarrManualGrab,
     private readonly torbox?: TorboxAccount,
+    private readonly publicTorbox?: TorboxPublic,
     private readonly personal?: PersonalGrab,
-    private readonly verifyPersonalAsins?: (title: string, asins: string[]) => Promise<DiscoveryCandidate | null>,
+    private readonly loadVerifiedAsinRecording?: (title: string, asins: string[]) => Promise<DiscoveryCandidate | null>,
   ) {}
 
   close(): void {
@@ -217,8 +219,9 @@ export class GrabOrchestrator {
       return { ...job, status: 'processing', message: 'Waiting for a playable audiobook in your library…', libraryItemId: null };
     }
     if (isTorboxGrab(job)) {
-      if (absToken && this.torbox && this.jobs.get(job.id)?.torboxScope === this.torbox.scope() &&
-          await this.torbox.verifyForListener(job.id, job.libraryItemId, absToken).catch(() => false)) return job;
+      const torbox = this.torboxFor(job.id);
+      if (absToken && torbox && this.jobs.get(job.id)?.torboxScope === torbox.scope() &&
+          await torbox.verifyForListener(job.id, job.libraryItemId, absToken).catch(() => false)) return job;
       return { ...job, status: 'processing', message: 'Waiting for a playable audiobook in your library…', libraryItemId: null };
     }
     if (job.source?.provider === 'librivox' && absToken &&
@@ -353,6 +356,18 @@ export class GrabOrchestrator {
     return this.torbox?.isConfigured() ?? false;
   }
 
+  async verifyAsinRecording(title: string, asins: string[]): Promise<DiscoveryCandidate | null> {
+    return await this.loadVerifiedAsinRecording?.(title, asins.map((asin) => asin.toUpperCase())).catch(() => null) ?? null;
+  }
+
+  canAcquirePublicTorbox(): boolean {
+    return this.publicTorbox?.isConfigured() ?? false;
+  }
+
+  private torboxFor(id: string): TorboxAccount | TorboxPublic | undefined {
+    return isPublicTorboxGrab(id) ? this.publicTorbox : this.torbox;
+  }
+
   async startTorboxGrab(
     book: CatalogBook,
     edition: Edition,
@@ -360,8 +375,28 @@ export class GrabOrchestrator {
     source: ExternalRecordingSource | undefined,
     options: { absToken?: string; onStart?: (job: GrabJob) => void },
   ): Promise<GrabJob | null> {
-    const id = torboxGrabId(asins, source);
-    if (!await this.torbox?.prepare(id, book, edition)) return null;
+    return this.prepareTorboxGrab(book, edition, asins, source, options, false);
+  }
+
+  startPublicTorboxGrab(
+    recording: DiscoveryCandidate,
+    asins: string[],
+    source: ExternalRecordingSource | undefined,
+    options: { absToken?: string; onStart?: (job: GrabJob) => void },
+  ): Promise<GrabJob | null> {
+    return this.prepareTorboxGrab(recording.book, recording.book.defaultEdition, asins, source, options, true);
+  }
+
+  private async prepareTorboxGrab(
+    book: CatalogBook,
+    edition: Edition,
+    asins: string[],
+    source: ExternalRecordingSource | undefined,
+    options: { absToken?: string; onStart?: (job: GrabJob) => void },
+    publicRelease: boolean,
+  ): Promise<GrabJob | null> {
+    const id = torboxGrabId(asins, source, publicRelease);
+    if (!await this.torboxFor(id)?.prepare(id, book, edition)) return null;
     return this.runTorboxGrab({
       id, title: edition.title, asins, source, status: 'searching', progress: 0,
       message: 'Preparing the confirmed TorBox recording…', libraryItemId: null,
@@ -369,11 +404,12 @@ export class GrabOrchestrator {
   }
 
   restoreTorboxGrab(job: GrabJob, absToken?: string): Promise<GrabJob | null> {
-    if (!isTorboxGrab(job) || job.id !== torboxGrabId(job.asins, job.source)) return Promise.resolve(null);
+    if (!isTorboxGrab(job) || job.id !== torboxGrabId(job.asins, job.source, isPublicTorboxGrab(job.id))) return Promise.resolve(null);
     if (job.status === 'failed') return Promise.resolve(job);
-    if (!this.torbox?.canResume(job.id)) {
+    if (!this.torboxFor(job.id)?.canResume(job.id)) {
       return Promise.resolve({
-        ...job, status: 'processing', libraryItemId: null, message: 'TorBox account import is unavailable.',
+        ...job, status: 'processing', libraryItemId: null,
+        message: isPublicTorboxGrab(job.id) ? 'Public TorBox import is unavailable.' : 'TorBox account import is unavailable.',
       });
     }
     return this.runTorboxGrab(job, { absToken });
@@ -383,7 +419,7 @@ export class GrabOrchestrator {
     input: GrabJob,
     options: { absToken?: string; onStart?: (job: GrabJob) => void },
   ): Promise<GrabJob> {
-    const torbox = this.torbox!;
+    const torbox = this.torboxFor(input.id)!;
     const scope = torbox.scope();
     const id = input.id;
     const existing = this.jobs.get(id);
@@ -473,7 +509,7 @@ export class GrabOrchestrator {
     const normalizedAsins = asins.map((a) => a.trim().toUpperCase());
     if (this.canAcquirePersonal({ asins: normalizedAsins })) {
       const verified = this.hasPersonalRecording({ asins: normalizedAsins }) ? null :
-        await this.verifyPersonalAsins?.(title, normalizedAsins).catch(() => null) ?? null;
+        await this.verifyAsinRecording(title, normalizedAsins);
       return this.startPersonalGrab({ asins: normalizedAsins }, title, verified, options);
     }
     const key = normalizedAsins.join(',');
@@ -538,7 +574,7 @@ export class GrabOrchestrator {
   ): Promise<GrabJob | null> {
     const existing = this.jobs.get(jobId);
     if (existing && (isPersonalGrab(jobId) ? existing.personalScope === this.personal?.scope() : isTorboxGrab(existing.job)
-      ? existing.torboxScope === this.torbox?.scope()
+      ? existing.torboxScope === this.torboxFor(jobId)?.scope()
       : existing.job.source?.provider !== 'audiobookdb' || existing.manualScope === this.manual?.scope())) {
       if ((existing.job.source || isTorboxGrab(existing.job) || isPersonalGrab(jobId)) && options?.fallbackGrab?.id !== jobId) return null;
       if (existing.job.source?.provider === 'audiobookdb' && options?.absToken) {

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
+import { PublicProwlarr, type PublicRelease } from '../clients/public-prowlarr.js';
 import { TorboxClient } from '../clients/torbox.js';
 import { audioExtension, type AudioExtension, type StagedAudioPublisher, type StagedRecording } from './staged-audio-publisher.js';
 
@@ -100,9 +102,9 @@ function orderedFiles(entry: AccountTorrent, edition: Edition): AccountFile[] | 
   return numbered.every((file, index) => index + 1 === file.index) ? numbered.map(({ file }) => file) : null;
 }
 
-export function torboxGrabId(asins: string[], source?: GrabJob['source']): string {
+export function torboxGrabId(asins: string[], source?: GrabJob['source'], publicRelease = false): string {
   const key = asins.length ? asins.map((asin) => asin.toUpperCase()) : source;
-  return 'grab-torbox-' + createHash('sha256').update(JSON.stringify(key)).digest('hex');
+  return (publicRelease ? 'grab-torbox-public-' : 'grab-torbox-') + createHash('sha256').update(JSON.stringify(key)).digest('hex');
 }
 
 export class TorboxAccount {
@@ -191,6 +193,173 @@ export class TorboxAccount {
         })),
       };
     }, update);
+  }
+
+  verifyForListener(id: string, itemId: string, token: string): Promise<boolean> {
+    return this.publisher.verifyForListener(this.publicationKey(id), itemId, token);
+  }
+
+  async close(): Promise<void> {
+    this.stop.abort();
+    await Promise.allSettled(this.preparing.values());
+    await this.publisher.close();
+  }
+}
+
+interface PublicPlan {
+  release: PublicRelease;
+  metadata: StagedRecording['metadata'];
+  edition: Edition;
+  torrentId?: number;
+}
+
+export class TorboxPublic {
+  private readonly client = new TorboxClient();
+  private readonly stop = new AbortController();
+  private readonly preparing = new Map<string, Promise<boolean>>();
+
+  private readonly submissions = new Map<string, Promise<number>>();
+
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly publisher: StagedAudioPublisher,
+    private readonly settings: () => Readonly<Record<string, string>>,
+    private readonly pollIntervalMs = 2500,
+  ) {}
+
+  isConfigured(): boolean {
+    return this.publisher.isConfigured() && Boolean(this.settings().torboxApiKey) &&
+      PublicProwlarr.isConfigured(this.settings());
+  }
+
+  scope(): string {
+    const { absUrl, absLibraryId, torboxApiKey, publicProwlarrUrl, publicProwlarrApiKey, publicProwlarrIndexerIds } = this.settings();
+    return createHash('sha256').update(JSON.stringify([
+      absUrl, absLibraryId, torboxApiKey, publicProwlarrUrl, publicProwlarrApiKey, publicProwlarrIndexerIds,
+    ])).digest('hex');
+  }
+
+  private stored(id: string): PublicPlan | null {
+    const row = this.db.prepare('SELECT plan FROM torbox_public_grabs WHERE job_id = ? AND scope = ?')
+      .get(id, this.scope()) as { plan: string } | undefined;
+    return row ? JSON.parse(row.plan) as PublicPlan : null;
+  }
+
+  prepare(id: string, book: CatalogBook, edition: Edition): Promise<boolean> {
+    if (!this.isConfigured() || !edition.minutes || !book.authors.length || !edition.narrators.length) {
+      return Promise.resolve(false);
+    }
+    if (this.stored(id)) return Promise.resolve(true);
+    const scope = this.scope();
+    const key = scope + id;
+    const existing = this.preparing.get(key);
+    if (existing) return existing;
+    const operation = this.find(id, scope, book, edition).catch(() => false).finally(() => this.preparing.delete(key));
+    this.preparing.set(key, operation);
+    return operation;
+  }
+
+  private async find(id: string, scope: string, book: CatalogBook, edition: Edition): Promise<boolean> {
+    const query = [edition.title, ...book.authors].join(' ').trim();
+    if (!query || query.length > 512) return false;
+    const rows = await new PublicProwlarr(this.settings(), this.stop.signal).search(query);
+    const matching = new Map(rows.filter((row) => matches(row.title, book, edition)).map((row) => [row.hash, row]));
+    if (matching.size !== 1 || scope !== this.scope()) return false;
+    const [release] = matching.values();
+    const plan: PublicPlan = {
+      release, edition,
+      metadata: { title: edition.title, authors: book.authors, narrators: edition.narrators,
+        publisher: edition.publisher, asin: edition.asins.length === 1 ? edition.asins[0] : undefined },
+    };
+    this.db.prepare('INSERT OR IGNORE INTO torbox_public_grabs (job_id, scope, plan) VALUES (?, ?, ?)')
+      .run(id, scope, JSON.stringify(plan));
+    return true;
+  }
+
+  canResume(id: string): boolean {
+    return this.isConfigured() && Boolean(this.stored(id));
+  }
+
+  private publicationKey(id: string): string {
+    const { absUrl, absLibraryId } = this.settings();
+    return 'audiostream-' + createHash('sha256').update(JSON.stringify([absUrl, absLibraryId, id])).digest('hex');
+  }
+
+  private ensureTorrent(scope: string, token: string, hash: string, signal: AbortSignal): Promise<number> {
+    const key = scope + hash;
+    const existing = this.submissions.get(key);
+    if (existing) return existing;
+    const submission = this.findOrAdd(token, hash, signal).finally(() => this.submissions.delete(key));
+    this.submissions.set(key, submission);
+    return submission;
+  }
+
+  private async findOrAdd(token: string, hash: string, signal: AbortSignal): Promise<number> {
+    const previous = (await this.client.list(token, signal, true)).map(object).filter((entry) =>
+      entry?.hash === hash && number(entry.id));
+    if (previous.length > 1) throw new Error('The public torrent has ambiguous account entries.');
+    const found = previous[0];
+    if (found && number(found.id)) return found.id;
+    const added = object(await this.client.createPublicTorrent(token, hash, signal));
+    if (added?.hash !== hash || !number(added.torrent_id)) {
+      throw new Error('TorBox did not confirm the selected public torrent.');
+    }
+    return added.torrent_id;
+  }
+
+  acquire(id: string, update: (patch: Partial<GrabJob>) => void): Promise<string> {
+    const token = this.settings().torboxApiKey;
+    const scope = this.scope();
+    let waitingForTorrent = true;
+    return this.publisher.acquire(this.publicationKey(id), async () => {
+      const plan = this.stored(id);
+      if (!plan || !this.isConfigured() || scope !== this.scope()) throw new Error('No approved public torrent.');
+      const { release, metadata, edition } = plan;
+      const signal = this.stop.signal;
+      await new PublicProwlarr(this.settings(), signal).verifyIndexers(release.indexerId);
+      if (scope !== this.scope()) throw new Error('The public source configuration changed.');
+      const torrentId = plan.torrentId ?? await this.ensureTorrent(scope, token, release.hash, signal);
+      if (plan.torrentId === undefined) {
+        this.db.prepare('UPDATE torbox_public_grabs SET plan = ? WHERE job_id = ? AND scope = ?')
+          .run(JSON.stringify({ ...plan, torrentId }), id, scope);
+      }
+
+      const deadline = Date.now() + 30 * 60_000;
+      let consecutiveLookupFailures = 0;
+      while (Date.now() < deadline) {
+        const raw = object(await this.client.byId(token, torrentId, signal, true).catch(() => null));
+        signal.throwIfAborted();
+        if (!raw && ++consecutiveLookupFailures < 4) {
+          await delay(this.pollIntervalMs, undefined, { signal });
+          continue;
+        }
+        if (!raw || raw.id !== torrentId || raw.hash !== release.hash) {
+          throw new Error('TorBox did not return the selected public torrent.');
+        }
+        consecutiveLookupFailures = 0;
+        if (raw.download_finished === true) {
+          const entry = torrent(raw);
+          const files = entry && orderedFiles(entry, edition);
+          if (!files) throw new Error('The public torrent did not provide a complete audiobook.');
+          waitingForTorrent = false;
+          const recording: StagedRecording = {
+            minutes: edition.minutes,
+            metadata,
+            files: files.map(({ id, bytes, extension }) => ({
+              bytes, extension, open: (transferSignal) => this.client.open(token, torrentId, id, transferSignal),
+            })),
+          };
+          return recording;
+        }
+        const progress = typeof raw.progress === 'number' && Number.isFinite(raw.progress)
+          ? Math.max(0, Math.min(99, Math.floor(raw.progress * 100))) : 0;
+        update({ status: 'downloading', progress, message: 'Downloading the public audiobook through TorBox…' });
+        await delay(this.pollIntervalMs, undefined, { signal });
+      }
+      throw new Error('TorBox has not completed the public audiobook.');
+    }, (patch) => update(!waitingForTorrent && patch.status === 'downloading'
+      ? { ...patch, status: 'processing', progress: 100 }
+      : patch));
   }
 
   verifyForListener(id: string, itemId: string, token: string): Promise<boolean> {

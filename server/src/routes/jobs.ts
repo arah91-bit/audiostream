@@ -111,7 +111,7 @@ export function registerJobRoutes(
       const rawBook = request.body?.book;
       const external = source?.provider === 'audiobookdb' ? source : null;
       const local = source?.provider !== 'librivox' && orchestrator.canAcquirePersonal({ asins, source });
-      if (external && !local && !orchestrator.canAcquireTorbox() && !canAcquireSpokarr()) {
+      if (external && !local && !orchestrator.canAcquireTorbox() && !orchestrator.canAcquirePublicTorbox() && !canAcquireSpokarr()) {
         return reply.code(503).send({ error: 'Spokarr acquisition is unavailable' });
       }
       const localRecordingKnown = local && orchestrator.hasPersonalRecording({ asins, source });
@@ -149,22 +149,34 @@ export function registerJobRoutes(
         };
       }
 
+      const selected = candidate?.book.defaultEdition ?? targetBook.editions?.find((edition) =>
+        Array.isArray(edition.asins) && edition.asins.length === asins.length &&
+        edition.asins.every((asin, index) => typeof asin === 'string' && asin.toUpperCase() === asins[index].toUpperCase()));
+      const allowPublic = !local && orchestrator.canAcquirePublicTorbox() && source?.provider !== 'librivox' && request.body?.play !== false;
+      const verified = allowPublic && (candidate || await orchestrator.verifyAsinRecording(title, asins));
+      if (verified && !candidate) {
+        const edition = verified.book.defaultEdition;
+        targetBook = {
+          ...targetBook, title: verified.book.title, authors: verified.book.authors, defaultEdition: edition,
+          editions: [...(targetBook.editions ?? []).filter((entry) => entry.primaryAsin !== edition.primaryAsin), edition],
+        };
+      }
       const userId = request.session!.user.id;
       const options = {
         absToken: request.session!.absToken,
         authors: targetBook.authors,
         onStart: (started: GrabJob) => recordingRequests.startGrab(userId, targetBook, started),
       };
-      const selected = candidate?.book.defaultEdition ?? targetBook.editions?.find((edition) =>
-        Array.isArray(edition.asins) && edition.asins.length === asins.length &&
-        edition.asins.every((asin, index) => typeof asin === 'string' && asin.toUpperCase() === asins[index].toUpperCase()));
-      const accountJob = !local && selected && source?.provider !== 'librivox' && request.body?.play !== false
+      const publicJob = verified ? await orchestrator.startPublicTorboxGrab(
+        verified, asins, external ?? undefined, options,
+      ) : null;
+      const accountJob = !local && !verified && selected && source?.provider !== 'librivox' && request.body?.play !== false
         ? await orchestrator.startTorboxGrab(targetBook, selected, asins, external ?? undefined, options)
         : null;
-      if (!local && !accountJob && external && !canAcquireSpokarr()) {
+      if (!local && !publicJob && !accountJob && external && !canAcquireSpokarr()) {
         return reply.code(503).send({ error: 'Spokarr acquisition is unavailable' });
       }
-      const job = accountJob ?? (source?.provider === 'librivox'
+      const job = publicJob ?? accountJob ?? (source?.provider === 'librivox'
         ? await orchestrator.startLibrivoxGrab(source, title, options)
         : local && external
           ? await orchestrator.startPersonalGrab({ asins, source: external }, title, candidate ?? null, options)
