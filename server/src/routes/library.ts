@@ -28,6 +28,7 @@ import {
   mergeAndAnnotateCatalog,
   sortSeriesCatalogBooks,
 } from '../services/catalog.js';
+import { normalizeKey } from '../services/grouping.js';
 import { buildHomeFeed } from '../services/home-feed.js';
 
 export function registerLibraryRoutes(
@@ -65,7 +66,7 @@ export function registerLibraryRoutes(
         const t0 = Date.now();
         let absErr: string | null = null;
         let spokarrErr: string | null = null;
-        const [absRaw, spokarrRaw] = await Promise.all([
+        const [absSearch, spokarrRaw] = await Promise.all([
           abs.searchLibrary(token, q).catch((err) => {
             absErr = err instanceof Error ? err.message : String(err);
             return [];
@@ -76,6 +77,19 @@ export function registerLibraryRoutes(
           }),
         ]);
 
+        const titleKey = normalizeKey(q);
+        const getTitleKey = (item: (typeof absSearch)[number]) =>
+          normalizeKey(
+            [item.media?.metadata?.title, item.media?.metadata?.subtitle].filter(Boolean).join(' ')
+          );
+        const matchesTitle = (item: (typeof absSearch)[number]) =>
+          getTitleKey(item).includes(titleKey);
+        // Audiobookshelf search can miss punctuation and subtitle variants.
+        // Use only the selected library and the same listener token for fallback.
+        const absLibraryMatches = titleKey && !absSearch.some(matchesTitle)
+          ? (await abs.getLibraryItems?.(token).catch(() => []) ?? []).filter(matchesTitle)
+          : [];
+        const absRaw = dedupeAbsItems([...absSearch, ...absLibraryMatches]);
         const items = mergeAndAnnotateCatalog(spokarrRaw, absRaw, new Map());
         request.log.info(
           {

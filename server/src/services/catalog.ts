@@ -10,6 +10,7 @@ import {
 } from '../clients/abs.js';
 import type { SpokarrBook } from '../clients/spokarr.js';
 import {
+  editionId,
   groupCatalogBooks,
   normalizeKey,
   type AbsMatchCandidate,
@@ -63,6 +64,7 @@ export function buildUnmatchedAbsCatalogBook(item: AbsRawItem): CatalogBook {
     inLibrary: true,
     libraryItemId: item.id,
     defaultEdition: {
+      id: editionId(null, item.id),
       asins: norm.asin ? [norm.asin] : [],
       primaryAsin: norm.asin ?? item.id,
       title: norm.title,

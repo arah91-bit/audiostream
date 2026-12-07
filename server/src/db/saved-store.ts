@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { applyReadyGrabToBook, type CatalogBook, type GrabJob, type SavedBook } from '@audiostream/shared';
-import { upgradeCatalogBookId } from '../services/grouping.js';
+import { upgradeCatalogBookId, withEditionIds } from '../services/grouping.js';
 import { resolveLegacyCatalogId } from './catalog-identity.js';
 
 interface SavedBookRow {
@@ -23,7 +23,7 @@ function rowToSavedBook(row: SavedBookRow): SavedBook {
     : null;
   return {
     id: row.book_id,
-    book: applyReadyGrabToBook(book, unstartedGrab),
+    book: withEditionIds(applyReadyGrabToBook(book, unstartedGrab)),
     isBookmarked: row.is_bookmarked === 1,
     unstartedGrab,
     savedAt: row.saved_at,

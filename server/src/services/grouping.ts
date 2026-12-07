@@ -29,6 +29,27 @@ export function catalogBookId(title: string, primaryAuthor: string): string {
   return `${normalizeKey(primaryAuthor)}::${normalizeKey(title)}`;
 }
 
+export function editionId(asin?: string | null, libraryItemId?: string | null): string | undefined {
+  const normalizedAsin = asin?.trim().toUpperCase();
+  if (normalizedAsin) return `edition::asin::${normalizedAsin}`;
+  if (libraryItemId) return `edition::abs::${libraryItemId}`;
+}
+
+export function withEditionIds(book: CatalogBook): CatalogBook {
+  const addId = (edition: Edition): Edition => {
+    if (!edition || edition.id) return edition;
+    const asin = book.id.startsWith('abs::') ? null : edition.asins?.[0];
+    const id = editionId(asin, edition.libraryItemId);
+    return id ? { ...edition, id } : edition;
+  };
+
+  return {
+    ...book,
+    defaultEdition: addId(book.defaultEdition),
+    editions: book.editions.map(addId),
+  };
+}
+
 function legacyNormalizeKey(text: string): string {
   return text.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
 }
@@ -182,6 +203,7 @@ export function groupCatalogBooks(
       );
 
       editions.push({
+        id: editionId(first.asin),
         asins: parts.map((p) => p.asin),
         primaryAsin: first.asin,
         title: stripReleaseNoise(first.title) || first.title,

@@ -9,6 +9,8 @@ export function isAudiobookshelfAdmin(type: string): boolean {
 }
 
 export interface Edition {
+  /** Stable AudioStream recording identity. Older client data may omit this field. */
+  id?: string;
   /** Ordered ASINs (1 for standard editions, N for multi-part GraphicAudio splits). */
   asins: string[];
   primaryAsin: string;
