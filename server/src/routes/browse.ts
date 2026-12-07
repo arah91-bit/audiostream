@@ -18,7 +18,12 @@ import {
   parsePaginationParams,
   TtlCache,
 } from '../lib/pagination.js';
-import { toAbsMatchCandidates } from '../services/catalog.js';
+import {
+  dedupeAbsItems,
+  filterGenreCatalogInputs,
+  mergeDiscoverySearch,
+  toAbsMatchCandidates,
+} from '../services/catalog.js';
 import { correctShelfBooks } from '../services/discovery-grouping.js';
 import { groupCatalogBooks } from '../services/grouping.js';
 import { rankBookEditions } from '../services/quality-ranking.js';
@@ -68,6 +73,11 @@ export function registerBrowseRoutes(
       }))
       .filter((row) => row.items.length > 0);
 
+    if (!sections.length && absItems.length) {
+      const items = rank(mergeDiscoverySearch(absItems.slice(0, 24), [], [], groupingCorrections));
+      if (items.length) sections.push({ id: 'library', title: 'Your library', items });
+    }
+
     const feed: BrowseFeed = {
       categories: BROWSE_CATEGORIES,
       sections,
@@ -103,10 +113,15 @@ export function registerBrowseRoutes(
             abs.getLibraryItems(token).catch(() => []),
           ]);
 
-          const absCandidates = toAbsMatchCandidates([
-            ...absSearchRaw,
-            ...absLibraryRaw,
-          ]);
+          const absItems = dedupeAbsItems([...absSearchRaw, ...absLibraryRaw]);
+          if (!spokarrRaw.length) {
+            const byGenre = [category.query, category.label].flatMap((genre) =>
+              filterGenreCatalogInputs(genre, [], absItems).abs
+            );
+            return mergeDiscoverySearch(dedupeAbsItems(byGenre), []);
+          }
+
+          const absCandidates = toAbsMatchCandidates(absItems);
 
           return groupCatalogBooks(spokarrRaw, absCandidates);
         }
