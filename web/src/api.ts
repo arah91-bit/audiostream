@@ -18,6 +18,8 @@ import type {
   PlayQueueSource,
   PlayQueueState,
   PublisherCatalogResponse,
+  RecordingRequest,
+  RecordingRequestInput,
   SavedBook,
   SearchCatalogResponse,
   SeriesCatalogResponse,
@@ -150,6 +152,17 @@ export const api = {
     }),
   getJob: (jobId: string) =>
     jsonFetch<{ job: GrabJob }>(`/api/jobs/${encodeURIComponent(jobId)}`),
+  requestRecording: (input: RecordingRequestInput) =>
+    jsonFetch<{ request: RecordingRequest; item: SavedBook }>('/api/recording-requests', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  ownerRecordingRequests: (signal?: AbortSignal) =>
+    jsonFetch<{ requests: RecordingRequest[] }>('/api/owner/recording-requests', { signal }),
+  resendRecordingRequest: (id: string) =>
+    jsonFetch<{ request: RecordingRequest }>(`/api/owner/recording-requests/${encodeURIComponent(id)}/resend`, {
+      method: 'POST',
+    }),
   getSaved: () => jsonFetch<{ items: SavedBook[] }>('/api/saved'),
   saveBook: (book: CatalogBook) =>
     jsonFetch<{ item: SavedBook }>('/api/saved', {

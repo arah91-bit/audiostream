@@ -3,6 +3,7 @@ import type { CatalogBook, Edition } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import type { RecordingRequests } from '../services/recording-requests.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 function fallbackCatalogBook(title: string, asins: string[]): CatalogBook {
@@ -70,7 +71,8 @@ export function registerJobRoutes(
   app: FastifyInstance,
   orchestrator: GrabOrchestrator,
   config: AppConfig,
-  savedStore?: SavedStore
+  savedStore: SavedStore,
+  recordingRequests: RecordingRequests,
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -91,19 +93,18 @@ export function registerJobRoutes(
           ? rawBook
           : fallbackCatalogBook(title, asins);
 
+      const userId = request.session!.user.id;
       const job = await orchestrator.startGrab(
         title,
         asins,
-        request.session!.user.username,
         {
           absToken: request.session!.absToken,
           authors: targetBook.authors,
+          onStart: (started) => recordingRequests.startGrab(userId, targetBook, started),
         }
       );
 
       if (savedStore) {
-        const userId = request.session!.user.id;
-        savedStore.startGrab(userId, targetBook, job);
         bindSavedGrabUpdates(
           orchestrator,
           savedStore,

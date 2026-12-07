@@ -2,7 +2,6 @@ import type { CatalogBook, GrabJob, PlaybackSession, SavedBook } from '@audiostr
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrBook, SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
 import { extractPartInfo, normalizeKey, stripReleaseNoise } from './grouping.js';
-import type { PushbulletAlerts } from './pushbullet.js';
 
 const LEGACY_GRAB_TIMEOUT_MESSAGE =
   'This download is taking longer than expected. It will finish in the background.';
@@ -95,7 +94,7 @@ function completeTimeline(playback: PlaybackSession, books: RemoteBook[]): boole
 interface InternalJob {
   job: GrabJob;
   listeners: Set<JobListener>;
-  failureAlert?: { title: string; body: string; deliveryKey: string };
+  failure?: Promise<void>;
   running: boolean;
   absToken?: string;
   authors: string[];
@@ -133,12 +132,12 @@ export class GrabOrchestrator {
 
   constructor(
     private readonly spokarr: SpokarrClient,
-    private readonly alerts: PushbulletAlerts,
     private readonly pollIntervalMs = 2500,
     private readonly abs?: Pick<
       AbsClient,
       'triggerScan' | 'findItemByAsinOrTitle' | 'getDownloadSession'
-    >
+    >,
+    private readonly captureFailure?: (job: GrabJob) => Promise<GrabJob>,
   ) {}
 
   close(): void {
@@ -171,8 +170,7 @@ export class GrabOrchestrator {
   async startGrab(
     title: string,
     asins: string[],
-    requestedByUsername: string,
-    options?: { absToken?: string; authors?: string[] }
+    options?: { absToken?: string; authors?: string[]; onStart?: (job: GrabJob) => void }
   ): Promise<GrabJob> {
     const normalizedAsins = asins.map((a) => a.trim().toUpperCase());
     const key = normalizedAsins.join(',');
@@ -180,12 +178,17 @@ export class GrabOrchestrator {
     if (existingId) {
       const existing = this.jobs.get(existingId);
       if (existing && existing.job.status !== 'failed') {
+        if (existing.failure) {
+          await existing.failure;
+          return this.startGrab(title, asins, options);
+        }
         if (options?.absToken && !existing.absToken) {
           existing.absToken = options.absToken;
         }
         if (options?.authors?.length && existing.authors.length === 0) {
           existing.authors = options.authors;
         }
+        options?.onStart?.(existing.job);
         return existing.job;
       }
     }
@@ -208,10 +211,11 @@ export class GrabOrchestrator {
       tracking: { triggeredScan: false },
     };
 
+    options?.onStart?.(entry.job);
     this.jobs.set(id, entry);
     this.keyToJobId.set(key, id);
 
-    void this.runJob(entry, requestedByUsername, true);
+    void this.runJob(entry, true);
     return entry.job;
   }
 
@@ -235,7 +239,7 @@ export class GrabOrchestrator {
       if (options?.authors?.length && existing.authors.length === 0) {
         existing.authors = options.authors;
       }
-      await this.deliverFailureAlert(existing);
+      await existing.failure;
       return existing.job;
     }
 
@@ -260,7 +264,7 @@ export class GrabOrchestrator {
     // Re-check map in case a concurrent caller populated it while awaiting
     const concurrent = this.jobs.get(jobId);
     if (concurrent) {
-      await this.deliverFailureAlert(concurrent);
+      await concurrent.failure;
       return concurrent.job;
     }
 
@@ -278,17 +282,15 @@ export class GrabOrchestrator {
     this.keyToJobId.set(key, jobId);
 
     if (entry.job.status === 'failed') {
-      await this.reportRemoteFailure(entry, snapshot.job, snapshot.state);
+      await this.reportFailure(entry, snapshot.job);
     } else if (entry.running) {
-      void this.runJob(entry, undefined, snapshot.tracking.missingMultipartRequests === true);
+      void this.runJob(entry, snapshot.tracking.missingMultipartRequests === true);
     }
 
     return entry.job;
   }
 
-  /**
-   * Reconciles Saved grabs against Spokarr/ABS and retries undelivered failure alerts.
-   */
+  /** Reconciles Saved grabs against Spokarr and Audiobookshelf. */
   async reconcileSavedItems(
     items: SavedBook[],
     onUpdate: (book: CatalogBook, job: GrabJob) => void,
@@ -301,7 +303,7 @@ export class GrabOrchestrator {
         (grab.status === 'ready' && grab.asins.length < 2) ||
         (grab.status === 'failed' &&
           grab.message !== LEGACY_GRAB_TIMEOUT_MESSAGE &&
-          !this.alerts.enabled)
+          item.recordingRequest !== undefined)
       ) {
         continue;
       }
@@ -497,7 +499,6 @@ export class GrabOrchestrator {
 
   private async runJob(
     entry: InternalJob,
-    requestedByUsername: string | undefined,
     submitRequests: boolean
   ): Promise<void> {
     const primaryAsin = entry.job.asins[0];
@@ -508,7 +509,7 @@ export class GrabOrchestrator {
           const books = await Promise.all(entry.job.asins.map((asin) => this.spokarr.getBook(asin)));
           const partProblem = partSequenceProblem(books);
           if (partProblem) {
-            this.emit(entry, { status: 'failed', message: partProblem });
+            await this.reportFailure(entry, { ...entry.job, status: 'failed', message: partProblem });
             return;
           }
           const requests = await multipartRequests(this.spokarr, books, entry.job.asins);
@@ -539,12 +540,7 @@ export class GrabOrchestrator {
           entry.authors = snapshot.authors;
           entry.tracking = snapshot.tracking;
           if (snapshot.job.status === 'failed') {
-            await this.reportRemoteFailure(
-              entry,
-              snapshot.job,
-              snapshot.state,
-              requestedByUsername
-            );
+            await this.reportFailure(entry, snapshot.job);
             return;
           }
           if (hasGrabChanged(entry.job, snapshot.job)) {
@@ -557,53 +553,25 @@ export class GrabOrchestrator {
           setTimeout(resolve, this.pollIntervalMs).unref();
         });
       }
-    } catch (err) {
+    } catch {
       if (this.closed) return;
-      this.emit(entry, {
+      await this.reportFailure(entry, {
+        ...entry.job,
         status: 'failed',
         message: 'Something went wrong starting this audiobook.',
       });
-      await this.reportGrabError(entry.job.title, primaryAsin, requestedByUsername, err);
     } finally {
       entry.running = false;
     }
   }
 
-  private async reportGrabError(
-    title: string,
-    asin: string,
-    requestedByUsername: string | undefined,
-    error: unknown
-  ): Promise<void> {
-    const errMsg = error instanceof Error ? error.message : String(error);
-    const requester = requestedByUsername ? ` for "${requestedByUsername}"` : '';
-    await this.alerts.send(
-      `AudioStream Grab Error: ${title}`,
-      `Error grabbing "${title}" (ASIN: ${asin})${requester}: ${errMsg}`
-    );
-  }
-
-  private async reportRemoteFailure(
-    entry: InternalJob,
-    job: GrabJob,
-    state: string,
-    requestedByUsername?: string
-  ): Promise<void> {
-    const requester = requestedByUsername ? ` requested by "${requestedByUsername}"` : '';
-    entry.failureAlert = {
-      title: `AudioStream Grab Failed: ${job.title}`,
-      body: `Spokarr reported "${state}" for "${job.title}" (ASIN: ${job.asins[0]})${requester}. Please check manually.`,
-      // A status without a request ID can only be deduplicated by primary ASIN.
-      deliveryKey: JSON.stringify([job.asins[0], entry.tracking.primaryRequestId ?? null]),
-    };
-    this.emit(entry, job);
-    await this.deliverFailureAlert(entry);
-  }
-
-  private async deliverFailureAlert(entry: InternalJob): Promise<void> {
-    const alert = entry.failureAlert;
-    if (alert) {
-      await this.alerts.send(alert.title, alert.body, alert.deliveryKey);
-    }
+  private async reportFailure(entry: InternalJob, job: GrabJob): Promise<void> {
+    if (this.closed) return;
+    entry.failure = (async () => {
+      const failure = await this.captureFailure?.(job).catch(() => job) ?? job;
+      if (this.closed) entry.job = failure;
+      else this.emit(entry, failure);
+    })();
+    await entry.failure;
   }
 }

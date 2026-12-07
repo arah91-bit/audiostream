@@ -6,12 +6,15 @@ import {
   type BrowseFeed,
   type CatalogBook,
   type CatalogSortOption,
+  type SavedBook,
 } from '@audiostream/shared';
+import { MissingRecordingRequest } from './MissingRecordingRequest';
 import { CatalogCard } from './CatalogCard';
 
 interface BrowseViewProps {
   query: string;
   onQueryChange: (q: string) => void;
+  onRecordingRequested?: (item: SavedBook) => void;
   sort?: CatalogSortOption;
   onSortChange?: (sort: CatalogSortOption) => void;
   searchResults: CatalogBook[] | null;
@@ -41,6 +44,7 @@ interface BrowseViewProps {
 export function BrowseView({
   query,
   onQueryChange,
+  onRecordingRequested,
   sort = 'featured',
   onSortChange,
   searchResults,
@@ -131,6 +135,10 @@ export function BrowseView({
             );
           })}
         </div>
+      )}
+
+      {query.trim() && searchResults !== null && !searching && onRecordingRequested && (
+        <MissingRecordingRequest key={query} query={query} onSaved={onRecordingRequested} />
       )}
 
       {searchResults !== null ? (

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { ConfigurationView } from '@audiostream/shared';
 import { api } from '../api';
 import { AudiobookshelfConfiguration } from './AudiobookshelfConfiguration';
+import { OwnerRecordingRequests } from './OwnerRecordingRequests';
 import { InstallationSecrets } from './InstallationSecrets';
 import { SpokarrConfiguration } from './SpokarrConfiguration';
 
@@ -145,6 +146,7 @@ export function OwnerConfiguration() {
       {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <SpokarrConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <OwnerRecordingRequests />}
       {configuration && (
         <footer className="space-y-3 border-t border-[var(--border-subtle)] pt-5">
           <p id="setup-readiness" role="status" className="text-sm text-[var(--text-secondary)]">

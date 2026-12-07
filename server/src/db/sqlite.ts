@@ -76,6 +76,26 @@ export function openDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY (user_id, book_id, job_id)
     );
 
+    CREATE TABLE IF NOT EXISTS recording_requests (
+      id TEXT PRIMARY KEY,
+      recording_key TEXT NOT NULL UNIQUE,
+      metadata_key TEXT,
+      query TEXT NOT NULL,
+      title TEXT NOT NULL,
+      author TEXT NOT NULL,
+      performance TEXT NOT NULL,
+      delivery_status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS saved_recording_requests (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      request_id TEXT NOT NULL REFERENCES recording_requests(id),
+      PRIMARY KEY (user_id, book_id),
+      FOREIGN KEY (user_id, book_id) REFERENCES saved_books(user_id, book_id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS delivered_grab_failure_alerts (
       delivery_key TEXT PRIMARY KEY
     );

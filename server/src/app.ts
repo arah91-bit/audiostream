@@ -29,6 +29,8 @@ import { registerPlayerRoutes } from './routes/player.js';
 import { registerPreferencesRoutes } from './routes/preferences.js';
 import { registerProgressRoutes } from './routes/progress.js';
 import { registerQueueRoutes } from './routes/queue.js';
+import { registerRecordingRequestRoutes } from './routes/recording-requests.js';
+import { RecordingRequests } from './services/recording-requests.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
@@ -118,22 +120,24 @@ export async function buildApp(
     });
   }
   const alerts = new PushbulletAlerts(() => configuration.snapshot().pushbulletApiKey ?? '', db);
+  const savedStore = new SavedStore(db);
+  const recordingRequests = new RecordingRequests(db, alerts, savedStore);
   const orchestrator = new GrabOrchestrator(
     spokarr,
-    alerts,
     options.grabPollIntervalMs,
-    abs
+    abs,
+    (job) => recordingRequests.captureFailure(job),
   );
   app.addHook('onClose', async () => {
     configuration.close();
     orchestrator.close();
+    await recordingRequests.drain();
     await alerts.drain();
     db.close();
     ownerAccess.close();
   });
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
-  const savedStore = new SavedStore(db);
 
   app.get('/api/health', async () => ({ ok: true }));
   app.get('/api/version', async (_request, reply) => {
@@ -142,11 +146,12 @@ export async function buildApp(
 
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
   registerOwnerRoutes(app, ownerAccess, requireOwner);
+  registerRecordingRequestRoutes(app, recordingRequests, config, requireOwner);
   registerOwnerConfigurationRoutes(app, configuration, requireOwner);
   registerAuthRoutes(app, abs, config);
   registerLibraryRoutes(app, abs, spokarr, config);
   registerBrowseRoutes(app, abs, spokarr, config);
-  registerJobRoutes(app, orchestrator, config, savedStore);
+  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
   registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress);
   registerPreferencesRoutes(app, preferencesStore, config);

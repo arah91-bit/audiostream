@@ -38,6 +38,13 @@ const session = sealSession(
 );
 const headers = { cookie: `${SESSION_COOKIE_NAME}=${session}` };
 
+const ownerHeaders = {
+  cookie: SESSION_COOKIE_NAME + '=' + sealSession({
+    absToken: 'admin-token',
+    user: { id: 'admin-id', username: 'admin', type: 'admin' },
+  }, config.sessionSecret),
+};
+
 describe('GrabJob recovery', () => {
   const apps: FastifyInstance[] = [];
   const directories: string[] = [];
@@ -77,6 +84,7 @@ describe('GrabJob recovery', () => {
       return null;
     });
     const abs = {
+      sessionIsAdmin: async () => true,
       triggerScan,
       findItemByAsinOrTitle,
     } as unknown as AbsClient;
@@ -124,6 +132,32 @@ describe('GrabJob recovery', () => {
     };
   }
 
+  it('saves a missing recording privately and exposes unavailable delivery', async () => {
+    const { app } = await setup('downloading');
+    const payload = { query: 'Sheepfarmers daughter', title, author: 'Elizabeth Moon', performance: 'GraphicAudio' };
+    const submit = (body = payload) => app.inject({ method: 'POST', url: '/api/recording-requests', headers, payload: body });
+    const response = await submit();
+    expect(response.statusCode).toBe(200);
+    const { request } = response.json();
+    expect(request).toMatchObject({ ...payload, deliveryStatus: 'unavailable' });
+    const saved = await app.inject({ url: '/api/saved', headers });
+    expect(saved.json().items).toMatchObject([{ book: { title }, recordingRequest: { id: request.id } }]);
+
+    const bob = sealSession({
+      absToken: 'bob-token',
+      user: { id: 'bob-id', username: 'bob', type: 'user' },
+    }, config.sessionSecret);
+    const bobHeaders = { cookie: SESSION_COOKIE_NAME + '=' + bob };
+    expect((await app.inject({ url: '/api/saved', headers: bobHeaders })).json()).toEqual({ items: [] });
+    const duplicate = await app.inject({
+      method: 'POST', url: '/api/recording-requests', headers: bobHeaders,
+      payload: { ...payload, query: 'Different search', title: 'SHEEPFARMER’S DAUGHTER' },
+    });
+    expect(duplicate.json().request).toMatchObject({ id: request.id, query: 'Different search' });
+    expect((await submit({ ...payload, performance: 'Jennifer Van Dyck' })).json().request.id).not.toBe(request.id);
+    expect((await app.inject({ url: '/api/owner/recording-requests', headers: bobHeaders })).statusCode).toBe(401);
+  });
+
   it('alerts the administrator when Saved recovers a failure that occurred during downtime', async () => {
     const push = vi.fn(async () => new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', push);
@@ -134,15 +168,19 @@ describe('GrabJob recovery', () => {
 
     const recovered = await openApp();
     expect(await savedGrab(recovered.app)).toMatchObject({ status: 'failed' });
+    const saved = await recovered.app.inject({ url: '/api/saved', headers });
+    expect(saved.json().items).toMatchObject([{
+      recordingRequest: { deliveryStatus: 'delivered' },
+    }]);
     expect(push).toHaveBeenCalledWith(
       'https://api.pushbullet.com/v2/pushes',
       expect.objectContaining({
-        body: expect.stringContaining('Spokarr reported'),
+        body: expect.stringContaining(title),
       })
     );
   });
 
-  it('suppresses duplicate delivery after restart and alerts for a new Spokarr request', async () => {
+  it('deduplicates a recording across restarts and new acquisition attempts', async () => {
     const push = vi.fn(async () => new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', push);
     const { app, remote, openApp } = await setup('downloading', pushbulletConfig());
@@ -161,10 +199,10 @@ describe('GrabJob recovery', () => {
     remote.id = 'request-2';
     const nextAttempt = await openApp();
     expect((await nextAttempt.app.inject({ url: jobUrl, headers })).statusCode).toBe(200);
-    expect(push).toHaveBeenCalledTimes(2);
+    expect(push).toHaveBeenCalledTimes(1);
   });
 
-  it('retries a failed Pushbullet delivery for a Saved GrabJob already marked failed', async () => {
+  it('lets the owner retry delivery for a failed acquisition after restart', async () => {
     const push = vi.fn()
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
@@ -181,8 +219,14 @@ describe('GrabJob recovery', () => {
 
     const retry = await openApp();
     expect(await savedGrab(retry.app)).toMatchObject({ status: 'failed' });
-    expect(push).toHaveBeenCalledTimes(2);
-    expect(await savedGrab(retry.app)).toMatchObject({ status: 'failed' });
+    expect(push).toHaveBeenCalledTimes(1);
+    const queue = await retry.app.inject({ url: '/api/owner/recording-requests', headers: ownerHeaders });
+    expect(queue.json().requests).toMatchObject([{ title, deliveryStatus: 'failed' }]);
+    const { id } = queue.json().requests[0];
+    const resent = await retry.app.inject({
+      method: 'POST', url: '/api/owner/recording-requests/' + id + '/resend', headers: ownerHeaders,
+    });
+    expect(resent.json().request).toMatchObject({ id, deliveryStatus: 'delivered' });
     expect(push).toHaveBeenCalledTimes(2);
   });
 
@@ -193,11 +237,21 @@ describe('GrabJob recovery', () => {
     });
     const push = vi.fn(() => delivery);
     vi.stubGlobal('fetch', push);
-    const { app } = await setup('failed', pushbulletConfig());
-    const first = app.inject({ url: jobUrl, headers });
-    const second = app.inject({ url: jobUrl, headers });
+    const { app, remote, openApp } = await setup('downloading', pushbulletConfig());
+    await startGrab(app);
+    await apps.pop()!.close();
+    remote.status = 'failed';
+    const { app: recovered } = await openApp();
+    const first = recovered.inject({ url: jobUrl, headers });
+    const second = recovered.inject({ url: jobUrl, headers });
 
     await vi.advanceTimersByTimeAsync(0);
+    const queued = await recovered.inject({ url: '/api/owner/recording-requests', headers: ownerHeaders });
+    expect(queued.json().requests).toMatchObject([{ title, deliveryStatus: 'pending' }]);
+    const saved = await recovered.inject({ url: '/api/saved', headers });
+    expect(saved.json().items).toMatchObject([{
+      recordingRequest: { id: queued.json().requests[0].id, deliveryStatus: 'pending' },
+    }]);
     finishDelivery(new Response(null, { status: 200 }));
     const responses = await Promise.all([first, second]);
     expect(responses.map((response) => response.json().job.status)).toEqual([

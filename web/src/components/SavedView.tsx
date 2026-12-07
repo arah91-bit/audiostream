@@ -118,6 +118,7 @@ export function SavedView({
   }, []);
 
   const grabItems = items.filter((item) => item.unstartedGrab !== null);
+  const requestedItems = items.filter((item) => item.recordingRequest && !item.unstartedGrab && !item.isBookmarked);
   const bookmarkedItems = items.filter((item) => item.isBookmarked);
 
   return (
@@ -194,6 +195,10 @@ export function SavedView({
                     </button>
                   </div>
 
+                  {grab.status === 'failed' && grab.message && (
+                    <p className="text-xs text-[var(--text-secondary)]">{grab.message}</p>
+                  )}
+
                   {inProgress && (
                     <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
                       <div
@@ -214,6 +219,27 @@ export function SavedView({
               );
             })}
           </div>
+        </section>
+      )}
+
+      {requestedItems.length > 0 && (
+        <section className="space-y-3" aria-label="Recording requests">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            Recording requests
+          </h2>
+          <ul className="space-y-2.5">
+            {requestedItems.map(({ id, book, recordingRequest }) => (
+              <li key={id} className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
+                <p className="text-sm font-semibold">{book.title}</p>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {[...book.authors, recordingRequest?.performance].filter(Boolean).join(' · ')}
+                </p>
+                <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                  {recordingRequest?.deliveryStatus === 'delivered' ? 'Admin notified.' : 'Saved for admin attention.'}
+                </p>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 

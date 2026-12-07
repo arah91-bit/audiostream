@@ -2132,6 +2132,9 @@ function ListenerApp({
           <BrowseView
             query={query}
             onQueryChange={setQuery}
+            onRecordingRequested={(item) =>
+              setSavedItems((previous) => [item, ...previous.filter(({ id }) => id !== item.id)])
+            }
             sort={browseSort}
             onSortChange={setBrowseSort}
             searchResults={searchResults}

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { applyReadyGrabToBook, type CatalogBook, type GrabJob, type SavedBook } from '@audiostream/shared';
+import { applyReadyGrabToBook, type CatalogBook, type GrabJob, type SavedBook, type RecordingRequestDelivery } from '@audiostream/shared';
 import { upgradeCatalogBookId, withEditionIds } from '../services/grouping.js';
 import { resolveLegacyCatalogId } from './catalog-identity.js';
 
@@ -14,6 +14,9 @@ interface SavedBookRow {
   saved_at: number;
   updated_at: number;
   bookmark_updated_at: number | null;
+  request_id: string | null;
+  performance: string | null;
+  delivery_status: RecordingRequestDelivery | null;
 }
 
 function rowToSavedBook(row: SavedBookRow): SavedBook {
@@ -26,11 +29,26 @@ function rowToSavedBook(row: SavedBookRow): SavedBook {
     book: withEditionIds(applyReadyGrabToBook(book, unstartedGrab)),
     isBookmarked: row.is_bookmarked === 1,
     unstartedGrab,
+    ...(row.request_id && row.delivery_status ? {
+      recordingRequest: {
+        id: row.request_id,
+        performance: row.performance ?? '',
+        deliveryStatus: row.delivery_status,
+      },
+    } : {}),
     savedAt: row.saved_at,
     updatedAt: row.updated_at,
     ...(row.bookmark_updated_at === null ? {} : { bookmarkUpdatedAt: row.bookmark_updated_at }),
   };
 }
+
+const savedBookSelection = `
+  SELECT saved_books.*, bookmark_updated_at, request_id, performance, delivery_status
+  FROM saved_books
+  LEFT JOIN saved_bookmark_actions USING (user_id, book_id)
+  LEFT JOIN saved_recording_requests USING (user_id, book_id)
+  LEFT JOIN recording_requests ON recording_requests.id = request_id
+`;
 
 /**
  * Per-user Saved books and unstarted GrabJob persistence backed by SQLite.
@@ -40,8 +58,7 @@ export class SavedStore {
 
   list(userId: string): SavedBook[] {
     const stmt = this.db.prepare(
-      `SELECT saved_books.*, bookmark_updated_at
-       FROM saved_books LEFT JOIN saved_bookmark_actions USING (user_id, book_id)
+      `${savedBookSelection}
        WHERE user_id = ?
        ORDER BY updated_at DESC, saved_at DESC`
     );
@@ -51,8 +68,7 @@ export class SavedStore {
 
   get(userId: string, bookId: string): SavedBook | null {
     const stmt = this.db.prepare(
-      `SELECT saved_books.*, bookmark_updated_at
-       FROM saved_books LEFT JOIN saved_bookmark_actions USING (user_id, book_id)
+      `${savedBookSelection}
        WHERE user_id = ? AND book_id = ?`
     );
     const row = stmt.get(userId, bookId) as unknown as SavedBookRow | undefined;
@@ -61,13 +77,19 @@ export class SavedStore {
 
   getByJobId(userId: string, jobId: string): SavedBook | null {
     const stmt = this.db.prepare(
-      `SELECT saved_books.*, bookmark_updated_at
-       FROM saved_books LEFT JOIN saved_bookmark_actions USING (user_id, book_id)
+      `${savedBookSelection}
        WHERE user_id = ? AND grab_job_id = ?
        LIMIT 1`
     );
     const row = stmt.get(userId, jobId) as unknown as SavedBookRow | undefined;
     return row ? rowToSavedBook(row) : null;
+  }
+
+  listByJobId(jobId: string): { userId: string; item: SavedBook }[] {
+    const rows = this.db.prepare(
+      `${savedBookSelection} WHERE grab_job_id = ?`
+    ).all(jobId) as unknown as SavedBookRow[];
+    return rows.map((row) => ({ userId: row.user_id, item: rowToSavedBook(row) }));
   }
 
   bookmark(

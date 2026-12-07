@@ -240,7 +240,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       });
       expect(response.json().job).toMatchObject({
         status: 'failed',
-        message: 'This audiobook is missing Part 2 of 3.',
+        message: 'This audiobook is missing Part 2 of 3. Saved for admin attention.',
         libraryItemId: null,
       });
     });

@@ -1068,7 +1068,7 @@ function stubBrowseFetch() {
     items: [ownedBook, fantasyUnowned],
   };
 
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString();
 
     if (url === '/api/auth/me') {
@@ -1198,6 +1198,53 @@ describe('Catalog-First Browse tab', () => {
       name: /Project Hail Mary/i,
     });
     expect(dialog).toBeInTheDocument();
+  });
+
+  it('prefills an editable request and lets an ordinary search finish quietly', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const original = fetchMock.getMockImplementation()!;
+    const user = userEvent.setup();
+    fetchMock.mockImplementation(async (...args) => {
+      if (String(args[0]).startsWith('/api/search?')) return Response.json({ items: [] });
+      if (args[0] === '/api/recording-requests') {
+        const input = JSON.parse(String(args[1]?.body));
+        return Response.json({
+          request: { ...input, id: 'request-1', deliveryStatus: 'unavailable' },
+          item: {
+            id: 'request::request-1',
+            book: makeCatalogBook({ id: 'request::request-1', title: input.title, authors: [input.author] }),
+            unstartedGrab: null,
+            isBookmarked: false,
+            recordingRequest: { id: 'request-1', deliveryStatus: 'unavailable', performance: input.performance },
+          },
+        });
+      }
+      return original(...args);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+    await user.type(screen.getByRole('searchbox'), 'Sheepfarmers daughter');
+    const launch = await screen.findByRole('button', { name: 'Request a recording' });
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/recording-requests')).toBe(false);
+    await user.click(launch);
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    expect(title).toHaveValue('Sheepfarmers daughter');
+    await user.clear(title);
+    await user.type(title, "Sheepfarmer's Daughter");
+    await user.type(screen.getByRole('textbox', { name: 'Author' }), 'Elizabeth Moon');
+    await user.type(screen.getByRole('textbox', { name: /narrator or production/i }), 'GraphicAudio');
+    await user.click(screen.getByRole('button', { name: 'Save request' }));
+    expect(await screen.findByText('Saved for admin attention.')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/recording-requests', expect.objectContaining({
+      body: JSON.stringify({
+        query: 'Sheepfarmers daughter',
+        title: "Sheepfarmer's Daughter",
+        author: 'Elizabeth Moon',
+        performance: 'GraphicAudio',
+      }),
+    }));
+    await user.click(screen.getByRole('button', { name: /^saved$/i }));
+    expect(await screen.findByText("Sheepfarmer's Daughter")).toBeInTheDocument();
   });
 
   it('keeps the library Play action while late catalog editions arrive in the open book', async () => {

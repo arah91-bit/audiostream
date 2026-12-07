@@ -351,11 +351,26 @@ export type UserPreferencesPatch = Partial<
   >
 >;
 
+export type RecordingRequestDelivery = 'pending' | 'delivered' | 'failed' | 'unavailable';
+
+export interface RecordingRequestInput {
+  query: string;
+  title: string;
+  author: string;
+  performance: string;
+}
+
+export interface RecordingRequest extends RecordingRequestInput {
+  id: string;
+  deliveryStatus: RecordingRequestDelivery;
+}
+
 export interface SavedBook {
   id: string;
   book: CatalogBook;
   isBookmarked: boolean;
   unstartedGrab: GrabJob | null;
+  recordingRequest?: Pick<RecordingRequest, 'id' | 'performance' | 'deliveryStatus'>;
   bookmarkUpdatedAt?: number;
   savedAt: number;
   updatedAt: number;
