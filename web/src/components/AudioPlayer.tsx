@@ -632,9 +632,13 @@ export function AudioPlayer({
     if (native) {
       nativeFinished.current = false;
       const shouldPlay = autoPlay && (canAutoplay?.() ?? true);
-      if (autoPlay && !shouldPlay) onAutoplayBlocked?.();
+      if (autoPlay && !shouldPlay) {
+        onAutoplayBlocked?.();
+        if (!iosListener) return;
+      }
       if (iosListener) iosListener.openSession(session, shouldPlay);
-      else native.openBook(session.libraryItemId, session.title, shouldPlay, !session.sessionId.startsWith('offline-'));
+      else native.openBook(session.libraryItemId, session.title, shouldPlay, !session.sessionId.startsWith('offline-'),
+        canAutoplay && shouldPlay ? JSON.stringify(session) : '');
       native.control(session.libraryItemId, 'speed', speed);
       return;
     }
@@ -815,7 +819,8 @@ export function AudioPlayer({
       setPlaybackError(state.error);
       setGlobalTime(state.position);
       setPlaying(state.playing);
-      if (state.playing) onAudioStarted?.();
+      if (state.autoplayBlocked || state.error) onAutoplayBlocked?.();
+    else if (state.playing) onAudioStarted?.();
       setNeedsTapToPlay(false);
       if (sleepChapter && state.position >= sleepChapter.end - 0.5) {
         native.control(session.libraryItemId, 'pause', 0);

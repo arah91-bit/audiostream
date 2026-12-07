@@ -7,6 +7,7 @@ export interface AndroidPlayback {
   finished: boolean;
   error: string | null;
   session?: PlaybackSession;
+  autoplayBlocked?: boolean;
 }
 
 interface AndroidListener {
@@ -16,7 +17,8 @@ interface AndroidListener {
   changeServer: () => void;
   playback: () => string;
   identity: () => string;
-  openBook: (itemId: string, title: string, autoPlay: boolean, connected: boolean) => void;
+  openBook: (itemId: string, title: string, autoPlay: boolean, connected: boolean, acquisitionSession: string) => void;
+  foreground?: () => boolean;
   control: (itemId: string, command: string, value: number) => void;
 }
 
@@ -34,6 +36,7 @@ declare global {
     AudioStreamIOS?: IOSListener;
     completeAndroidRequest?: (id: number, status: number, body: string) => void;
     handleAndroidBack?: () => boolean;
+    updateAndroidForeground?: (foreground: boolean) => void;
     updateAndroidPlayback?: (state: AndroidPlayback) => void;
   }
 }
@@ -54,6 +57,17 @@ export function readAndroidPlayback(): AndroidPlayback | undefined {
 }
 
 const playbackEvents = new EventTarget();
+const foregroundEvents = new EventTarget();
+
+export function isListenerVisible() {
+  return document.visibilityState === 'visible' && (window.AudioStreamAndroid?.foreground?.() ?? true);
+}
+
+export function subscribeAndroidForeground(listener: (foreground: boolean) => void) {
+  const update = (event: Event) => listener((event as CustomEvent<boolean>).detail);
+  foregroundEvents.addEventListener('foreground', update);
+  return () => foregroundEvents.removeEventListener('foreground', update);
+}
 
 export function subscribeAndroidPlayback(listener: (state: AndroidPlayback) => void) {
   const update = (event: Event) => listener((event as CustomEvent<AndroidPlayback>).detail);
@@ -64,6 +78,8 @@ export function subscribeAndroidPlayback(listener: (state: AndroidPlayback) => v
 let nextRequest = 0;
 const pending = new Map<number, (response: Response) => void>();
 if (nativeListener) {
+  window.updateAndroidForeground = (foreground) =>
+    foregroundEvents.dispatchEvent(new CustomEvent('foreground', { detail: foreground }));
   window.updateAndroidPlayback = (state) => playbackEvents.dispatchEvent(new CustomEvent('playback', { detail: state }));
   window.completeAndroidRequest = (id, status, body) => {
     const callback = pending.get(id);

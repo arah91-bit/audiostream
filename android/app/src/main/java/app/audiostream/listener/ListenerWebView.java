@@ -30,7 +30,7 @@ final class ListenerWebView {
     private static final Set<String> API_ROOTS = Set.of("auth", "version", "home", "browse",
             "search", "library", "items", "covers", "player", "saved", "queue",
             "preferences", "jobs", "sync", "authors", "series", "genres", "narrators",
-            "publishers", "books", "bookmarks");
+            "publishers", "books", "bookmarks", "recording-requests");
     private static final String POLICY = "default-src 'self'; script-src 'self'; "
             + "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             + "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; "
@@ -48,9 +48,12 @@ final class ListenerWebView {
     private final Supplier<PlaybackService> player;
     private volatile String lastPlayback = "";
     private volatile boolean closed;
+    private volatile boolean foreground;
+    private volatile int foregroundEpoch;
 
     ListenerWebView(Activity activity, Pairing server, ListenerLibrary account, String identity, Executor requests,
-                    Runnable signOut, Runnable signIn, Runnable changeServer, Supplier<PlaybackService> player) {
+                    Runnable signOut, Runnable signIn, Runnable changeServer, Supplier<PlaybackService> player,
+                    boolean foreground) {
         this.activity = activity;
         this.account = account;
         this.identity = identity;
@@ -59,6 +62,7 @@ final class ListenerWebView {
         this.signIn = signIn;
         this.changeServer = changeServer;
         this.player = player;
+        this.foreground = foreground;
         origin = Uri.parse("https://" + server.scope(account.listener).substring(0, 40) + ".audiostream.invalid");
         if ((activity.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
@@ -89,6 +93,28 @@ final class ListenerWebView {
 
     WebView view() { return view; }
 
+    void setForeground(boolean visible) {
+        foreground = visible;
+        if (!visible) {
+            foregroundEpoch++;
+            cancelPendingAutoplay(player.get());
+        }
+        if (!closed) view.evaluateJavascript("window.updateAndroidForeground?.(" + visible + ")", null);
+    }
+
+    private void cancelPendingAutoplay(PlaybackService playback) {
+        if (playback == null || !playback.belongsTo(account) || !playback.hasPendingAutoplay()) return;
+        String item = playback.item();
+        lastPlayback = "";
+        playback.stopPlayback();
+        publishBlockedAutoplay(item);
+    }
+
+    private void publishBlockedAutoplay(String item) {
+        view.evaluateJavascript("window.updateAndroidPlayback?.({itemId:" + JSONObject.quote(item)
+                + ",autoplayBlocked:true,playing:false,finished:false,position:0,error:null})", null);
+    }
+
     void updatePlayback() {
         PlaybackService playback = player.get();
         if (closed) return;
@@ -112,6 +138,7 @@ final class ListenerWebView {
     }
 
     void close() {
+        cancelPendingAutoplay(player.get());
         closed = true;
         ServiceWorkerController.getInstance().setServiceWorkerClient(null);
         view.removeJavascriptInterface("AudioStreamAndroid");
@@ -206,11 +233,31 @@ final class ListenerWebView {
 
         @JavascriptInterface public String playback() { return lastPlayback; }
 
-        @JavascriptInterface public void openBook(String itemId, String title, boolean autoPlay, boolean connected) {
+        @JavascriptInterface public boolean foreground() { return foreground; }
+
+        @JavascriptInterface public void openBook(String itemId, String title, boolean autoPlay, boolean connected,
+                                                   String acquisitionSession) {
+            boolean acquisition = !acquisitionSession.isEmpty();
+            boolean requestedInForeground = foreground;
+            int requestedEpoch = foregroundEpoch;
             activity.runOnUiThread(() -> {
+                if (closed || itemId.isEmpty() || itemId.length() > 128) return;
                 PlaybackService playback = player.get();
-                if (!closed && playback != null && !itemId.isEmpty() && itemId.length() <= 128) {
-                    playback.open(account, itemId, title, connected, autoPlay);
+                if (!acquisition) {
+                    if (playback != null) playback.open(account, itemId, title, connected, autoPlay, null);
+                    return;
+                }
+                if (!requestedInForeground || requestedEpoch != foregroundEpoch || !foreground
+                        || playback == null || playback.wantsPlayback()) {
+                    publishBlockedAutoplay(itemId);
+                    return;
+                }
+                try {
+                    JSONObject session = new JSONObject(acquisitionSession);
+                    if (!itemId.equals(session.getString("libraryItemId"))) throw new org.json.JSONException("Wrong item");
+                    playback.open(account, itemId, title, connected, autoPlay, session);
+                } catch (org.json.JSONException failure) {
+                    publishBlockedAutoplay(itemId);
                 }
             });
         }
@@ -223,6 +270,7 @@ final class ListenerWebView {
                 switch (command) {
                     case "play" -> playback.setPlaying(true);
                     case "pause" -> playback.setPlaying(false);
+                    case "cancelAutoplay" -> cancelPendingAutoplay(playback);
                     case "seek" -> { if (Double.isFinite(value)) playback.seek(value, playback.wantsPlayback()); }
                     case "speed" -> playback.setSpeed(value);
                     case "sleep" -> playback.sleepUntil(value);
@@ -239,7 +287,8 @@ final class ListenerWebView {
             requests.execute(() -> {
                 int status = 503;
                 String result = "{\"error\":\"AudioStream network request failed.\"}";
-                if (closed) return;
+                // A Play tap can leave the Activity while its acquisition request is queued.
+                if (closed && !("POST".equals(method) && "/api/jobs/grab".equals(path))) return;
                 try {
                     if ("POST".equals(method) && "/android/download/list".equals(path)) {
                         var assets = new org.json.JSONArray();

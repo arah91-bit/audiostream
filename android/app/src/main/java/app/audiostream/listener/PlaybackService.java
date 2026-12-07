@@ -97,6 +97,7 @@ public final class PlaybackService extends Service {
     private boolean ready;
     private boolean playing;
     private boolean playWhenReady;
+    private boolean pendingAutoplay;
     private boolean finished;
     private float speed = 1;
     private double sleepChapterEnd = -1;
@@ -195,8 +196,12 @@ public final class PlaybackService extends Service {
         else pause();
     }
 
-    void open(ListenerLibrary selected, String item, String title, boolean connected, boolean autoPlay) {
-        if (belongsTo(selected) && item.equals(this.item) && error == null && (connected || local)) {
+    boolean hasPendingAutoplay() { return pendingAutoplay; }
+
+    void open(ListenerLibrary selected, String item, String title, boolean connected, boolean autoPlay,
+              JSONObject acquisitionSession) {
+        if (acquisitionSession == null && belongsTo(selected) && item.equals(this.item)
+                && error == null && (connected || local)) {
             if (connected) refreshProgress(selected);
             if (autoPlay) resume();
             return;
@@ -208,6 +213,7 @@ public final class PlaybackService extends Service {
         this.title = title;
         online = connected;
         playWhenReady = autoPlay;
+        pendingAutoplay = acquisitionSession != null;
         loading = true;
         try {
             startService(new Intent(this, PlaybackService.class));
@@ -221,16 +227,21 @@ public final class PlaybackService extends Service {
         requests.execute(() -> {
             try {
                 JSONObject downloaded = selected.localSession(item);
-                JSONObject next = downloaded;
+                JSONObject next = connected && acquisitionSession != null ? acquisitionSession : downloaded;
                 String winner = null;
                 if (connected) {
                     try {
+                        String pending = selected.progress.pendingPosition(item);
                         winner = selected.progress.flush(item);
+                        if (acquisitionSession != null && pending != null && winner == null) {
+                            // The session was opened before the upload and may have an older position.
+                            winner = selected.progress.localPosition(item);
+                        }
                     } catch (Exception ignored) {
                         // A later reconnect can retry listening progress independently of opening the book.
                     }
                     try {
-                        next = selected.request("POST", "/api/player/" + Uri.encode(item)
+                        if (acquisitionSession == null) next = selected.request("POST", "/api/player/" + Uri.encode(item)
                                 + "/play", null).getJSONObject("session");
                     } catch (IOException failure) {
                         if (downloaded == null) throw failure;
@@ -426,13 +437,15 @@ public final class PlaybackService extends Service {
     private void startIfReady() {
         if (!ready || !playWhenReady || playing || focusInterrupted) return;
         if (!focusGranted && audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            pause();
+            if (pendingAutoplay) fail("Android audio focus is unavailable.");
+            else pause();
             return;
         }
         focusGranted = true;
         player.start();
         applySpeed();
         playing = true;
+        pendingAutoplay = false;
         clock.postDelayed(tick, 1000);
     }
 
@@ -529,6 +542,7 @@ public final class PlaybackService extends Service {
         loading = false;
         playWhenReady = false;
         error = message;
+        pendingAutoplay = false;
         media.setActive(false);
         stopForeground(STOP_FOREGROUND_REMOVE);
         notifications.cancel(NOTIFICATION);
@@ -571,6 +585,7 @@ public final class PlaybackService extends Service {
         item = null;
         title = null;
         session = null;
+        pendingAutoplay = false;
         error = null;
         authenticationFailed = false;
         loading = false;

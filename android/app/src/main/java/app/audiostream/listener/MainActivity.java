@@ -46,6 +46,7 @@ public final class MainActivity extends Activity {
     private int screen;
     private PlaybackService playback;
     private ListenerWebView listenerWeb;
+    private boolean resumed;
     private boolean bound;
     private final Runnable playerChanged = this::publishPlayback;
     private final ServiceConnection connection = new ServiceConnection() {
@@ -255,7 +256,7 @@ public final class MainActivity extends Activity {
     private void showWebListener() {
         screen++;
         String identity = stored.getString(server.scope(account.listener) + "-user", "");
-        listenerWeb = new ListenerWebView(this, server, account, identity, requests, this::logout, this::showLogin, this::showPairing, () -> playback);
+        listenerWeb = new ListenerWebView(this, server, account, identity, requests, this::logout, this::showLogin, this::showPairing, () -> playback, resumed);
         FrameLayout viewport = new FrameLayout(this);
         viewport.addView(listenerWeb.view(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -316,6 +317,18 @@ public final class MainActivity extends Activity {
         super.onStart();
         if (playback != null) playback.setListener(playerChanged);
         publishPlayback();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (listenerWeb != null) listenerWeb.setForeground(true);
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        if (listenerWeb != null) listenerWeb.setForeground(false);
+        super.onPause();
     }
 
     @Override protected void onDestroy() {

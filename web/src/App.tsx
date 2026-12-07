@@ -1,4 +1,4 @@
-import { nativeListener, fetchForListener, readAndroidIdentity, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from './androidListener';
+import { isListenerVisible, subscribeAndroidForeground, nativeListener, fetchForListener, readAndroidIdentity, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from './androidListener';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
@@ -366,7 +366,7 @@ function ListenerApp({
   const playerControls = useRef<AudioPlayerControls>(null);
   const closingWebPlayback = useRef<Promise<void> | null>(null);
   const activeWebSession = useRef<PlaybackSession | null>(null);
-  const webPlayRequest = useRef<Promise<boolean | undefined> | null>(null);
+  const playRequest = useRef<Promise<boolean | undefined> | null>(null);
   const [playbackState, setPlaybackState] = useState<ActivePlaybackState>({
     playing: false,
     globalTime: 0,
@@ -378,7 +378,7 @@ function ListenerApp({
   const grabIntent = useRef<GrabIntent | null>(null);
   const acquisitionPlayback = useRef<{ sessionId: string; acquisition: NonNullable<PlaybackOptions['acquisition']> } | null>(null);
   const playingRef = useRef(false);
-  const [foreground, setForeground] = useState(() => document.visibilityState === 'visible');
+  const [foreground, setForeground] = useState(isListenerVisible);
   const [readyNotice, setReadyNotice] = useState<SavedBook | null>(null);
   const readyNoticeAttempts = useRef(new Set<string>());
   const claimingReadyNotice = useRef(false);
@@ -818,15 +818,23 @@ function ListenerApp({
     searchNextOffset,
   ]);
 
+  function cancelGrabAutoplay() {
+    grabIntent.current = null;
+    const pending = acquisitionPlayback.current;
+    if (pending?.acquisition.job.libraryItemId) {
+      window.AudioStreamAndroid?.control(pending.acquisition.job.libraryItemId, 'cancelAutoplay', 0);
+    }
+  }
+
   useEffect(() => {
     let disposed = false;
     function handleVisibility() {
-      const visible = document.visibilityState === 'visible';
-      setForeground(visible);
+      const visible = isListenerVisible();
       if (!visible) {
-        grabIntent.current = null;
+        leaveForeground();
         return;
       }
+      setForeground(true);
       if (needsSignIn || !navigator.onLine) return;
       const previous = savedItemsRef.current;
       void api.getSaved().then(({ items }) => {
@@ -846,7 +854,7 @@ function ListenerApp({
       }).catch(() => {});
     }
     function leaveForeground() {
-      grabIntent.current = null;
+      cancelGrabAutoplay();
       setForeground(false);
     }
     document.addEventListener('visibilitychange', handleVisibility);
@@ -854,6 +862,10 @@ function ListenerApp({
     window.addEventListener('pageshow', handleVisibility);
     window.addEventListener('blur', leaveForeground);
     window.addEventListener('focus', handleVisibility);
+    const unsubscribeForeground = subscribeAndroidForeground((visible) => {
+      if (visible) handleVisibility();
+      else leaveForeground();
+    });
     return () => {
       disposed = true;
       document.removeEventListener('visibilitychange', handleVisibility);
@@ -861,6 +873,7 @@ function ListenerApp({
       window.removeEventListener('pageshow', handleVisibility);
       window.removeEventListener('blur', leaveForeground);
       window.removeEventListener('focus', handleVisibility);
+      unsubscribeForeground();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsSignIn, withoutDismissedGrabs]);
@@ -898,6 +911,7 @@ function ListenerApp({
 
   useEffect(() => {
     const goBack = () => {
+      cancelGrabAutoplay();
       if (selectedBookRef.current) {
         setSelectedBook(null);
       } else if (playerExpandedRef.current) {
@@ -1081,7 +1095,11 @@ function ListenerApp({
     };
     const current = readAndroidPlayback();
     if (current) restore(current);
-    return subscribeAndroidPlayback(restore);
+    return subscribeAndroidPlayback((state) => {
+      // An event queued before Android stopped the service can arrive after the player closes.
+      const current = window.AudioStreamAndroid ? readAndroidPlayback() : state;
+      if (current) restore(current);
+    });
   }, [user, session]);
 
   async function closeUnstartedWebSession(playback: PlaybackSession) {
@@ -1113,20 +1131,18 @@ function ListenerApp({
     book?: CatalogBook | null,
     options?: PlaybackOptions
   ): Promise<boolean | undefined> {
-    if (!options?.acquisition) grabIntent.current = null;
+    if (!options?.acquisition) cancelGrabAutoplay();
     const canStart = options?.acquisition?.canAutoplay ?? (() => true);
-    if (nativeListener) return canStart() ? startPlayback(itemId, book, options, canStart) : Promise.resolve(undefined);
-
     // Wait for any superseded request to close the session it opened.
-    const previous = webPlayRequest.current;
+    const previous = playRequest.current;
     const request: Promise<boolean | undefined> = Promise.resolve(previous)
       .then(() => current() ? startPlayback(itemId, book, options, current) : undefined);
-    webPlayRequest.current = request;
+    playRequest.current = request;
     function current() {
-      return webPlayRequest.current === request && canStart();
+      return playRequest.current === request && canStart();
     }
     return request.finally(() => {
-      if (webPlayRequest.current === request) webPlayRequest.current = null;
+      if (playRequest.current === request) playRequest.current = null;
     });
   }
 
@@ -1751,8 +1767,8 @@ function ListenerApp({
   }
 
   function beginGrabIntent(book: CatalogBook, requested: boolean): GrabIntent | undefined {
-    if (!requested || document.visibilityState !== 'visible' || selectedBookRef.current?.id !== book.id ||
-        playingRef.current || webPlayRequest.current) return;
+    if (!requested || !isListenerVisible() || selectedBookRef.current?.id !== book.id ||
+        playingRef.current || playRequest.current) return;
     const intent = { bookId: book.id };
     grabIntent.current = intent;
     return intent;
@@ -1769,13 +1785,13 @@ function ListenerApp({
   ) {
     const background = options?.background ?? false;
 
-    if (typeof EventSource === 'undefined') return;
+    const useEventSource = !window.AudioStreamAndroid && typeof EventSource !== 'undefined';
     const previous = grabWatchers.current.get(job.id);
     if (background && previous) return;
     previous?.();
-    const es = new EventSource(`/api/jobs/${encodeURIComponent(job.id)}/events`, {
+    const es = useEventSource ? new EventSource(`/api/jobs/${encodeURIComponent(job.id)}/events`, {
       withCredentials: true,
-    });
+    }) : null;
 
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -1790,7 +1806,7 @@ function ListenerApp({
       }
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnlinePoll);
-      es.close();
+      es?.close();
       if (grabWatchers.current.get(job.id) === cleanup) grabWatchers.current.delete(job.id);
     };
 
@@ -1830,7 +1846,7 @@ function ListenerApp({
         const intent = options?.intent;
         const canAutoplay = () => Boolean(
           intent && grabIntent.current === intent && intent.bookId === targetBook.id &&
-          document.visibilityState === 'visible'
+          isListenerVisible()
         );
         if (intent && canAutoplay() && !playingRef.current) {
           void playLibraryItem(resolvedId, targetBook, {
@@ -1880,7 +1896,7 @@ function ListenerApp({
     };
 
     function handleVisibility() {
-      if (document.visibilityState === 'visible') {
+      if (isListenerVisible()) {
         void pollOnce();
       }
     }
@@ -1894,17 +1910,16 @@ function ListenerApp({
 
     grabWatchers.current.set(job.id, cleanup);
 
-    es.onmessage = (ev) => {
-      const updated = JSON.parse(ev.data) as GrabJob;
-      applyGrabUpdate(updated);
-    };
+    if (es) {
+      es.onmessage = (ev) => applyGrabUpdate(JSON.parse(ev.data) as GrabJob);
+      es.onerror = () => {
+        es.close();
+        ensureFallbackPolling();
+      };
+    }
 
     if (job.status === 'ready' || job.status === 'failed') applyGrabUpdate(job);
-
-    es.onerror = () => {
-      es.close();
-      ensureFallbackPolling();
-    };
+    else if (!es) ensureFallbackPolling();
   }
 
   async function handleGrabEdition(
@@ -1951,7 +1966,7 @@ function ListenerApp({
       if (intent && grabIntent.current === intent) grabIntent.current = null;
       if (background) {
         preGrabbedBookIdsRef.current.delete(targetBook.id);
-      } else {
+      } else if (selectedBookRef.current?.id === targetBook.id && (!intent || grabIntent.current === null)) {
         setActiveGrab({
           id: 'error',
           title,
@@ -2433,11 +2448,24 @@ function ListenerApp({
           autoPlay={sessionAutoPlay}
           preferences={preferences}
           expanded={playerExpanded}
-          onExpandedChange={setPlayerExpanded}
+          onExpandedChange={(expanded) => {
+            if (!expanded && acquisitionPlayback.current?.sessionId === session.sessionId) {
+              cancelGrabAutoplay();
+            }
+            setPlayerExpanded(expanded);
+          }}
           canAutoplay={acquisitionPlayback.current?.sessionId === session.sessionId
             ? acquisitionPlayback.current.acquisition.canAutoplay
             : undefined}
-          onAutoplayBlocked={() => settleAcquisitionPlayback(session.sessionId, false)}
+          onAutoplayBlocked={() => {
+            const pending = acquisitionPlayback.current?.sessionId === session.sessionId;
+            settleAcquisitionPlayback(session.sessionId, false);
+            if (pending && window.AudioStreamAndroid) {
+              void closeUnstartedWebSession(session);
+              setSession(null);
+              setPlayerExpanded(false);
+            }
+          }}
           onAudioStarted={() => settleAcquisitionPlayback(session.sessionId, true)}
           onPlaybackStateChange={handlePlaybackStateChange}
           queue={queue}
