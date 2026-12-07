@@ -8,6 +8,7 @@ export interface AndroidPlayback {
   error: string | null;
   session?: PlaybackSession;
   autoplayBlocked?: boolean;
+  started?: boolean;
 }
 
 interface AndroidListener {
@@ -23,7 +24,7 @@ interface AndroidListener {
 }
 
 interface IOSListener extends AndroidListener {
-  openSession: (session: PlaybackSession, autoPlay: boolean) => void;
+  openSession: (session: PlaybackSession, autoPlay: boolean, acquisition: boolean) => void;
   abort: (id: number) => void;
   readOfflineValue: (key: string) => string | null;
   rememberOfflineValue: (key: string, value: string) => void;
@@ -60,7 +61,7 @@ const playbackEvents = new EventTarget();
 const foregroundEvents = new EventTarget();
 
 export function isListenerVisible() {
-  return document.visibilityState === 'visible' && (window.AudioStreamAndroid?.foreground?.() ?? true);
+  return document.visibilityState === 'visible' && (nativeListener?.foreground?.() ?? true);
 }
 
 export function subscribeAndroidForeground(listener: (foreground: boolean) => void) {

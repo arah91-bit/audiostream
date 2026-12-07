@@ -36,6 +36,8 @@ final class Player {
     private var duration: Double = 0
     private var speed: Float = 1
     private var wantsPlay = false
+    private var acquisitionAutoplayPending = false
+    private var started = false
     private var finished = false
     private var failure: String?
     private var sleepAt: Date?
@@ -56,11 +58,11 @@ final class Player {
         playbackObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, change in
             if Thread.isMainThread {
                 MainActor.assumeIsolated { self?.updateListening(status: change.newValue) }
-                Task { @MainActor in self?.updateNowPlaying() }
+                Task { @MainActor in self?.publish() }
             } else {
                 Task { @MainActor in
                     self?.updateListening()
-                    self?.updateNowPlaying()
+                    self?.publish()
                 }
             }
         }
@@ -90,15 +92,24 @@ final class Player {
     var state: [String: Any]? {
         guard let itemID, let session else { return nil }
         return ["itemId": itemID, "position": position, "playing": wantsPlay && failure == nil,
-                "finished": finished, "error": failure as Any? ?? NSNull(), "session": session]
+                "started": started, "finished": finished, "error": failure as Any? ?? NSNull(), "session": session]
     }
 
-    func open(_ manifest: [String: Any], autoPlay: Bool) {
-        guard let id = manifest["libraryItemId"] as? String,
-              let tracks = manifest["tracks"] as? [[String: Any]], !tracks.isEmpty,
-              let duration = manifest["duration"] as? Double, duration.isFinite, duration > 0 else { return }
+    func open(_ manifest: [String: Any], autoPlay: Bool, acquisition: Bool, foreground: Bool) {
+        guard let id = manifest["libraryItemId"] as? String else { return }
+        guard let tracks = manifest["tracks"] as? [[String: Any]], !tracks.isEmpty,
+              let duration = manifest["duration"] as? Double, duration.isFinite, duration > 0,
+              !acquisition || (autoPlay && foreground && !wantsPlay && !resumeAfterInterruption) else {
+            if acquisition {
+                onChange?(["itemId": id, "position": manifest["currentTime"] as? Double ?? 0, "playing": false,
+                           "started": false, "finished": false, "error": NSNull(), "session": manifest,
+                           "autoplayBlocked": true])
+            }
+            return
+        }
         if session?["sessionId"] as? String == manifest["sessionId"] as? String && itemID == id { return }
         stop()
+        acquisitionAutoplayPending = acquisition
         itemID = id
         session = manifest
         self.tracks = tracks
@@ -138,7 +149,11 @@ final class Player {
             resumeAfterInterruption = false
             play()
         case "pause":
+            if cancelAcquisitionAutoplay() { return }
             pause()
+        case "cancelAutoplay":
+            cancelAcquisitionAutoplay()
+            return
         case "seek":
             if value.isFinite {
                 seek(value)
@@ -157,8 +172,21 @@ final class Player {
         publish()
     }
 
+    @discardableResult
+    func cancelAcquisitionAutoplay() -> Bool {
+        updateListening()
+        guard acquisitionAutoplayPending, var blocked = state else { return false }
+        blocked["playing"] = false
+        blocked["autoplayBlocked"] = true
+        stop()
+        onChange?(blocked)
+        return true
+    }
+
     func stop() {
         pause()
+        acquisitionAutoplayPending = false
+        started = false
         operation += 1
         artworkTask?.cancel()
         artworkTask = nil
@@ -318,6 +346,7 @@ final class Player {
                       AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
                 Task { @MainActor in
                     guard let self, self.wantsPlay || self.resumeAfterInterruption else { return }
+                    if self.cancelAcquisitionAutoplay() { return }
                     self.pause()
                     self.publish()
                 }
@@ -328,6 +357,7 @@ final class Player {
     private func handleInterruption(_ type: AVAudioSession.InterruptionType, shouldResume: Bool) {
         switch type {
         case .began:
+            if cancelAcquisitionAutoplay() { return }
             guard !interrupted, audioActive || wantsPlay else { return }
             listening.setAudible(false)
             interrupted = true
@@ -387,8 +417,13 @@ final class Player {
 
     private func updateListening(status: AVPlayer.TimeControlStatus? = nil) {
         let status = status ?? player.timeControlStatus
-        listening.setAudible(wantsPlay && !interrupted && !finished && failure == nil
-                            && seekTarget == nil && status == .playing)
+        let audible = wantsPlay && !interrupted && !finished && failure == nil
+            && seekTarget == nil && status == .playing
+        if audible {
+            started = true
+            acquisitionAutoplayPending = false
+        }
+        listening.setAudible(audible)
     }
 
     private func updateNowPlaying() {
@@ -475,6 +510,7 @@ final class Player {
     }
 
     private func publish() {
+        if failure != nil && cancelAcquisitionAutoplay() { return }
         updateNowPlaying()
         if let state { onChange?(state) }
     }

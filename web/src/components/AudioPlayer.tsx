@@ -192,6 +192,7 @@ export function AudioPlayer({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const native = nativeListener;
   const nativeFinished = useRef(false);
+  const iosStarted = useRef(false);
   const updateNative = useRef<(state: AndroidPlayback) => void>(() => {});
   const minimizeButton = useRef<HTMLButtonElement>(null);
   const miniLauncher = useRef<HTMLButtonElement>(null);
@@ -631,12 +632,13 @@ export function AudioPlayer({
     setPlaybackError(null);
     if (native) {
       nativeFinished.current = false;
+      iosStarted.current = false;
       const shouldPlay = autoPlay && (canAutoplay?.() ?? true);
       if (autoPlay && !shouldPlay) {
         onAutoplayBlocked?.();
-        if (!iosListener) return;
+        return;
       }
-      if (iosListener) iosListener.openSession(session, shouldPlay);
+      if (iosListener) iosListener.openSession(session, shouldPlay, Boolean(canAutoplay && shouldPlay));
       else native.openBook(session.libraryItemId, session.title, shouldPlay, !session.sessionId.startsWith('offline-'),
         canAutoplay && shouldPlay ? JSON.stringify(session) : '');
       native.control(session.libraryItemId, 'speed', speed);
@@ -814,27 +816,31 @@ export function AudioPlayer({
   }, [sleepUntilMs, native, session.libraryItemId]);
 
   updateNative.current = (state) => {
-      if (!native) return;
-      if (state.itemId !== session.libraryItemId) return;
-      setPlaybackError(state.error);
-      setGlobalTime(state.position);
-      setPlaying(state.playing);
-      if (state.autoplayBlocked || state.error) onAutoplayBlocked?.();
-    else if (state.playing) onAudioStarted?.();
-      setNeedsTapToPlay(false);
-      if (sleepChapter && state.position >= sleepChapter.end - 0.5) {
-        native.control(session.libraryItemId, 'pause', 0);
-        setSleepChapter(null);
-      }
-      const remaining = session.duration - state.position;
-      if (!state.finished && session.duration > 0 && (
-        state.position / session.duration >= 0.9 || (session.duration > 900 && remaining <= 900)
-      )) onNearEnd?.({ globalTime: state.position, duration: session.duration });
-      if (state.finished && !nativeFinished.current) {
-        nativeFinished.current = true;
-        onBookEnded?.();
-      } else if (!state.finished) nativeFinished.current = false;
-    };
+    if (!native || state.itemId !== session.libraryItemId) return;
+    if (iosListener && state.session?.sessionId !== session.sessionId) return;
+    setPlaybackError(state.error);
+    setGlobalTime(state.position);
+    setPlaying(state.playing);
+    if (state.autoplayBlocked || (state.error && !state.started)) {
+      onAutoplayBlocked?.();
+    } else if (iosListener ? state.started && !iosStarted.current : state.playing) {
+      iosStarted.current = true;
+      onAudioStarted?.();
+    }
+    setNeedsTapToPlay(false);
+    if (sleepChapter && state.position >= sleepChapter.end - 0.5) {
+      native.control(session.libraryItemId, 'pause', 0);
+      setSleepChapter(null);
+    }
+    const remaining = session.duration - state.position;
+    if (!state.finished && session.duration > 0 && (
+      state.position / session.duration >= 0.9 || (session.duration > 900 && remaining <= 900)
+    )) onNearEnd?.({ globalTime: state.position, duration: session.duration });
+    if (state.finished && !nativeFinished.current) {
+      nativeFinished.current = true;
+      onBookEnded?.();
+    } else if (!state.finished) nativeFinished.current = false;
+  };
   useEffect(() => {
     if (!native) return;
     const current = readAndroidPlayback();

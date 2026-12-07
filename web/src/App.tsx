@@ -328,7 +328,7 @@ function ListenerApp({
   } | null>(null);
   const selectedBook = bookDetail?.book ?? null;
   function setSelectedBook(book: CatalogBook | null, launcher?: HTMLButtonElement) {
-    grabIntent.current = null;
+    cancelGrabAutoplay();
     setBookDetail(book ? { book, launcher } : null);
   }
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
@@ -822,7 +822,7 @@ function ListenerApp({
     grabIntent.current = null;
     const pending = acquisitionPlayback.current;
     if (pending?.acquisition.job.libraryItemId) {
-      window.AudioStreamAndroid?.control(pending.acquisition.job.libraryItemId, 'cancelAutoplay', 0);
+      nativeListener?.control(pending.acquisition.job.libraryItemId, 'cancelAutoplay', 0);
     }
   }
 
@@ -1785,7 +1785,7 @@ function ListenerApp({
   ) {
     const background = options?.background ?? false;
 
-    const useEventSource = !window.AudioStreamAndroid && typeof EventSource !== 'undefined';
+    const useEventSource = !nativeListener && typeof EventSource !== 'undefined';
     const previous = grabWatchers.current.get(job.id);
     if (background && previous) return;
     previous?.();
@@ -1806,6 +1806,7 @@ function ListenerApp({
       }
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnlinePoll);
+      unsubscribeForeground();
       es?.close();
       if (grabWatchers.current.get(job.id) === cleanup) grabWatchers.current.delete(job.id);
     };
@@ -1907,6 +1908,7 @@ function ListenerApp({
 
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('online', handleOnlinePoll);
+    const unsubscribeForeground = subscribeAndroidForeground(handleVisibility);
 
     grabWatchers.current.set(job.id, cleanup);
 
@@ -2114,7 +2116,7 @@ function ListenerApp({
   }
 
   function handleSelectTab(tab: NavTab) {
-    grabIntent.current = null;
+    cancelGrabAutoplay();
     setCatalogView(null);
     setActiveTab(tab);
   }
@@ -2375,7 +2377,7 @@ function ListenerApp({
           activeGrab={activeGrab}
           readyNotice={readyNotice?.id === selectedBook.id ? readyNoticeControls : undefined}
           onClose={() => setSelectedBook(null)}
-          onSelectEdition={() => { grabIntent.current = null; }}
+          onSelectEdition={cancelGrabAutoplay}
           onPlayLibraryItem={(id) => {
             if (selectedQueueItem) {
               handlePlayQueueItem(selectedQueueItem, { libraryItemId: id });
@@ -2460,7 +2462,7 @@ function ListenerApp({
           onAutoplayBlocked={() => {
             const pending = acquisitionPlayback.current?.sessionId === session.sessionId;
             settleAcquisitionPlayback(session.sessionId, false);
-            if (pending && window.AudioStreamAndroid) {
+            if (pending && nativeListener) {
               void closeUnstartedWebSession(session);
               setSession(null);
               setPlayerExpanded(false);
@@ -2499,9 +2501,12 @@ function ListenerApp({
           onClose={() => {
             grabIntent.current = null;
             playingRef.current = false;
+            const pending = acquisitionPlayback.current?.sessionId === session.sessionId;
             settleAcquisitionPlayback(session.sessionId, false);
-            if (nativeListener) nativeListener.control(session.libraryItemId, 'stop', 0);
-            else void closeWebPlayback();
+            if (nativeListener) {
+              nativeListener.control(session.libraryItemId, 'stop', 0);
+              if (pending) void closeUnstartedWebSession(session);
+            } else void closeWebPlayback();
             setSession(null);
             setPlayerExpanded(false);
           }}

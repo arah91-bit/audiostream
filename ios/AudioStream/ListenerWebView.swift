@@ -15,6 +15,7 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
     private let actions: [String: () -> Void]
     private let validateIdentity: ([String: Any]) -> Bool
     private var closed = false
+    private var foreground: Bool
     private var schemeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var bridgeTasks: [Int: Task<Void, Never>] = [:]
     private static let scheme = "audiostream-ui"
@@ -27,9 +28,10 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; " +
         "img-src 'self' data: blob: https:; connect-src 'self'; frame-src 'none'; base-uri 'none'; form-action 'none'"
 
-    init(client: ServerClient, identity: [String: Any], actions: [String: () -> Void],
+    init(client: ServerClient, identity: [String: Any], foreground: Bool, actions: [String: () -> Void],
          validateIdentity: @escaping ([String: Any]) -> Bool) {
         self.client = client
+        self.foreground = foreground
         self.actions = actions
         self.validateIdentity = validateIdentity
         let listener = identity["id"] as? String ?? ""
@@ -57,7 +59,7 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         super.init()
         proxy.owner = self
         controller.add(self, name: "listener")
-        controller.addUserScript(WKUserScript(source: Self.bootstrap(identity, offline.values), injectionTime: .atDocumentStart,
+        controller.addUserScript(WKUserScript(source: Self.bootstrap(identity, offline.values, foreground: foreground), injectionTime: .atDocumentStart,
                                             forMainFrameOnly: true))
         view.navigationDelegate = self
         view.isOpaque = false
@@ -65,6 +67,18 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         view.scrollView.contentInsetAdjustmentBehavior = .never
         player.onChange = { [weak self] state in self?.evaluate("window.updateIOSPlayback", args: [state]) }
         view.load(URLRequest(url: origin))
+    }
+
+    func setForeground(_ active: Bool) {
+        guard foreground != active else { return }
+        foreground = active
+        evaluate("window.updateIOSForeground", args: [active])
+        if active {
+            player.refresh()
+        } else {
+            player.cancelAcquisitionAutoplay()
+            player.checkpointPosition()
+        }
     }
 
     func close() {
@@ -90,6 +104,10 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         decisionHandler(action.targetFrame?.isMainFrame == true && action.request.url == origin ? .allow : .cancel)
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        evaluate("window.updateIOSForeground", args: [foreground])
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard !closed, message.frameInfo.isMainFrame, message.frameInfo.request.url == origin,
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
@@ -97,7 +115,9 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         switch action {
         case "open":
             if let session = body["session"] as? [String: Any] {
-                player.open(session, autoPlay: body["autoPlay"] as? Bool == true)
+                let acquisition = body["acquisition"] as? Bool == true
+                player.open(session, autoPlay: body["autoPlay"] as? Bool == true,
+                            acquisition: acquisition, foreground: foreground)
             }
         case "control":
             if let id = body["item"] as? String, let command = body["command"] as? String {
@@ -254,7 +274,7 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         }
     }
 
-    private static func bootstrap(_ identity: [String: Any], _ offline: [String: String]) -> String {
+    private static func bootstrap(_ identity: [String: Any], _ offline: [String: String], foreground: Bool) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: [identity, offline])) ?? Data("[]".utf8)
         let json = String(decoding: data, as: UTF8.self)
         return """
@@ -263,8 +283,14 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
           const [user, values = {}] = \(json);
           const identity = JSON.stringify(user);
           let playback = "";
+          let foreground = \(foreground ? "true" : "false");
+          window.updateIOSForeground = (active) => {
+            foreground = active;
+            window.updateAndroidForeground?.(active);
+          };
           window.updateIOSPlayback = (state) => {
-            playback = JSON.stringify(state);
+            if (!state.autoplayBlocked) playback = JSON.stringify(state);
+            else if (playback && JSON.parse(playback).session.sessionId === state.session.sessionId) playback = "";
             window.updateAndroidPlayback?.(state);
           };
           window.AudioStreamIOS = {
@@ -277,12 +303,13 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
               send("writeOfflineValue", {key, value});
             },
             identity: () => identity,
+            foreground: () => foreground,
             playback: () => playback,
             signOut: () => send("signOut"),
             signIn: () => send("signIn"),
             changeServer: () => send("changeServer"),
             openBook: () => {},
-            openSession: (session, autoPlay) => send("open", {session, autoPlay}),
+            openSession: (session, autoPlay, acquisition) => send("open", {session, autoPlay, acquisition}),
             control: (item, command, value) => {
               if (command === "stop") playback = "";
               send("control", {item, command, value});
