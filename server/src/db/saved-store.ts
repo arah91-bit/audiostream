@@ -172,30 +172,11 @@ export class SavedStore {
     if (!acceptsBookmark && !acceptsSnapshot) return;
 
     const isBookmarked = acceptsBookmark || existing?.isBookmarked === true;
-    const existingGrab = existing?.unstartedGrab ?? null;
-    let incomingGrab = acceptsSnapshot ? item.unstartedGrab : null;
-    if (incomingGrab) {
-      const dismissed = this.db.prepare(
-        'SELECT 1 FROM dismissed_grabs WHERE user_id = ? AND book_id IN (?, ?) AND job_id = ?'
-      ).get(userId, item.id, tombstoneId, incomingGrab.id);
-      if (dismissed) {
-        if (!isBookmarked) return;
-        incomingGrab = null;
-      }
-    }
-
-    // Never regress a server-resolved 'ready' grab back to a non-terminal client snapshot
-    const preserveReadyGrab =
-      existingGrab?.status === 'ready' &&
-      Boolean(existingGrab.libraryItemId) &&
-      incomingGrab !== null &&
-      incomingGrab.status !== 'ready';
-
-    const effectiveGrab = preserveReadyGrab
-      ? existingGrab
-      : (incomingGrab ?? existingGrab);
+    // A client can sync its bookmark and dismissal, but only Play can create a
+    // subscription to a server-owned acquisition job.
+    const effectiveGrab = existing?.unstartedGrab ?? null;
     if (!isBookmarked && !effectiveGrab) return;
-    const book = acceptsSnapshot || !existing ? item.book : existing.book;
+    const book = existing && (effectiveGrab || !acceptsSnapshot) ? existing.book : item.book;
     const effectiveBook = applyReadyGrabToBook(book, effectiveGrab);
 
     this.db

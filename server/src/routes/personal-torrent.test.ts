@@ -356,7 +356,14 @@ it('continues a clean personal and public miss through the exact Spokarr ASIN on
   const authorized = vi.fn(async (token: string, id: string) => {
     expect(id).toBe('imported-item');
     if (token !== 'listener') throw new Error('Audiobookshelf denied access');
-    return {};
+    return {
+      id, asin,
+      session: {
+        narratorName: 'Fixture Narrator', duration: 3600,
+        tracks: [{ index: 1, ino: 'track-1', startOffset: 0, duration: 3600 }],
+        chapters: [{ id: 1, start: 0, end: 3600, title: 'Chapter 1' }],
+      },
+    };
   });
   const mount = { stagingDirectory: root, targetDirectory: root, absTargetDirectory: '/books' };
   const options = {
@@ -367,7 +374,7 @@ it('continues a clean personal and public miss through the exact Spokarr ASIN on
       absApiKey: 'import-key', torboxApiKey: 'account-key', publicProwlarrUrl: 'http://public.test',
       publicProwlarrApiKey: 'public-key', publicProwlarrIndexerIds: '4',
     },
-    abs: { searchLibrary: async () => [], getDownloadSession: authorized } as unknown as AbsClient,
+    abs: { searchLibrary: async () => [], getAudioManifest: authorized } as unknown as AbsClient,
     spokarr,
     grabPollIntervalMs: 20,
   };

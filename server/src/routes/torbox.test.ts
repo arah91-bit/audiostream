@@ -20,7 +20,10 @@ it('uses a complete account recording only on Play and only exposes the verified
     torboxImport: { stagingDirectory, targetDirectory, absTargetDirectory: '/books' },
   };
   const options = {
-    config, initialInstallationSettings: { absApiKey: 'import-key', torboxApiKey: 'account-key' },
+    config, initialInstallationSettings: {
+      absApiKey: 'import-key', torboxApiKey: 'account-key',
+      spokarrUrl: 'http://metadata.test', spokarrAdminUser: 'admin', spokarrAdminPass: 'pass',
+    },
     grabPollIntervalMs: 20,
   };
   const session = (id: string) => ({ cookie: `${SESSION_COOKIE_NAME}=${sealSession({
@@ -42,6 +45,7 @@ it('uses a complete account recording only on Play and only exposes the verified
     '-f', 'mp3', 'pipe:1',
   ]);
   const downloads: number[] = [];
+  let verified = false;
   let accountLookups = 0;
   let scans = 0;
   let complete = false;
@@ -52,6 +56,21 @@ it('uses a complete account recording only on Play and only exposes the verified
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     const auth = new Headers(init?.headers).get('Authorization');
+    if (url.hostname === 'metadata.test') {
+      if (url.pathname === '/api/auth/login') {
+        return new Response('{}', { headers: { 'set-cookie': 'spokarr_session=fixture' } });
+      }
+      const asin = url.pathname.split('/').at(-1)!;
+      const index = edition.asins.indexOf(asin);
+      if (verified && index >= 0) {
+        return Response.json({
+          asin, title: `${edition.title} (Part ${index + 1} of 2)`,
+          authors: book.authors, narrators: edition.narrators, publisher: 'GraphicAudio',
+          abridged: false, language: 'english',
+        });
+      }
+      return new Response('[]', { status: 404 });
+    }
     if (url.hostname === 'api.torbox.app') {
       expect(init?.method ?? 'GET').toBe('GET');
       if (url.pathname.endsWith('/mylist')) {
@@ -122,8 +141,10 @@ it('uses a complete account recording only on Play and only exposes the verified
     const missing = (await play(session('missing'))).json().job;
     await vi.waitFor(async () => expect((await readJob(missing.id, session('missing'))).json().job.status).toBe('failed'));
     expect(downloads).toEqual([]);
+    expect(accountLookups).toBe(0);
     expect(await readdir(targetDirectory)).toEqual([]);
 
+    verified = true;
     completeAccountCopy = true;
     const truncated = (await play(listener)).json().job;
     await vi.waitFor(async () => expect((await readJob(truncated.id)).json().job.status).toBe('failed'));

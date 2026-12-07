@@ -95,3 +95,53 @@ it('combines and separates explicit recordings across restarts and listeners wit
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('applies explicit recording corrections to Browse and Home shelves without moving unrelated cards', async () => {
+  const recordings = [
+    { asin: 'B000RIVER1', title: 'North River', authors: ['Writer'] },
+    { asin: 'B000RIVER3', title: 'River of Ice', authors: ['Another Writer'] },
+    { asin: 'B000RIVER2', title: 'The Northern River', authors: ['Writer'] },
+  ];
+  const spokarr = {
+    search: async () => recordings,
+    discover: async () => [{ id: 'shelf', title: 'Shelf', items: recordings }],
+  } as unknown as SpokarrClient;
+  const abs = {
+    sessionIsAdmin: async () => true,
+    searchLibrary: async () => [],
+    getLibraryItems: async () => [],
+    getMeProgress: async () => new Map(),
+    getHomeShelves: async () => ({ continueListening: [] }),
+  } as unknown as AbsClient;
+  const app = await buildApp({ abs, spokarr, config });
+  const owner = headers('owner', 'admin');
+  const listener = headers('listener');
+  const shelf = async (url: string) => {
+    const response = await app.inject({ url, headers: listener });
+    expect(response.statusCode).toBe(200);
+    const payload = response.json();
+    return (payload.sections?.[0]?.items ?? payload.discoverRows?.[0]?.items ?? payload.items) as CatalogBook[];
+  };
+  const recordingIds = (book: CatalogBook) => book.editions.map(({ primaryAsin }) => primaryAsin).sort();
+  const urls = ['/api/browse', '/api/home', '/api/browse/categories/fantasy'];
+  try {
+    for (const url of urls) {
+      expect((await shelf(url)).map(recordingIds)).toEqual(recordings.map(({ asin }) => [asin]));
+    }
+    const preview = (await app.inject({ url: '/api/owner/grouping?q=River', headers: owner })).json<{ items: GroupingBook[] }>().items;
+    const keys = (asin: string) => preview.flatMap(({ recordings }) => recordings)
+      .find(({ edition }) => edition.primaryAsin === asin)!.keys;
+    const response = await app.inject({
+      method: 'POST', url: '/api/owner/grouping', headers: owner,
+      payload: { operation: 'combine', left: keys('B000RIVER1'), right: keys('B000RIVER2') },
+    });
+    expect(response.statusCode).toBe(200);
+    for (const url of urls) {
+      expect((await shelf(url)).map(recordingIds)).toEqual([
+        ['B000RIVER1', 'B000RIVER2'], ['B000RIVER3'],
+      ]);
+    }
+  } finally {
+    await app.close();
+  }
+});

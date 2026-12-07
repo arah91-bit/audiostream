@@ -9,6 +9,17 @@ import { openDatabase } from '../db/sqlite.js';
 import { SavedStore } from '../db/saved-store.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
 
+function fixtureManifest(_token: string, id: string) {
+  return {
+    id, asin: 'B003ZWFO7E',
+    session: {
+      duration: 3600,
+      tracks: [{ index: 1, ino: 'track-1', startOffset: 0, duration: 3600 }],
+      chapters: [{ id: 1, start: 0, end: 3600, title: 'Chapter 1' }],
+    },
+  };
+}
+
 function makeTestConfig(): AppConfig {
   return {
     port: 0,
@@ -161,6 +172,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
         pollCount += 1;
         if (pollCount === 1) {
           return {
+            asin: 'B003ZWFO7E',
             request: {
               id: 101,
               asin: 'B003ZWFO7E',
@@ -172,6 +184,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
           };
         }
         return {
+          asin: 'B003ZWFO7E',
           request: {
             id: 101,
             asin: 'B003ZWFO7E',
@@ -186,7 +199,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     } as unknown as SpokarrClient;
 
     const absStub = {
-      getDownloadSession: vi.fn().mockResolvedValue({}),
+      getAudioManifest: vi.fn(async (token, id) => fixtureManifest(token, id)),
       startPlayback: vi.fn(
         async (_token: string, itemId: string): Promise<PlaybackSession> => ({
           sessionId: 'sess-77',
@@ -313,6 +326,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
         absId: 'abs-item-88',
       })),
       getBook: vi.fn(async () => ({
+        asin: 'B003ZWFO7E',
         request: {
           id: 202,
           asin: 'B003ZWFO7E',
@@ -326,7 +340,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     } as unknown as SpokarrClient;
 
     const absStub = {
-      getDownloadSession: vi.fn().mockResolvedValue({}),
+      getAudioManifest: vi.fn(async (token, id) => fixtureManifest(token, id)),
       startPlayback: vi.fn(
         async (_token: string, itemId: string): Promise<PlaybackSession> => ({
           sessionId: 'sess-88',
@@ -585,7 +599,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       config,
       db,
       spokarr: spokarrStub,
-      abs: { getDownloadSession: vi.fn().mockResolvedValue({}) } as unknown as AbsClient,
+      abs: { getAudioManifest: vi.fn(async (token, id) => ({ ...fixtureManifest(token, id), asin: 'B003C26RG4' })) } as unknown as AbsClient,
     });
     apps.push(app);
 

@@ -425,7 +425,6 @@ function ListenerApp({
   );
   const queueOverriddenRef = useRef<boolean>(queueOverridden);
   queueOverriddenRef.current = queueOverridden;
-  const preGrabbedBookIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     applyTheme(preferences.theme);
@@ -1274,24 +1273,6 @@ function ListenerApp({
     setPendingSyncCount(next.length);
   }
 
-  function maybePreGrabBook(book: CatalogBook, edition: Edition) {
-    const owned = Boolean(
-      book.libraryItemId ?? edition.libraryItemId ?? book.inLibrary
-    );
-    if (owned) return;
-    if (preGrabbedBookIdsRef.current.has(book.id)) return;
-    const existingGrab = savedItemsRef.current.find(
-      (s) => s.id === book.id
-    )?.unstartedGrab;
-    if (existingGrab && existingGrab.status !== 'failed') return;
-
-    preGrabbedBookIdsRef.current.add(book.id);
-    void handleGrabEdition(book.title, edition, book, {
-      playOnReady: false,
-      background: true,
-    });
-  }
-
   async function handleAddToQueue(book: CatalogBook, edition: Edition) {
     const alreadyInQueue = queueRef.current.some((q) => q.book.id === book.id);
     setQueueOverridden(true);
@@ -1315,7 +1296,6 @@ function ListenerApp({
       setQueue(state.items);
       setQueueOverridden(state.overridden);
       setQueueUpdatedAt(state.updatedAt);
-      maybePreGrabBook(book, edition);
     } catch (err) {
       if (isOfflineOrNetworkError(err)) {
         queueOfflineReplace(nextQueue, true);
@@ -1428,15 +1408,6 @@ function ListenerApp({
       background: options?.expandPlayer === false,
       expandPlayer: options?.expandPlayer,
     });
-  }
-
-  function handleNearEnd() {
-    const nextItem = queueRef.current[0];
-    if (!nextItem) return;
-    maybePreGrabBook(
-      nextItem.book,
-      nextItem.edition ?? nextItem.book.defaultEdition
-    );
   }
 
   function handleBookEnded() {
@@ -1876,7 +1847,6 @@ function ListenerApp({
         }
         api.home().then(setHome).catch(() => {});
       } else if (updated.status === 'failed') {
-        preGrabbedBookIdsRef.current.delete(targetBook.id);
         cleanup();
       }
     };
@@ -1967,7 +1937,7 @@ function ListenerApp({
     if (!background) grabIntent.current = null;
     const intent = beginGrabIntent(targetBook, !background && options?.playOnReady !== false);
     try {
-      const { job } = await api.startGrab(title, edition.asins, targetBook, source, !background && options?.playOnReady !== false);
+      const { job } = await api.startGrab(title, edition.asins, targetBook, source);
       dismissedGrabsRef.current.delete(targetBook.id);
       const waiting = Boolean(intent && grabIntent.current === intent);
       const showProgress = !background && (waiting || (!intent && selectedBookRef.current?.id === targetBook.id));
@@ -1978,9 +1948,7 @@ function ListenerApp({
       });
     } catch (err) {
       if (intent && grabIntent.current === intent) grabIntent.current = null;
-      if (background) {
-        preGrabbedBookIdsRef.current.delete(targetBook.id);
-      } else if (selectedBookRef.current?.id === targetBook.id && (!intent || grabIntent.current === null)) {
+      if (!background && selectedBookRef.current?.id === targetBook.id && (!intent || grabIntent.current === null)) {
         setActiveGrab({
           id: 'error',
           title,
@@ -2489,7 +2457,6 @@ function ListenerApp({
           onRemoveFromQueue={(id) => void handleRemoveFromQueue(id)}
           onClearQueue={() => void handleClearQueue()}
           onSelectQueueItem={handleSelectQueueItem}
-          onNearEnd={handleNearEnd}
           onBookEnded={handleBookEnded}
           onSelectAuthor={(author) => {
             setPlayerExpanded(false);

@@ -4,10 +4,16 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { CatalogBook, GrabJob, RecordingRequest, RecordingRequestDelivery, RecordingRequestInput, RecordingRequestRetry, SavedBook } from '@audiostream/shared';
 import type { AbsClient, AbsRawItem } from '../clients/abs.js';
 import type { SavedStore } from '../db/saved-store.js';
+import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { buildUnmatchedAbsCatalogBook } from './catalog.js';
 import { extractPartInfo, normalizeKey } from './grouping.js';
 import type { GrabOrchestrator } from './orchestrator.js';
 import type { PushbulletAlerts } from './pushbullet.js';
+
+function recordingKey(job: GrabJob): string {
+  return job.source ? `source:${JSON.stringify(job.source)}`
+    : `asins:${JSON.stringify(job.asins.map((asin) => asin.toUpperCase()))}`;
+}
 
 function metadataKey(input: RecordingRequestInput): string {
   return JSON.stringify([input.title, input.author, input.performance].map((value) =>
@@ -84,7 +90,7 @@ function missingBook(id: string, input: RecordingRequestInput): CatalogBook {
   };
 }
 
-export type RecordingRequestCatalogSearch = (title: string, token: string) => Promise<CatalogBook[]>;
+export type RecordingRequestCatalogSearch = (title: string, token: string) => Promise<DiscoveryCandidate[]>;
 
 export class RecordingRequests {
   private readonly retries = new Map<string, Promise<RecordingRequestRetry | null>>();
@@ -96,7 +102,6 @@ export class RecordingRequests {
     private readonly alerts: PushbulletAlerts,
     private readonly saved: SavedStore,
     private readonly abs: Pick<AbsClient, 'getLibraryItems'>,
-    private readonly canAcquire: () => boolean,
   ) {}
 
   async drain(): Promise<void> {
@@ -166,43 +171,74 @@ export class RecordingRequests {
     const asins = this.asins(row);
     const library = await this.libraryBooks(token);
     if (this.resolution(id)) return null;
-    const item = findLibraryMatch(request, library, asins, this.retryTarget(id));
+    const previousGrabs = this.db.prepare(`
+      SELECT sb.grab_job_json FROM saved_books sb
+      JOIN saved_recording_requests sr ON sr.user_id = sb.user_id AND sr.book_id = sb.book_id
+      WHERE sr.request_id = ? AND sb.grab_job_json IS NOT NULL
+    `).all(id).flatMap((row) => typeof row.grab_job_json === 'string' ? [JSON.parse(row.grab_job_json) as GrabJob] : []);
+    const selectedSource = row.recording_key.startsWith('source:')
+      ? JSON.parse(row.recording_key.slice('source:'.length)) as GrabJob['source']
+      : previousGrabs.find((job) => job.source)?.source;
+    const retryTarget = this.retryTarget(id);
+    const item = selectedSource
+      ? retryTarget && library.has(retryTarget) ? retryTarget : undefined
+      : findLibraryMatch(request, library, asins, retryTarget);
     if (item) {
       this.resolve(id, item);
       return 'fulfilled';
     }
 
     if (this.watchedRetries.has(id)) return 'acquiring';
-    const local = this.db.prepare(`
-      SELECT sb.grab_job_json FROM saved_books sb
-      JOIN saved_recording_requests sr ON sr.user_id = sb.user_id AND sr.book_id = sb.book_id
-      WHERE sr.request_id = ? AND sb.grab_job_id LIKE 'grab-personal-%' AND sb.grab_job_json IS NOT NULL
-      LIMIT 1
-    `).get(id);
+    const local = previousGrabs.find((job) => job.id.startsWith('grab-personal-'));
     let job: GrabJob | null;
-    if (typeof local?.grab_job_json === 'string') {
-      const previous = JSON.parse(local.grab_job_json) as GrabJob;
-      job = await orchestrator.retryPersonalGrab(previous, {
+    if (local) {
+      job = await orchestrator.retryPersonalGrab(local, {
         absToken: token,
         onStart: (started) => {
-          for (const { userId, item } of this.saved.listByJobId(started.id)) this.saved.updateGrab(userId, item.book, started);
+          if (started.status !== 'ready') {
+            for (const { userId, item } of this.saved.listByJobId(started.id)) this.saved.updateGrab(userId, item.book, started);
+          }
         },
       });
-      if (!job) return 'open';
     } else {
       const catalog = await search(request.title, token);
       if (this.resolution(id)) return null;
-      const candidates = catalog.flatMap((book) => (book.editions.length ? book.editions : [book.defaultEdition])
-        .filter((edition) => matchesMetadata(request, book, edition)));
-      if (!asins.length && candidates.length !== 1) return 'open';
-      const chosen = asins.length ? asins : candidates[0].asins.map((asin) => asin.trim().toUpperCase());
-      if (!this.canAcquire() || !chosen.length || !chosen.every((asin) => /^[A-Z0-9]{10}$/.test(asin))) return 'open';
-
-      job = await orchestrator.startGrab(request.title, chosen, {
-        absToken: token,
-        authors: request.author ? [request.author] : [],
-      });
+      const matching = new Map<string, { candidate: DiscoveryCandidate; asins: string[]; source: GrabJob['source'] }>();
+      for (const candidate of catalog) {
+        const { book } = candidate;
+        for (const edition of book.editions) {
+          const editionAsins = edition.asins.map((asin) => asin.toUpperCase());
+          const source = editionAsins.length ? undefined : edition.sources?.find(({ provider }) => provider === 'librivox')
+            ?? edition.sources?.find(({ provider }) => provider === 'audiobookdb');
+          if (selectedSource ? !source || JSON.stringify(source) !== JSON.stringify(selectedSource)
+            : asins.length ? JSON.stringify(editionAsins) !== JSON.stringify(asins)
+            : !matchesMetadata(request, book, edition)) continue;
+          if ((!editionAsins.length && !source) || !editionAsins.every((asin) => /^[A-Z0-9]{10}$/.test(asin))) continue;
+          matching.set(JSON.stringify(source ?? editionAsins), {
+            candidate: { ...candidate, book: { ...book, defaultEdition: edition } }, asins: editionAsins, source,
+          });
+        }
+      }
+      if (matching.size !== 1) return 'open';
+      const [chosen] = matching.values();
+      job = await orchestrator.startRecording(
+        chosen.candidate.book.defaultEdition.title, chosen.asins, chosen.source, chosen.candidate, {
+          absToken: token,
+          onStart: (started) => {
+            if (started.status === 'ready' || this.resolution(id)) return;
+            const entries = this.db.prepare('SELECT user_id, book_id FROM saved_recording_requests WHERE request_id = ?').all(id);
+            for (const entry of entries) {
+              const userId = String(entry.user_id);
+              const item = this.saved.get(userId, String(entry.book_id));
+              if (!item) continue;
+              const book = { ...chosen.candidate.book, id: item.id };
+              this.saved.startGrab(userId, book, started);
+            }
+          },
+        },
+      );
     }
+    if (!job) return 'open';
     if (this.resolution(id)) return null;
     if (job.status === 'ready' && job.libraryItemId) {
       this.recordRetryTarget(id, job.libraryItemId);
@@ -221,7 +257,7 @@ export class RecordingRequests {
         this.watchedRetries.delete(id);
         unsubscribe?.();
       }
-    });
+    }, token);
     if (!this.watchedRetries.has(id)) unsubscribe();
     return 'acquiring';
   }
@@ -302,13 +338,12 @@ export class RecordingRequests {
         if (!resolution) this.resolve(id, item.unstartedGrab.libraryItemId);
         return { ...item, recordingRequest: { ...item.recordingRequest, status: 'fulfilled' } };
       }
-      if (!resolution && item.unstartedGrab?.source?.provider === 'audiobookdb' &&
-          item.unstartedGrab.status !== 'failed') {
-        return { ...item, recordingRequest: { ...item.recordingRequest, status: 'open' } };
-      }
       if (!resolution) {
         const readyGrabItemId = item.unstartedGrab?.status === 'ready' ? item.unstartedGrab.libraryItemId : null;
-        const match = findLibraryMatch(request, library, this.asins(row), this.retryTarget(id) ?? readyGrabItemId);
+        const target = this.retryTarget(id) ?? readyGrabItemId;
+        const match = item.unstartedGrab?.source
+          ? target && library.has(target) ? target : undefined
+          : findLibraryMatch(request, library, this.asins(row), target);
         if (match) {
           this.resolve(id, match);
           resolution = this.resolution(id);
@@ -368,7 +403,11 @@ export class RecordingRequests {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const current = this.saved.get(userId, book.id);
-      if (current?.recordingRequest && (current.unstartedGrab?.id !== job.id || this.resolution(current.recordingRequest.id))) {
+      if (current?.recordingRequest && (
+        (current.unstartedGrab?.id !== job.id &&
+          (!current.unstartedGrab || recordingKey(current.unstartedGrab) !== recordingKey(job))) ||
+        this.resolution(current.recordingRequest.id)
+      )) {
         const previous = this.get(current.recordingRequest.id);
         if (previous) {
           const placeholder = missingBook(previous.id, previous);
@@ -395,8 +434,10 @@ export class RecordingRequests {
         const edition = book.editions.find((entry) => grabMatchesEdition(job, entry));
         const performance = edition?.isGraphicAudio ? 'GraphicAudio' : (edition?.narrators.join(', ') ?? '');
         const input = { query: '', title: book.title, author: book.authors.join(', '), performance };
-        const key = job.source ? `job:${job.id}` : `asins:${JSON.stringify(job.asins.map((asin) => asin.toUpperCase()))}`;
-        const existing = this.db.prepare(`${selectRequests} WHERE recording_key = ?`).get(key) as unknown as RecordingRequestRow | undefined;
+        const key = recordingKey(job);
+        const existing = (entries[0]?.item.recordingRequest && this.getRow(entries[0].item.recordingRequest.id)) ??
+          this.db.prepare(`${selectRequests} WHERE recording_key = ? OR recording_key = ?`)
+            .get(key, `job:${job.id}`) as unknown as RecordingRequestRow | undefined;
         if (!existing && input.performance && input.author) {
           // An explicit title request can be resolved to this recording when its
           // author and requested performance agree with the selected edition.

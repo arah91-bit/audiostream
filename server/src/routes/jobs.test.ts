@@ -38,14 +38,27 @@ function authCookie(config: AppConfig, userId = 'alice-id', username = 'alice'):
   return `${SESSION_COOKIE_NAME}=${sealed}`;
 }
 
+function singleManifest(id: string, asin: string | null) {
+  return {
+    id, asin,
+    session: {
+      duration: 600,
+      tracks: [{ index: 1, ino: 'track-1', startOffset: 0, duration: 600 }],
+      chapters: [{ id: 1, start: 0, end: 600, title: 'Chapter 1' }],
+    },
+  };
+}
+
 describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
   const apps: FastifyInstance[] = [];
+  const directories: string[] = [];
 
   afterEach(async () => {
     vi.restoreAllMocks();
     while (apps.length) {
       await apps.pop()!.close();
     }
+    await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
   });
 
   it('streams terminal failed state over SSE with 200 when job already failed before EventSource connects', async () => {
@@ -161,7 +174,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       config,
       db,
       spokarr,
-      abs: { getDownloadSession: vi.fn().mockResolvedValue({}) } as unknown as AbsClient,
+      abs: { getAudioManifest: vi.fn(async (_token, id) => singleManifest(id, 'B0GTRMZS3D')) } as unknown as AbsClient,
       grabPollIntervalMs: 10,
     });
     apps.push(app);
@@ -327,8 +340,10 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       throw new Error(`Unexpected fetch: ${url}`);
     });
 
+    const directory = await mkdtemp(path.join(tmpdir(), 'multipart-reopen-'));
+    directories.push(directory);
     const openApp = async () => {
-      const app = await buildApp({ config, db: openDatabase(':memory:'), grabPollIntervalMs: 10 });
+      const app = await buildApp({ config, db: openDatabase(path.join(directory, 'app.sqlite')), grabPollIntervalMs: 10 });
       apps.push(app);
       return app;
     };
@@ -502,7 +517,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
         return Response.json({});
       }
       if (url.pathname === '/api/libraries/lib-1/items') {
-        expect(auth).toBe('Bearer service-token');
+        expect(['Bearer service-token', 'Bearer token-alice-id', 'Bearer token-bob-id']).toContain(auth);
         return Response.json({ results: scanCount ? [{ id: itemId, path: `/books/${folder}` }] : [] });
       }
       if (url.pathname === `/api/items/${itemId}`) {
@@ -556,6 +571,9 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
         expect(await read(app)).toMatchObject({ status: 'ready', libraryItemId: itemId });
       }, { timeout: 5000 });
       expect(await read(app, bob)).toMatchObject({ status: 'processing', libraryItemId: null });
+      scannerTracksOrdered = false;
+      expect(await read(app)).toMatchObject({ status: 'processing', libraryItemId: null });
+      scannerTracksOrdered = true;
       expect((await app.inject({ url: '/api/saved', headers: bob })).json().items[0].unstartedGrab)
         .toMatchObject({ status: 'processing', libraryItemId: null });
       const play = await app.inject({ url: `/api/player/${itemId}/play`, method: 'POST', headers: alice });
@@ -582,6 +600,9 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
 
   it('rehydrates grab state on a fresh server instance via GET /api/jobs/:id and SSE when BFF restarts mid-import', async () => {
     const config = makeTestConfig();
+    const directory = await mkdtemp(path.join(tmpdir(), 'legacy-grab-reopen-'));
+    directories.push(directory);
+    const dbPath = path.join(directory, 'app.sqlite');
 
     // Server instance #1 starts the grab while Spokarr is still processing
     const spokarrBeforeRestart = {
@@ -609,9 +630,9 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
 
     const app1 = await buildApp({
       config,
-      db: openDatabase(':memory:'),
+      db: openDatabase(dbPath),
       spokarr: spokarrBeforeRestart,
-      abs: { getDownloadSession: vi.fn().mockResolvedValue({}) } as unknown as AbsClient,
+      abs: { getAudioManifest: vi.fn(async (_token, id) => singleManifest(id, 'B003C26RG4')) } as unknown as AbsClient,
       grabPollIntervalMs: 50,
     });
     apps.push(app1);
@@ -631,7 +652,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     await app1.close();
     apps.pop();
 
-    // Server instance #2 boots fresh (empty in-memory Map, empty DB) after Spokarr finished importing
+    // Server instance #2 boots fresh (empty in-memory Map, existing Saved data) after Spokarr finished importing
     const spokarrAfterRestart = {
       getBook: vi.fn(async (asin: string) => ({
         asin,
@@ -653,9 +674,9 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
 
     const app2 = await buildApp({
       config,
-      db: openDatabase(':memory:'),
+      db: openDatabase(dbPath),
       spokarr: spokarrAfterRestart,
-      abs: { getDownloadSession: vi.fn().mockResolvedValue({}) } as unknown as AbsClient,
+      abs: { getAudioManifest: vi.fn(async (_token, id) => singleManifest(id, 'B003C26RG4')) } as unknown as AbsClient,
       grabPollIntervalMs: 10,
     });
     apps.push(app2);
@@ -684,15 +705,17 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     );
   });
 
-  it('triggers an incremental ABS scan and resolves ready directly from ABS while Spokarr is still processing', async () => {
+  it('waits for an available exact request and rechecks the current authorized recording manifest', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
 
+    let status: 'processing' | 'available' = 'processing';
+    let manifestAsin = 'B000000009';
     const spokarrStub = {
       createAndApproveRequest: vi.fn(async (asin: string) => ({
         id: 'req-sheep',
         asin,
-        status: 'processing' as const,
+        status,
         progress: 100,
         absId: null,
       })),
@@ -703,11 +726,11 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
         request: {
           id: 'req-sheep',
           asin,
-          status: 'processing' as const,
+          status,
           progress: 100,
           absId: null,
         },
-        status: { state: 'processing', absId: null },
+        status: { state: status, absId: null },
       })),
       getRequests: vi.fn(async () => []),
     } as unknown as SpokarrClient;
@@ -715,7 +738,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     const triggerScan = vi.fn(async () => true);
     const findItemByAsinOrTitle = vi.fn(async () => 'abs-early-item-1');
     const absStub = {
-      getDownloadSession: vi.fn().mockResolvedValue({}),
+      getAudioManifest: vi.fn(async (_token, id) => singleManifest(id, manifestAsin)),
       triggerScan,
       findItemByAsinOrTitle,
     } as unknown as AbsClient;
@@ -742,18 +765,29 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     expect(grabRes.statusCode).toBe(200);
     const { job } = grabRes.json();
 
-    await vi.waitFor(async () => {
+    const readJob = async () => {
       const res = await app.inject({
         method: 'GET',
         url: `/api/jobs/${job.id}`,
         headers: { cookie },
       });
       expect(res.statusCode).toBe(200);
-      expect(res.json().job).toMatchObject({
-        status: 'ready',
-        libraryItemId: 'abs-early-item-1',
-      });
+      return res.json().job;
+    };
+    await vi.waitFor(async () => {
+      expect(await readJob()).toMatchObject({ status: 'processing', libraryItemId: null });
+      expect(triggerScan).toHaveBeenCalledTimes(1);
     });
+    expect(findItemByAsinOrTitle).not.toHaveBeenCalled();
+    status = 'available';
+    await vi.waitFor(() => expect(findItemByAsinOrTitle).toHaveBeenCalled());
+    expect(await readJob()).toMatchObject({ status: 'processing', libraryItemId: null });
+    manifestAsin = 'B003C26RG4';
+    await vi.waitFor(async () => {
+      expect(await readJob()).toMatchObject({ status: 'ready', libraryItemId: 'abs-early-item-1' });
+    });
+    manifestAsin = 'B000000009';
+    expect(await readJob()).toMatchObject({ status: 'processing', libraryItemId: null });
 
     expect(triggerScan).toHaveBeenCalledTimes(1);
     expect(findItemByAsinOrTitle).toHaveBeenCalledWith(

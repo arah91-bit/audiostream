@@ -196,17 +196,17 @@ function correctionBetween(
   return operation;
 }
 
-function collectWorks(candidates: DiscoveryCandidate[], store?: GroupingCorrectionStore) {
+function affectedKeys(rules: GroupingRules): Set<string> {
+  return new Set([...rules.keys(), ...[...rules.values()].flatMap((pairs) => [...pairs.keys()])]);
+}
+
+function collectWorks(candidates: DiscoveryCandidate[], readRules?: GroupingCorrectionStore['read']) {
   const keys = new Map<DiscoveryCandidate, string[]>();
   for (const candidate of candidates) {
     keys.set(candidate, editionsOf(candidate.book).flatMap(recordingKeys));
   }
-  const rules = store?.read(new Set([...keys.values()].flat())) ?? new Map();
-  const affected = new Set<string>();
-  for (const [key, pairs] of rules) {
-    affected.add(key);
-    for (const other of pairs.keys()) affected.add(other);
-  }
+  const rules = readRules?.(new Set([...keys.values()].flat())) ?? new Map();
+  const affected = affectedKeys(rules);
 
   // Split preassembled works at Edition boundaries only where a correction
   // applies. The parts of each individual recording always stay together.
@@ -282,13 +282,36 @@ function collectWorks(candidates: DiscoveryCandidate[], store?: GroupingCorrecti
 export function groupDiscoveryBooks(
   candidates: DiscoveryCandidate[], store?: GroupingCorrectionStore,
 ): CatalogBook[] {
-  return collectWorks(candidates, store).map(({ book }) => book);
+  return collectWorks(candidates, store?.read.bind(store)).map(({ book }) => book);
+}
+
+/** Apply only explicit corrections whose recording identities occur in the same shelf. */
+export function correctShelfBooks(items: CatalogBook[], store?: GroupingCorrectionStore): CatalogBook[] {
+  if (!store || !items.length) return items;
+  const keys = items.map((book) => editionsOf(book).flatMap(recordingKeys));
+  const rules = store.read(new Set(keys.flat()));
+  if (!rules.size) return items;
+  const affected = affectedKeys(rules);
+  const candidateIndex = new Map<string, number>();
+  const candidates = items.flatMap((book, index) => {
+    if (!keys[index].some((key) => affected.has(key))) return [];
+    candidateIndex.set(book.id, index);
+    return [{ book }];
+  });
+  const corrected = new Map<number, CatalogBook[]>();
+  for (const { book, group } of collectWorks(candidates, () => rules)) {
+    const index = Math.min(...group.map(({ book }) => candidateIndex.get(book.id)!));
+    const books = corrected.get(index) ?? [];
+    books.push(book);
+    corrected.set(index, books);
+  }
+  return items.flatMap((book, index) => candidateIndex.has(book.id) ? corrected.get(index) ?? [] : [book]);
 }
 
 export function discoveryGroupingPreview(
   candidates: DiscoveryCandidate[], store: GroupingCorrectionStore,
 ): GroupingBook[] {
-  return collectWorks(candidates, store).map(({ book, group }) => {
+  return collectWorks(candidates, store.read.bind(store)).map(({ book, group }) => {
     const { id, title, subtitle, authors } = book;
     const recordings = group.flatMap(({ book: source }) => editionsOf(source).map((edition) => ({
       keys: recordingKeys(edition), edition,

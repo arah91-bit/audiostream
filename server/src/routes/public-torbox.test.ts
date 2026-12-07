@@ -8,7 +8,11 @@ import type { AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
 
-it.each([true, false])('safely publishes a public torrent on Play (already cached: %s)', async (cached) => {
+it.each([
+  { cached: true, betterAccount: false, label: 'cached public copy' },
+  { cached: false, betterAccount: false, label: 'uncached public copy' },
+  { cached: false, betterAccount: true, label: 'higher-bitrate account copy' },
+])('selects and safely publishes the $label on Play', async ({ cached, betterAccount }) => {
   const root = await mkdtemp(join(tmpdir(), 'audiostream-public-torbox-'));
   const stagingDirectory = join(root, 'stage');
   const targetDirectory = join(root, 'library');
@@ -43,6 +47,12 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
   let searches = 0;
   let additions = 0;
   let accountLookups = 0;
+  let accountAvailable = false;
+  let metadataAvailable = true;
+  const accountCopy = {
+    id: 64, name: release.title.replace('192 kbps', '320 kbps'), download_finished: true,
+    files: [{ id: 1, size: audio.length, name: 'Book.mp3' }],
+  };
   let remoteCalls = 0;
   let downloads = 0;
   let currentPrivacy = 'public';
@@ -56,7 +66,7 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     const auth = new Headers(init?.headers);
-    if (url.hostname === 'metadata.test') return Response.json([metadata]);
+    if (url.hostname === 'metadata.test') return Response.json(metadataAvailable ? [metadata] : []);
     if (url.hostname === 'public.test') {
       expect(auth.get('x-api-key')).toBe('public-key');
       if (url.pathname === '/api/v1/indexer') return Response.json([
@@ -80,14 +90,18 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
     }
     if (url.hostname === 'api.torbox.app') {
       if (url.pathname.endsWith('/mylist') && !url.searchParams.has('bypass_cache')) {
+        expect(auth.get('authorization')).toBe('Bearer torbox-key');
+        if (url.searchParams.get('id') === String(accountCopy.id)) {
+          return Response.json({ success: true, data: accountCopy });
+        }
         accountLookups++;
         expect([...url.searchParams.keys()]).toEqual(['offset', 'limit']);
-        return Response.json({ success: true, data: [] });
+        return Response.json({ success: true, data: accountAvailable ? [accountCopy] : [] });
       }
       remoteCalls++;
       if (url.pathname.endsWith('/requestdl')) {
-        expect(finishTorrent).toBe(true);
-        expect(url.searchParams.get('torrent_id')).toBe('32');
+        expect(accountAvailable || finishTorrent).toBe(true);
+        expect(url.searchParams.get('torrent_id')).toBe(accountAvailable ? String(accountCopy.id) : '32');
         expect(url.searchParams.get('file_id')).toBe('1');
         expect(url.searchParams.get('token')).toBe('torbox-key');
         downloads++;
@@ -167,7 +181,7 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
     // then the original ASIN path. A privacy rejection above permits neither.
     scopes = [];
     const missed = (await play()).json().job;
-    expect(missed.id).toBe('grab-' + metadata.asin);
+    expect(missed).toMatchObject({ status: 'failed', message: 'Acquisition is unavailable. Saved for admin attention.' });
     expect(accountLookups).toBe(1);
     expect(remoteCalls).toBe(0);
     scopes = [4];
@@ -181,13 +195,15 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
     revokeAfterSearch = false;
     currentPrivacy = 'public';
     expect(accountLookups).toBe(1);
+    accountAvailable = betterAccount;
     const [one, two] = await Promise.all([play(), play()]);
     expect(one.statusCode).toBe(200);
     const id = one.json().job.id;
-    expect(id).toMatch(/^grab-torbox-public-/);
+    expect(id).toMatch(betterAccount ? /^grab-torbox-[a-f0-9]{64}$/ : /^grab-torbox-public-/);
     expect(two.json().job.id).toBe(id);
+    expect(accountLookups).toBe(2);
     const read = async () => (await app!.inject({ url: '/api/jobs/' + id, headers })).json().job;
-    if (!cached) {
+    if (!cached && !betterAccount) {
       await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'downloading', progress: 50 }));
       expect(downloads).toBe(0);
       await app.close();
@@ -204,7 +220,16 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
     }));
     permitted = true;
     await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'ready', libraryItemId: 'complete' }));
-    expect(additions).toBe(1);
+    expect(additions).toBe(betterAccount ? 0 : 1);
+    if (betterAccount) {
+      await app.close();
+      metadataAvailable = false;
+      app = await buildApp({ config, initialInstallationSettings: settings, grabPollIntervalMs: 20 });
+      expect((await play()).json().job.id).toBe(id);
+      await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'ready', libraryItemId: 'complete' }));
+      expect(downloads).toBe(1);
+      expect(additions).toBe(0);
+    }
   } finally {
     await app?.close();
     vi.unstubAllGlobals();

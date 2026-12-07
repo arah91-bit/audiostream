@@ -10,6 +10,7 @@ import {
 } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
+import type { GroupingCorrectionStore } from '../db/grouping-correction-store.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import {
@@ -18,6 +19,7 @@ import {
   TtlCache,
 } from '../lib/pagination.js';
 import { toAbsMatchCandidates } from '../services/catalog.js';
+import { correctShelfBooks } from '../services/discovery-grouping.js';
 import { groupCatalogBooks } from '../services/grouping.js';
 import { rankBookEditions } from '../services/quality-ranking.js';
 
@@ -40,6 +42,7 @@ export function registerBrowseRoutes(
   spokarr: SpokarrClient,
   config: AppConfig,
   activeQualityProfile?: () => QualityProfile,
+  groupingCorrections?: GroupingCorrectionStore,
 ): void {
   const requireAuth = makeAuthGuard(config);
   const rank = (items: CatalogBook[]) => {
@@ -61,7 +64,7 @@ export function registerBrowseRoutes(
       .map((row) => ({
         id: row.id,
         title: row.title,
-        items: rank(groupCatalogBooks(row.items, absCandidates)),
+        items: rank(correctShelfBooks(groupCatalogBooks(row.items, absCandidates), groupingCorrections)),
       }))
       .filter((row) => row.items.length > 0);
 
@@ -109,7 +112,7 @@ export function registerBrowseRoutes(
         }
       );
 
-      const sortedItems = sortCatalogBooks(rank(allItems), sort);
+      const sortedItems = sortCatalogBooks(rank(correctShelfBooks(allItems, groupingCorrections)), sort);
       const page = paginateItems(sortedItems, pagination);
       const response: BrowseCategoryResponse = {
         category,

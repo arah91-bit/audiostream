@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
 import type { AudiobookDbClient } from '../clients/audiobookdb.js';
@@ -76,7 +77,6 @@ export function registerJobRoutes(
   savedStore: SavedStore,
   recordingRequests: RecordingRequests,
   audiobookDb: AudiobookDbClient,
-  canAcquireSpokarr: () => boolean,
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -84,8 +84,12 @@ export function registerJobRoutes(
     '/api/jobs/grab',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const title = typeof request.body?.title === 'string' ? request.body.title.trim() : 'Audiobook';
-      const submittedAsins = request.body?.asins ?? [];
+      const rawTitle = request.body?.title;
+      if (typeof rawTitle !== 'string' || !rawTitle.trim() || rawTitle.length > 500) {
+        return reply.code(400).send({ error: 'A valid title is required' });
+      }
+      const title = rawTitle.trim();
+      const submittedAsins = request.body?.asins === undefined ? [] : request.body.asins;
       if (!Array.isArray(submittedAsins)) return reply.code(400).send({ error: 'Valid ASINs are required' });
       if (submittedAsins.some((asin) => typeof asin !== 'string' || !/^[A-Z0-9]{10}$/i.test(asin))) {
         return reply.code(400).send({ error: 'Valid ASINs are required' });
@@ -106,105 +110,61 @@ export function registerJobRoutes(
       } else if (source?.provider === 'librivox') {
         source = { provider: source.provider, recordingId: source.recordingId };
       }
-      if (source?.provider === 'librivox' && !orchestrator.canAcquireLibrivox()) {
-        return reply.code(503).send({ error: 'LibriVox import is unavailable' });
-      }
       if (!source && asins.length === 0) {
         return reply.code(400).send({ error: 'Valid ASINs are required' });
       }
-      const rawBook = request.body?.book;
-      const external = source?.provider === 'audiobookdb' ? source : null;
-      const local = source?.provider !== 'librivox' && orchestrator.canAcquirePersonal({ asins, source });
-      if (external && !local && !orchestrator.canAcquireTorbox() && !orchestrator.canAcquirePublicTorbox() && !canAcquireSpokarr()) {
-        return reply.code(503).send({ error: 'Spokarr acquisition is unavailable' });
+      const play = request.body?.play;
+      if (play !== undefined && typeof play !== 'boolean') {
+        return reply.code(400).send({ error: 'Play must be a boolean' });
       }
-      const localRecordingKnown = local && orchestrator.hasPersonalRecording({ asins, source });
-      const candidate = external && !localRecordingKnown ? (await audiobookDb.search(typeof rawBook?.title === 'string' ? rawBook.title : title).catch(() => []))
-        .find(({ book }) => book.defaultEdition.sources?.some((entry) => entry.provider === 'audiobookdb' &&
-          entry.workId === external.workId && entry.recordingId === external.recordingId)) : undefined;
-      if (external && !candidate && !localRecordingKnown) {
-        return reply.code(422).send({ error: 'The selected recording could not be verified' });
-      }
-      let targetBook =
-        rawBook && typeof rawBook.id === 'string' && rawBook.id.trim()
-          ? rawBook
-          : candidate?.book ?? fallbackCatalogBook(title, source ? [`librivox::${source.recordingId}`] : asins);
-      if (source?.provider === 'librivox') {
-        const id = `librivox::${source.recordingId}`;
-        const selected = targetBook.editions?.find((edition) => edition.id === id);
-        const edition: Edition = {
-          ...(selected ?? fallbackCatalogBook(title, [id]).defaultEdition), id, sources: [source], asins: [], primaryAsin: id,
-          libraryItemId: null,
-        };
-        targetBook = {
-          ...targetBook, defaultEdition: edition,
-          editions: [...(targetBook.editions ?? []).filter((entry) => entry.id !== id), edition],
-        };
+      if (play === false) {
+        return reply.code(409).send({ error: 'Acquisition starts when the recording is played' });
       }
 
-      if (candidate) {
-        const edition = candidate.book.defaultEdition;
-        targetBook = {
-          ...targetBook, title: candidate.book.title, authors: candidate.book.authors,
-          defaultEdition: edition,
-          editions: [...(targetBook.editions ?? []).filter((entry) => !entry.sources?.some((credit) =>
-            credit.provider === 'audiobookdb' && credit.workId === external?.workId &&
-            credit.recordingId === external.recordingId)), edition],
-        };
-      }
+      const external = source?.provider === 'audiobookdb' ? source : undefined;
+      const identity = { asins, source };
+      const localRecordingKnown = orchestrator.hasPersonalRecording(identity);
+      const needsAsinEvidence = source === undefined && !localRecordingKnown &&
+        (orchestrator.canAcquirePersonal(identity) || orchestrator.canAcquirePublicTorbox() ||
+          orchestrator.canAcquireTorbox());
+      const verified = external && !localRecordingKnown
+        ? (await audiobookDb.search(title).catch(() => [])).find(({ book }) =>
+          book.defaultEdition.sources?.some((entry) => entry.provider === 'audiobookdb' &&
+            entry.workId === external.workId && entry.recordingId === external.recordingId)) ?? null
+        : needsAsinEvidence ? await orchestrator.verifyAsinRecording(title, asins) : null;
 
-      const selected = candidate?.book.defaultEdition ?? targetBook.editions?.find((edition) =>
-        Array.isArray(edition.asins) && edition.asins.length === asins.length &&
-        edition.asins.every((asin, index) => typeof asin === 'string' && asin.toUpperCase() === asins[index].toUpperCase()));
-      const allowPublic = !local && orchestrator.canAcquirePublicTorbox() && source?.provider !== 'librivox' && request.body?.play !== false;
-      const verified = allowPublic && (candidate || await orchestrator.verifyAsinRecording(title, asins));
-      if (verified && !candidate) {
-        const edition = verified.book.defaultEdition;
-        targetBook = {
-          ...targetBook, title: verified.book.title, authors: verified.book.authors, defaultEdition: edition,
-          editions: [...(targetBook.editions ?? []).filter((entry) => entry.primaryAsin !== edition.primaryAsin), edition],
-        };
+      const sourceId = source?.provider === 'librivox' ? `librivox::${source.recordingId}`
+        : external ? `audiobookdb::${external.workId}::${external.recordingId}` : undefined;
+      const fallback = fallbackCatalogBook(title, sourceId ? [sourceId] : asins);
+      if (source) {
+        fallback.defaultEdition = { ...fallback.defaultEdition, id: sourceId, asins: [], sources: [source], partCount: 1 };
+        fallback.editions = [fallback.defaultEdition];
       }
+      const targetBook = verified?.book ?? fallback;
+      // Preserve the listener's existing Saved card. Acquisition and recording
+      // request identity always come from the validated selection and server evidence.
+      const savedId = request.body?.book?.id;
+      const savedBook = typeof savedId === 'string' && savedId.trim() && savedId.length <= 500
+        ? { ...targetBook, id: savedId } : targetBook;
       const userId = request.session!.user.id;
-      const options = {
-        absToken: request.session!.absToken,
-        allowCloudFallback: request.body?.play !== false,
-        authors: targetBook.authors,
-        onStart: (started: GrabJob) => recordingRequests.startGrab(userId, targetBook, started),
-      };
-      const publicResult = verified ? await orchestrator.startPublicTorboxGrab(
-        verified, asins, external ?? undefined, options,
-      ) : null;
-      if (publicResult?.lookup === 'unavailable') {
-        return reply.code(503).send({ error: 'The public acquisition source could not be verified' });
+      const absToken = request.session!.absToken;
+      let job = await orchestrator.startRecording(title, asins, source, verified, {
+        absToken,
+        onStart: (started) => recordingRequests.startGrab(userId, savedBook, started),
+      });
+      if (!job) {
+        const key = createHash('sha256').update(JSON.stringify(source ?? asins)).digest('hex');
+        job = {
+          id: `grab-unavailable-${key}`, title: targetBook.title, asins, source,
+          status: 'failed', progress: 0, libraryItemId: null,
+          message: external && !verified ? 'The selected recording could not be verified.' : 'Acquisition is unavailable.',
+        };
+        recordingRequests.startGrab(userId, savedBook, job);
+        job = await recordingRequests.captureFailure(job);
+        savedStore.updateGrab(userId, savedBook, job);
+      } else {
+        bindSavedGrabUpdates(orchestrator, savedStore, userId, savedBook, job.id, absToken);
       }
-      const accountEdition = verified ? verified.book.defaultEdition : selected;
-      const accountJob = !local && !publicResult?.job && accountEdition && source?.provider !== 'librivox' && request.body?.play !== false
-        ? await orchestrator.startTorboxGrab(verified ? verified.book : targetBook, accountEdition, asins, external ?? undefined, options)
-        : null;
-      if (!local && !publicResult?.job && !accountJob && external && !canAcquireSpokarr()) {
-        return reply.code(503).send({ error: 'Spokarr acquisition is unavailable' });
-      }
-      const job = publicResult?.job ?? accountJob ?? (source?.provider === 'librivox'
-        ? await orchestrator.startLibrivoxGrab(source, title, options)
-        : local && external
-          ? await orchestrator.startPersonalGrab({ asins, source: external }, title, candidate ?? null, options)
-          : external && candidate
-            ? await orchestrator.startManualGrab(external, candidate.book.defaultEdition.title, candidate, options)
-            : await orchestrator.startGrab(title, asins, options));
-      if (!job) return reply.code(503).send({ error: 'Acquisition is unavailable' });
-
-      if (savedStore) {
-        bindSavedGrabUpdates(
-          orchestrator,
-          savedStore,
-          userId,
-          targetBook,
-          job.id,
-          request.session!.absToken,
-        );
-      }
-
       return { job };
     }
   );
@@ -214,16 +174,17 @@ export function registerJobRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       const userId = request.session!.user.id;
-      const savedEntry = savedStore?.getByJobId(userId, request.params.id);
+      const savedEntry = savedStore.getByJobId(userId, request.params.id);
+      if (!savedEntry) return reply.code(404).send({ error: 'Job not found' });
       const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
         absToken: request.session!.absToken,
-        fallbackGrab: savedEntry?.unstartedGrab ?? null,
-        authors: savedEntry?.book.authors ?? [],
+        fallbackGrab: savedEntry.unstartedGrab,
+        authors: savedEntry.book.authors,
       });
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
       }
-      if (savedEntry) savedStore.updateGrab(userId, savedEntry.book, job);
+      savedStore.updateGrab(userId, savedEntry.book, job);
       return { job };
     }
   );
@@ -233,26 +194,16 @@ export function registerJobRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       const userId = request.session!.user.id;
-      const savedEntry = savedStore?.getByJobId(userId, request.params.id);
+      const savedEntry = savedStore.getByJobId(userId, request.params.id);
+      if (!savedEntry) return reply.code(404).send({ error: 'Job not found' });
       const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
         absToken: request.session!.absToken,
-        fallbackGrab: savedEntry?.unstartedGrab ?? null,
-        authors: savedEntry?.book.authors ?? [],
+        fallbackGrab: savedEntry.unstartedGrab,
+        authors: savedEntry.book.authors,
       });
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
       }
-      if (savedStore && savedEntry) {
-        bindSavedGrabUpdates(
-          orchestrator,
-          savedStore,
-          userId,
-          savedEntry.book,
-          job.id,
-          request.session!.absToken,
-        );
-      }
-
       reply.hijack();
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -265,6 +216,14 @@ export function registerJobRoutes(
         reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
       };
 
+      if (job.status === 'ready' || job.status === 'failed' || !orchestrator.getJob(job.id)) {
+        savedStore.updateGrab(userId, savedEntry.book, job);
+        send(job);
+        reply.raw.end();
+        return;
+      }
+
+      bindSavedGrabUpdates(orchestrator, savedStore, userId, savedEntry.book, job.id, request.session!.absToken);
       let closed = false;
       let heartbeat: ReturnType<typeof setInterval> | null = null;
       let unsubscribe: (() => void) | null = null;

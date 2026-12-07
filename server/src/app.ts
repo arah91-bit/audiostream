@@ -51,7 +51,7 @@ import { registerRecordingRequestRoutes } from './routes/recording-requests.js';
 import { RecordingRequests } from './services/recording-requests.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
-import { mergeDiscoverySearch, searchOptionalCatalogs, spokarrDiscoveryCandidates } from './services/catalog.js';
+import { searchOptionalCatalogs, spokarrDiscoveryCandidates } from './services/catalog.js';
 import { SpokarrManualGrab } from './services/spokarr-manual-grab.js';
 import { LibrivoxPublisher } from './services/librivox-publisher.js';
 import { MultipartPublisher } from './services/multipart-publisher.js';
@@ -174,8 +174,7 @@ export async function buildApp(
       create: createSabnzbdAdapter,
     }] : []),
   ], options.grabPollIntervalMs, () => qualityProfiles.active());
-  const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs,
-    () => canAcquireSpokarr() || personal.isConfigured());
+  const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs);
   const multipart = config.multipart;
   const publisher = multipart && new MultipartPublisher(
     new AbsClient(multipart.absUrl, multipart.targetLibraryId),
@@ -225,22 +224,26 @@ export async function buildApp(
     publicTorbox,
     personal,
     async (title, asins) => {
-      if (asins.length !== 1) return null;
-      const [asin] = asins;
-      const matchesAsin = ({ book }: ReturnType<typeof spokarrDiscoveryCandidates>[number]) =>
-        book.defaultEdition.asins.length === 1 && book.defaultEdition.asins[0].toUpperCase() === asin;
+      const matchesAsins = (edition: ReturnType<typeof spokarrDiscoveryCandidates>[number]['book']['defaultEdition']) =>
+        edition.asins.length === asins.length && edition.asins.every((asin, index) => asin.toUpperCase() === asins[index]);
+      const select = (candidates: ReturnType<typeof spokarrDiscoveryCandidates>) => candidates.flatMap((candidate) =>
+        candidate.book.editions.filter(matchesAsins).map((edition) => ({
+          ...candidate, book: { ...candidate.book, defaultEdition: edition },
+        })));
       if (canAcquireSpokarr()) {
-        const spokarrBook = await spokarr.getBook(asin).catch(() => null);
-        if (spokarrBook?.asin.toUpperCase() === asin) {
-          const match = spokarrDiscoveryCandidates([spokarrBook]).find(matchesAsin);
+        const catalog = asins.length > 1 && stagingSpokarr ? stagingSpokarr : spokarr;
+        const books = await Promise.all(asins.map((asin) => catalog.getBook(asin))).catch(() => []);
+        if (books.length === asins.length && books.every((book, index) => book.asin?.toUpperCase() === asins[index])) {
+          const [match] = select(spokarrDiscoveryCandidates(books));
           if (match) return match;
         }
       }
-      const matches = (await searchOptionalCatalogs(optionalCatalogs, title)).filter(matchesAsin);
+      const matches = select(await searchOptionalCatalogs(optionalCatalogs, title));
       return matches.length === 1 ? matches[0] : null;
     },
     db,
     canAcquireSpokarr,
+    () => qualityProfiles.active(),
   );
   app.addHook('onReady', () => {
     for (const job of savedStore.pendingPersonalGrabs()) {
@@ -284,7 +287,7 @@ export async function buildApp(
         spokarr.search(title, 50).catch(() => []),
         searchOptionalCatalogs(optionalCatalogs, title),
       ]);
-      return mergeDiscoverySearch([], spokarrItems, additional);
+      return [...spokarrDiscoveryCandidates(spokarrItems), ...additional];
     },
     () => configuration.snapshot().absApiKey ?? '',
   );
@@ -293,8 +296,8 @@ export async function buildApp(
   registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
   registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active(),
     new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections);
-  registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active());
-  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, canAcquireSpokarr);
+  registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active(), groupingCorrections);
+  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
   registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress);
   registerPreferencesRoutes(app, preferencesStore, config);

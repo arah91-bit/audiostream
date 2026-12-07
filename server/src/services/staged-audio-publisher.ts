@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { chmod, lstat, mkdtemp, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
@@ -11,6 +11,7 @@ import type { GrabJob, PlaybackSession } from '@audiostream/shared';
 import { AbsClient } from '../clients/abs.js';
 import type { AudioImportConfig } from '../config.js';
 import { matchingDuration, orderedSource, within } from './multipart-publisher.js';
+import { movePublication, withPublicationDraft } from './publication-directory.js';
 
 const run = promisify(execFile);
 const provenance = '.audiostream-publication.json';
@@ -172,10 +173,9 @@ export class StagedAudioPublisher {
     }
     if (!recording.files.length || recording.files.length > 1000) throw new Error('Invalid audio file count.');
 
-    const draft = await mkdtemp(path.join(stageRoot, 'audiostream-'));
-    const publication: Publication = { tracks: [], chapters: [] };
-    let offset = 0;
-    try {
+    return withPublicationDraft(path.join(stageRoot, 'audiostream-'), async (draft) => {
+      const publication: Publication = { tracks: [], chapters: [] };
+      let offset = 0;
       for (const [index, source] of recording.files.entries()) {
         signal.throwIfAborted();
         const number = index + 1;
@@ -202,18 +202,9 @@ export class StagedAudioPublisher {
         ...recording.metadata, chapters: publication.chapters,
       }));
       await writeFile(path.join(draft, provenance), JSON.stringify({ key, ...publication }));
-      await chmod(draft, 0o755);
-      signal.throwIfAborted();
-      await run('mv', ['--no-copy', '--no-clobber', '--no-target-directory', '--', draft, path.join(targetRoot, key)],
-        { signal }).catch(async (error: unknown) => {
-        if (!await this.readPublication(key)) throw error;
-      });
-      const published = await this.readPublication(key);
-      if (!published) throw new Error('The recording could not be published.');
-      return published;
-    } finally {
-      await rm(draft, { recursive: true, force: true });
-    }
+      return await movePublication(draft, path.join(targetRoot, key), signal,
+        () => this.readPublication(key), 'The recording could not be published.');
+    });
   }
 
   private async transfer(source: StagedAudioFile, draft: string, file: string, number: number) {

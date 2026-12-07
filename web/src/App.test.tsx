@@ -1745,7 +1745,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     return { fetchMock, grabCalls, getQueueState: () => queueState };
   }
 
-  it('auto-enqueues remaining series books on play, respects clear/override, and pre-grabs next unowned book once near 90% / 15m remaining', async () => {
+  it('auto-enqueues remaining series books on play, respects clear/override, and waits for playback before acquiring the next book', async () => {
     const { grabCalls } = stubQueueFetch();
     const user = userEvent.setup();
 
@@ -1770,7 +1770,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     expect(await screen.findByText('Words of Radiance')).toBeInTheDocument();
     expect(screen.getByText('Oathbringer')).toBeInTheDocument();
 
-    // Advance audio to 15 min remaining (2700 / 3600) -> pre-grabs Words of Radiance once
+    // Near-end playback leaves the queue pending.
     const audio = container.querySelector('audio') as HTMLAudioElement;
     expect(audio).not.toBeNull();
 
@@ -1781,13 +1781,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       fireEvent.timeUpdate(audio);
     });
 
-    await waitFor(() => {
-      expect(grabCalls).toHaveLength(1);
-    });
-    expect(grabCalls[0]).toEqual({
-      title: 'Words of Radiance',
-      asins: ['ASIN-cat-2'],
-    });
+    expect(grabCalls).toHaveLength(0);
 
     // Clear queue -> marks overridden, so re-playing The Way of Kings does NOT re-populate
     await user.click(screen.getByRole('button', { name: /clear queue/i }));
@@ -1813,7 +1807,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     ).toBeInTheDocument();
   });
 
-  it('adds an unowned book via + Queue, immediately kicks off download & import, and advances to it without duplicate grab when current book ends', async () => {
+  it('adds an unowned book without acquisition and starts its grab when the current book ends', async () => {
     const { fetchMock, grabCalls } = stubQueueFetch();
     const user = userEvent.setup();
 
@@ -1834,14 +1828,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       expect.objectContaining({ method: 'POST' })
     );
 
-    // Adding an unowned book to the queue immediately kicks off /api/jobs/grab
-    await waitFor(() => {
-      expect(grabCalls).toHaveLength(1);
-    });
-    expect(grabCalls[0]).toEqual({
-      title: 'The Well of Ascension',
-      asins: ['B002V0Q002'],
-    });
+    expect(grabCalls).toHaveLength(0);
 
     // Close modal and play The Way of Kings (owned)
     await user.click(within(wellDialog).getByRole('button', { name: /^Close$/i }));
@@ -1855,7 +1842,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
 
     // Adding an already-owned book to the queue does NOT trigger a grab
     await user.click(within(kingsDialog).getByRole('button', { name: /\+ Queue/i }));
-    expect(grabCalls).toHaveLength(1);
+    expect(grabCalls).toHaveLength(0);
 
     await user.click(within(kingsDialog).getByRole('button', { name: /^Play$/i }));
 
@@ -1869,11 +1856,13 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       fireEvent.ended(audio);
     });
 
-    // Advancing to The Well of Ascension reuses the in-flight grab without duplicating it
-    expect(grabCalls).toHaveLength(1);
+    await waitFor(() => expect(grabCalls).toEqual([{
+      title: 'The Well of Ascension',
+      asins: ['B002V0Q002'],
+    }]));
   });
 
-  it('pre-grabs nextItem.edition and avoids duplicate grab when advancing to an already in-flight queued book', async () => {
+  it('acquires the queued edition when playback advances', async () => {
     const customBook = makeSeriesBook('cat-2', 'Words of Radiance', '2', null);
     const chosenEdition = {
       ...customBook.defaultEdition,
@@ -1912,28 +1901,19 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       return el;
     });
 
-    // Near end -> pre-grabs nextItem.edition (ASIN-GA-CUSTOM), not defaultEdition
     await act(async () => {
       audio.currentTime = 2700;
       fireEvent.timeUpdate(audio);
     });
+    expect(grabCalls).toHaveLength(0);
 
-    await waitFor(() => {
-      expect(grabCalls).toHaveLength(1);
-    });
-    expect(grabCalls[0]).toEqual({
-      title: 'Words of Radiance',
-      asins: ['ASIN-GA-CUSTOM'],
-    });
-
-    // Book ends while pre-grab is still in flight -> must NOT trigger a duplicate grab
     await act(async () => {
       fireEvent.ended(audio);
     });
-
-    await waitFor(() => {
-      expect(grabCalls).toHaveLength(1);
-    });
+    await waitFor(() => expect(grabCalls).toEqual([{
+      title: 'Words of Radiance',
+      asins: ['ASIN-GA-CUSTOM'],
+    }]));
   });
 
   it('renders series and clickable author/series links on Continue Listening cards', async () => {

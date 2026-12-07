@@ -90,7 +90,14 @@ describe('GrabJob recovery', () => {
     const library = new Map<string, AbsRawItem[]>();
     const getLibraryItems = vi.fn(async (token: string) => library.get(token) ?? []);
     const abs = {
-      getDownloadSession: vi.fn().mockResolvedValue({}),
+      getAudioManifest: vi.fn(async (_token, id) => ({
+        id, asin,
+        session: {
+          duration: 600,
+          tracks: [{ index: 1, ino: 'track1', startOffset: 0, duration: 600 }],
+          chapters: [{ id: 1, start: 0, end: 600, title: 'Chapter 1' }],
+        },
+      })),
       getLibraryItems,
       sessionIsAdmin: async () => true,
       triggerScan,
@@ -139,6 +146,64 @@ describe('GrabJob recovery', () => {
       dbPath: join(directory, 'app.sqlite'),
     };
   }
+
+  it('requires an owned Saved grab to read or subscribe to a job, including after restart', async () => {
+    const { app, openApp } = await setup('downloading', pushbulletConfig());
+    const bob = sealSession({
+      absToken: 'bob-token',
+      user: { id: 'bob-id', username: 'bob', type: 'user' },
+    }, config.sessionSecret);
+    const bobHeaders = { cookie: SESSION_COOKIE_NAME + '=' + bob };
+    await startGrab(app);
+    const assertPrivate = async (instance: FastifyInstance) => {
+      for (const url of [jobUrl, jobUrl + '/events']) {
+        expect((await instance.inject({ url, headers: bobHeaders })).statusCode).toBe(404);
+      }
+      expect((await instance.inject({ url: jobUrl, headers })).statusCode).toBe(200);
+    };
+    await assertPrivate(app);
+    await apps.pop()!.close();
+    await assertPrivate((await openApp()).app);
+  });
+
+  it('saves unavailable Play requests privately without acquiring for queue entries or invalid inputs', async () => {
+    const fetch = vi.fn(async () => { throw new Error('Unexpected provider call'); });
+    vi.stubGlobal('fetch', fetch);
+    const app = await buildApp({
+      config: { ...config, spokarrUrl: '', spokarrAdminUser: '', spokarrAdminPass: '' },
+      abs: { sessionIsAdmin: async () => true, getLibraryItems: async () => [] } as unknown as AbsClient,
+    });
+    apps.push(app);
+    const bob = sealSession({
+      absToken: 'bob-token',
+      user: { id: 'bob-id', username: 'bob', type: 'user' },
+    }, config.sessionSecret);
+    const bobHeaders = { cookie: SESSION_COOKIE_NAME + '=' + bob };
+    const play = (payload: Record<string, unknown>, listener = headers) => app.inject({
+      method: 'POST', url: '/api/jobs/grab', headers: listener, payload,
+    });
+    expect((await play({ title, asins: ['invalid'] })).statusCode).toBe(400);
+    expect((await play({ title, asins: [asin], play: false })).statusCode).toBe(409);
+    const queue = () => app.inject({ url: '/api/owner/recording-requests', headers: ownerHeaders });
+    expect((await queue()).json().requests).toEqual([]);
+
+    const first = (await play({ title, asins: [asin] })).json().job;
+    expect(first).toMatchObject({ status: 'failed', message: 'Acquisition is unavailable. Saved for admin attention.' });
+    const events = await app.inject({ url: `/api/jobs/${first.id}/events`, headers });
+    expect(events.statusCode).toBe(200);
+    expect(events.body).toContain('"status":"failed"');
+    expect((await app.inject({ url: '/api/saved', headers: bobHeaders })).json().items).toEqual([]);
+    expect((await play({ title, asins: [asin] }, bobHeaders)).json().job.id).toBe(first.id);
+    const { requests } = (await queue()).json();
+    expect(requests).toMatchObject([{ title, deliveryStatus: 'unavailable' }]);
+    expect(requests).toHaveLength(1);
+    for (const listener of [headers, bobHeaders]) {
+      expect((await app.inject({ url: '/api/saved', headers: listener })).json().items).toMatchObject([
+        { recordingRequest: { id: requests[0].id }, unstartedGrab: { id: first.id, status: 'failed' } },
+      ]);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it('saves a missing recording privately and exposes unavailable delivery', async () => {
     const { app } = await setup('downloading');
@@ -485,19 +550,22 @@ describe('GrabJob recovery', () => {
     'scans once during both live polling and restart recovery when Spokarr reports %s without an ABS ID',
     async (status) => {
       for (const recovering of [false, true]) {
-        const { app, remote, triggerScan } = await setup(status);
-        if (!recovering) await startGrab(app);
-
+        const original = await setup(status, pushbulletConfig());
+        const { remote, triggerScan } = original;
+        await startGrab(original.app);
+        if (recovering) await apps.pop()!.close();
+        const { app } = recovering ? await original.openApp() : original;
+        triggerScan.mockClear();
         const response = await app.inject({ url: jobUrl, headers });
         expect(response.statusCode).toBe(200);
         expect(response.json().job).toMatchObject({
           status: 'processing',
           libraryItemId: null,
         });
-        expect(triggerScan).toHaveBeenCalledTimes(1);
+        expect(triggerScan).toHaveBeenCalledTimes(recovering ? 1 : 0);
 
         await vi.advanceTimersByTimeAsync(minute);
-        expect(triggerScan).toHaveBeenCalledTimes(1);
+        expect(triggerScan).toHaveBeenCalledTimes(recovering ? 1 : 0);
 
         remote.status = 'available';
         remote.absId = 'abs-item';
@@ -507,7 +575,7 @@ describe('GrabJob recovery', () => {
           status: 'ready',
           libraryItemId: 'abs-item',
         });
-        expect(triggerScan).toHaveBeenCalledTimes(1);
+        expect(triggerScan).toHaveBeenCalledTimes(recovering ? 1 : 0);
         await app.close();
         apps.pop();
         vi.useRealTimers();

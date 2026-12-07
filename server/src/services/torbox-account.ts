@@ -21,6 +21,7 @@ interface AccountTorrent {
 }
 
 interface AccountPlan {
+  verified?: true;
   torrent: AccountTorrent;
   files: AccountFile[];
   metadata: StagedRecording['metadata'];
@@ -141,7 +142,18 @@ export class TorboxAccount {
         !Array.isArray(edition.narrators) || !edition.narrators.every((narrator) => typeof narrator === 'string') ||
         !Number.isInteger(edition.partCount) || edition.partCount < 1 ||
         (edition.minutes !== null && (!Number.isFinite(edition.minutes) || edition.minutes <= 0))) return Promise.resolve(false);
-    if (this.stored(id)) return Promise.resolve(true);
+    const stored = this.stored(id);
+    if (stored) {
+      const sameRecording = matches(stored.torrent.name, book, edition) &&
+        JSON.stringify(orderedFiles(stored.torrent, edition)) === JSON.stringify(stored.files) &&
+        stored.minutes === edition.minutes && stored.metadata.asin === (edition.asins.length === 1 ? edition.asins[0] : undefined);
+      if (!sameRecording) return Promise.resolve(false);
+      if (!stored.verified) {
+        this.db.prepare('UPDATE torbox_account_grabs SET plan = ? WHERE job_id = ? AND scope = ?')
+          .run(JSON.stringify({ ...stored, verified: true }), id, this.scope());
+      }
+      return Promise.resolve(true);
+    }
     const key = this.scope() + id;
     const existing = this.preparing.get(key);
     if (existing) return existing;
@@ -168,7 +180,7 @@ export class TorboxAccount {
     if (!best || (next && (!profile || compareQuality(quality(best), quality(next), profile) === 0))) return false;
     const { entry, files } = best;
     const plan: AccountPlan = {
-      torrent: entry, files,
+      verified: true, torrent: entry, files,
       metadata: { title: edition.title, authors: book.authors, narrators: edition.narrators,
         publisher: edition.publisher, asin: edition.asins.length === 1 ? edition.asins[0] : undefined },
       minutes: edition.minutes,
@@ -178,8 +190,18 @@ export class TorboxAccount {
     return true;
   }
 
+  releaseQuality(id: string) {
+    const plan = this.stored(id);
+    if (!plan) return null;
+    const formats = new Set(plan.files.map((file) => file.extension));
+    return {
+      ...labeledReleaseQuality(plan.torrent.name),
+      audioFormat: formats.size === 1 ? plan.files[0].extension : null,
+    };
+  }
+
   canResume(id: string): boolean {
-    return this.isConfigured() && Boolean(this.stored(id));
+    return this.isConfigured() && this.stored(id)?.verified === true;
   }
 
   private publicationKey(id: string): string {
@@ -190,7 +212,7 @@ export class TorboxAccount {
     const token = this.settings().torboxApiKey;
     return this.publisher.acquire(this.publicationKey(id), async () => {
       const plan = this.stored(id);
-      if (!plan) throw new Error('No confirmed account recording.');
+      if (!plan?.verified) throw new Error('No confirmed account recording.');
       const fresh = torrent(await this.client.byId(token, plan.torrent.id, this.stop.signal));
       if (!fresh || JSON.stringify(fresh) !== JSON.stringify(plan.torrent)) {
         throw new Error('The confirmed TorBox file manifest has changed.');
@@ -205,7 +227,7 @@ export class TorboxAccount {
   }
 
   verifyForListener(id: string, itemId: string, token: string): Promise<boolean> {
-    return this.publisher.verifyForListener(this.publicationKey(id), itemId, token);
+    return this.canResume(id) ? this.publisher.verifyForListener(this.publicationKey(id), itemId, token) : Promise.resolve(false);
   }
 
   async close(): Promise<void> {
@@ -290,6 +312,17 @@ export class TorboxPublic {
     this.db.prepare('INSERT OR IGNORE INTO torbox_public_grabs (job_id, scope, plan) VALUES (?, ?, ?)')
       .run(id, scope, JSON.stringify(plan));
     return 'matched';
+  }
+
+  releaseQuality(id: string) {
+    const plan = this.stored(id);
+    return plan ? labeledReleaseQuality(plan.release.title) : null;
+  }
+
+  recheckPublicRelease(id: string): Promise<void> {
+    const indexerId = this.stored(id)?.release.indexerId;
+    if (indexerId === undefined) return Promise.reject(new Error('No approved public torrent.'));
+    return new PublicProwlarr(this.settings(), this.stop.signal).verifyIndexers(indexerId);
   }
 
   canResume(id: string): boolean {

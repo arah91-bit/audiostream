@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
@@ -13,6 +13,7 @@ import { AbsClient } from '../clients/abs.js';
 import type { LibrivoxClient, LibrivoxProject } from '../clients/librivox.js';
 import type { LibrivoxImportConfig } from '../config.js';
 import { matchingDuration, orderedSource, within } from './multipart-publisher.js';
+import { movePublication, withPublicationDraft } from './publication-directory.js';
 
 const run = promisify(execFile);
 const provenance = '.audiostream-publication.json';
@@ -181,55 +182,49 @@ export class LibrivoxPublisher {
     const fingerprint = createHash('sha256').update(JSON.stringify(project.sections)).digest('hex');
     const stage = path.join(stageRoot, `${dir}-${fingerprint}`);
     await mkdir(stage, { recursive: true, mode: 0o700 });
-    const draft = await mkdtemp(path.join(stageRoot, 'librivox-'));
-    const publication: Publication = { recordingId, tracks: [] };
-    try {
-      for (const [index, section] of project.sections.entries()) {
-        signal.throwIfAborted();
-        update({ status: 'downloading', progress: Math.floor(100 * index / project.sections.length),
-          message: `Downloading section ${index + 1} of ${project.sections.length}…` });
-        const number = index + 1;
-        const file = `${String(number).padStart(6, '0')}.mp3`;
-        const stagedFile = path.join(stage, file);
-        const draftFile = path.join(draft, file);
-        if (!await lstat(stagedFile).catch(absent)) {
-          await this.download(section.url, number, draft, draftFile);
-          await this.duration(draftFile);
-          await link(draftFile, stagedFile).catch((error: NodeJS.ErrnoException) => {
-            if (error.code !== 'EEXIST') throw error;
-          });
-          await unlink(draftFile);
+    return withPublicationDraft(path.join(stageRoot, 'librivox-'), async (draft) => {
+      const publication: Publication = { recordingId, tracks: [] };
+      try {
+        for (const [index, section] of project.sections.entries()) {
+          signal.throwIfAborted();
+          update({ status: 'downloading', progress: Math.floor(100 * index / project.sections.length),
+            message: `Downloading section ${index + 1} of ${project.sections.length}…` });
+          const number = index + 1;
+          const file = `${String(number).padStart(6, '0')}.mp3`;
+          const stagedFile = path.join(stage, file);
+          const draftFile = path.join(draft, file);
+          if (!await lstat(stagedFile).catch(absent)) {
+            await this.download(section.url, number, draft, draftFile);
+            await this.duration(draftFile);
+            await link(draftFile, stagedFile).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== 'EEXIST') throw error;
+            });
+            await unlink(draftFile);
+          }
+          await link(stagedFile, draftFile);
+          publication.tracks.push({ file, duration: await this.duration(draftFile) });
         }
-        await link(stagedFile, draftFile);
-        publication.tracks.push({ file, duration: await this.duration(draftFile) });
-      }
 
-      update({ status: 'processing', progress: 100, message: 'Importing the ordered LibriVox recording…' });
-      const { book, language } = project.candidate;
-      await writeFile(path.join(draft, 'metadata.json'), JSON.stringify({
-        title: book.defaultEdition.title,
-        authors: book.authors,
-        narrators: book.defaultEdition.narrators,
-        publisher: 'LibriVox',
-        language,
-      }));
-      await writeFile(path.join(draft, provenance), JSON.stringify(publication));
-      await chmod(draft, 0o755);
-      await run('mv', ['--no-copy', '--no-clobber', '--no-target-directory', '--', draft, path.join(targetRoot, dir)],
-        { signal }).catch(async (error: unknown) => {
-        if (!await this.readPublication(dir, recordingId)) throw error;
-      });
-      const published = await this.readPublication(dir, recordingId);
-      if (!published) throw new Error('LibriVox publication could not be moved to the Audiobookshelf directory.');
-      await rm(stage, { recursive: true, force: true }).catch(this.warn);
-      return published;
-    } catch (error) {
-      const published = await this.readPublication(dir, recordingId);
-      if (published) return published;
-      throw error;
-    } finally {
-      await rm(draft, { recursive: true, force: true });
-    }
+        update({ status: 'processing', progress: 100, message: 'Importing the ordered LibriVox recording…' });
+        const { book, language } = project.candidate;
+        await writeFile(path.join(draft, 'metadata.json'), JSON.stringify({
+          title: book.defaultEdition.title,
+          authors: book.authors,
+          narrators: book.defaultEdition.narrators,
+          publisher: 'LibriVox',
+          language,
+        }));
+        await writeFile(path.join(draft, provenance), JSON.stringify(publication));
+        const published = await movePublication(draft, path.join(targetRoot, dir), signal,
+          () => this.readPublication(dir, recordingId), 'LibriVox publication could not be moved to the Audiobookshelf directory.');
+        await rm(stage, { recursive: true, force: true }).catch(this.warn);
+        return published;
+      } catch (error) {
+        const published = await this.readPublication(dir, recordingId);
+        if (published) return published;
+        throw error;
+      }
+    });
   }
 
   private async download(url: string, number: number, draft: string, output: string) {

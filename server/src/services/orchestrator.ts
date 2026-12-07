@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DatabaseSync } from 'node:sqlite';
 import type { LibrivoxPublisher } from './librivox-publisher.js';
-import type { CatalogBook, Edition, GrabJob, PlaybackSession, SavedBook } from '@audiostream/shared';
+import type { CatalogBook, Edition, GrabJob, PlaybackSession, QualityProfile, SavedBook } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrBook, SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
 import { extractPartInfo, normalizeKey, stripReleaseNoise } from './grouping.js';
@@ -9,7 +9,9 @@ import type { MultipartPublisher, MultipartSource } from './multipart-publisher.
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { manualGrabId, type ExternalRecordingSource, type SpokarrManualGrab } from './spokarr-manual-grab.js';
 
-import { torboxGrabId, type PublicTorboxLookup, type TorboxAccount, type TorboxPublic } from './torbox-account.js';
+import { torboxGrabId, type TorboxAccount, type TorboxPublic } from './torbox-account.js';
+
+import { compareQuality } from './quality-ranking.js';
 
 import { isPersonalGrab, NoCompatiblePersonalRelease, personalGrabId, type PersonalGrab } from './personal-grab.js';
 
@@ -54,7 +56,7 @@ async function multipartRequests(spokarr: SpokarrClient, books: RemoteBook[], as
 }
 
 function partSequenceProblem(books: RemoteBook[], asins?: string[]): string | null {
-  if (asins && (new Set(asins).size !== asins.length || books.some((book, index) => book.asin !== asins[index]))) {
+  if (asins && (new Set(asins).size !== asins.length || books.some((book, index) => book.asin?.toUpperCase() !== asins[index]))) {
     return 'The parts of this audiobook could not be verified in listening order.';
   }
   const parts = books.map((book) => extractPartInfo(book.title ?? ''));
@@ -84,9 +86,9 @@ function failedPartStatus(state?: string): boolean {
   return state === 'not_found' || state === 'failed' || state === 'declined';
 }
 
-function completeTimeline(playback: PlaybackSession, books: RemoteBook[]): boolean {
+function completeTimeline(playback: PlaybackSession, books: RemoteBook[], requireChapters = true): boolean {
   const { tracks, chapters, duration } = playback;
-  if (!Number.isFinite(duration) || duration <= 0 || !tracks.length || !chapters.length) return false;
+  if (!Number.isFinite(duration) || duration <= 0 || !tracks.length || (requireChapters && !chapters.length)) return false;
 
   // Catalog runtimes are rounded to minutes. For releases with runtimes, reject
   // a manifest that is shorter than the sum even after allowing for rounding.
@@ -97,6 +99,7 @@ function completeTimeline(playback: PlaybackSession, books: RemoteBook[]): boole
   const trackFiles = new Set<string>();
   for (const [index, track] of tracks.entries()) {
     if (
+      !Number.isInteger(track.index) || track.index < 0 || !track.ino ||
       !Number.isFinite(track.duration) || track.duration <= 0 ||
       !Number.isFinite(track.startOffset) || Math.abs(track.startOffset - nextOffset) > 0.1 ||
       (index > 0 && track.index <= tracks[index - 1].index) ||
@@ -111,7 +114,7 @@ function completeTimeline(playback: PlaybackSession, books: RemoteBook[]): boole
   const chapterIds = new Set<number>();
   for (const chapter of chapters) {
     if (
-      !Number.isFinite(chapter.start) || !Number.isFinite(chapter.end) ||
+      !Number.isInteger(chapter.id) || !Number.isFinite(chapter.start) || !Number.isFinite(chapter.end) ||
       chapter.start < previousEnd - 0.1 || chapter.end <= chapter.start ||
       chapter.end > duration + 0.1 || chapterIds.has(chapter.id)
     ) return false;
@@ -127,6 +130,7 @@ interface InternalJob {
   failure?: Promise<void>;
   running: boolean;
   absToken?: string;
+  spokarrListenerTokens?: Set<string>;
   authors: string[];
   tracking: RemoteGrabTracking;
   manualScope?: string;
@@ -163,13 +167,14 @@ export class GrabOrchestrator {
   private closed = false;
   private jobs = new Map<string, InternalJob>();
   private keyToJobId = new Map<string, string>();
+  private torboxSelections = new Map<string, ReturnType<GrabOrchestrator['selectTorboxRoute']>>();
 
   constructor(
     private readonly spokarr: SpokarrClient,
     private readonly pollIntervalMs = 2500,
     private readonly abs?: Pick<
       AbsClient,
-      'triggerScan' | 'findItemByAsinOrTitle' | 'getDownloadSession'
+      'triggerScan' | 'findItemByAsinOrTitle' | 'getDownloadSession' | 'getAudioManifest'
     >,
     private readonly captureFailure?: (job: GrabJob) => Promise<GrabJob>,
     private readonly multipart?: {
@@ -185,6 +190,7 @@ export class GrabOrchestrator {
     private readonly loadVerifiedAsinRecording?: (title: string, asins: string[]) => Promise<DiscoveryCandidate | null>,
     private readonly db?: DatabaseSync,
     private readonly canAcquireSpokarr?: () => boolean,
+    private readonly qualityProfile?: () => QualityProfile,
   ) {}
 
   close(): void {
@@ -205,14 +211,14 @@ export class GrabOrchestrator {
     let retry: ReturnType<typeof setTimeout> | undefined;
     const deliver = (job: GrabJob) => {
       if (!active || this.closed) return;
-      if (!absToken || job.status !== 'ready') {
+      if (job.status !== 'ready') {
         listener(job);
         return;
       }
       void runInListenerContext(() => this.forListener(job, absToken)).then((visible) => {
         if (!active || this.closed) return;
         listener(visible);
-        if (visible.status === 'processing') {
+        if (visible.status === 'processing' && absToken) {
           if (!active) return;
           retry = setTimeout(() => deliver(job), this.pollIntervalMs);
           retry.unref();
@@ -254,12 +260,17 @@ export class GrabOrchestrator {
         await this.manual.verify(job.id, this.manual.scope(), job.libraryItemId, absToken).catch(() => false)) {
       return job;
     }
-    if (!job.source && absToken && this.abs &&
-        (job.asins.length === 1 || !this.multipart || this.multipart.isConfigured())) {
-      const playback = await this.abs.getDownloadSession(absToken, job.libraryItemId).catch(() => null);
-      if (playback) return job;
-    }
+    if (!job.source && absToken && await this.verifySpokarrForListener(job, absToken)) return job;
     return { ...job, status: 'processing', message: 'Waiting for a playable audiobook in your library…', libraryItemId: null };
+  }
+
+  private async verifySpokarrForListener(job: GrabJob, absToken: string): Promise<boolean> {
+    const snapshot = await this.inspectRemoteGrabState({
+      jobId: job.id, fallbackTitle: job.title, asins: job.asins,
+      fallbackAuthors: [], absToken,
+      tracking: this.jobs.get(job.id)?.tracking,
+    }).catch(() => null);
+    return snapshot?.job.status === 'ready' && snapshot.job.libraryItemId === job.libraryItemId;
   }
 
   private async verifyPersonalForListener(
@@ -271,7 +282,7 @@ export class GrabOrchestrator {
     if (!route) return this.personal!.verify(job.id, scope, itemId, token).catch(() => false);
     if (route === 'spokarr') {
       return alternateScope === this.manual?.scope() &&
-        Boolean(await this.abs?.getDownloadSession(token, itemId).catch(() => null));
+        this.verifySpokarrForListener(job, token);
     }
     if (route === 'manual') {
       return this.manual?.scope() === alternateScope &&
@@ -302,6 +313,10 @@ export class GrabOrchestrator {
     const id = `grab-librivox-${source.recordingId}`;
     const existing = this.jobs.get(id);
     if (existing && existing.job.status !== 'failed') {
+      if (existing.failure) {
+        await existing.failure;
+        return this.startLibrivoxGrab(source, title, options);
+      }
       const visible = await this.forListener(existing.job, options?.absToken);
       options?.onStart?.(visible);
       return visible;
@@ -319,11 +334,11 @@ export class GrabOrchestrator {
     const operation = this.librivox!.acquire(source.recordingId, (patch) => this.emit(entry, patch));
     void operation.then((libraryItemId) => {
       if (!this.closed) this.emit(entry, { status: 'ready', progress: 100, message: null, libraryItemId });
-    }, () => {
-      if (!this.closed) this.emit(entry, {
-        status: 'failed', message: 'LibriVox import failed. Play again to retry the recording.',
+    }, async () => {
+      if (!this.closed) await this.reportFailure(entry, {
+        ...entry.job, status: 'failed', message: 'LibriVox import failed. Play again to retry the recording.',
       });
-    });
+    }).finally(() => { entry.running = false; });
     return job;
   }
 
@@ -434,23 +449,16 @@ export class GrabOrchestrator {
       if (!permitted) throw error;
 
       const candidate = JSON.parse(permitted.recording) as DiscoveryCandidate;
-      const { book } = candidate;
-      const edition = book.defaultEdition;
       const select = (route: NonNullable<PersonalFallback['alternate_route']>, alternateScope: string) => {
         this.db!.prepare(`UPDATE personal_grab_fallbacks SET alternate_route = ?, alternate_scope = ?
           WHERE job_id = ? AND scope = ?`).run(route, alternateScope, job.id, scope);
       };
       if (permitted.cloud_allowed) {
-        for (const route of ['public', 'account'] as const) {
-          const alternateId = torboxGrabId(job.asins, job.source, route === 'public');
-          const alternate = this.torboxFor(alternateId);
-          if (!alternate?.isConfigured()) continue;
-          const alternateScope = alternate.scope();
-          const result = await alternate.prepare(alternateId, book, edition);
-          if (!current() || alternateScope !== alternate.scope() || result === 'unavailable') throw error;
-          if (!result || result === 'missing') continue;
-          select(route, alternateScope);
-          return alternate.acquire(alternateId, update);
+        const alternate = await this.prepareTorboxRoute(candidate, job.asins, job.source);
+        if (!current() || alternate === 'unavailable') throw error;
+        if (alternate) {
+          select(isPublicTorboxGrab(alternate.id) ? 'public' : 'account', alternate.scope);
+          return alternate.client.acquire(alternate.id, update);
         }
       }
 
@@ -538,31 +546,90 @@ export class GrabOrchestrator {
     return isPublicTorboxGrab(id) ? this.publicTorbox : this.torbox;
   }
 
-  async startTorboxGrab(
-    book: CatalogBook,
-    edition: Edition,
+  private prepareTorboxRoute(
+    recording: DiscoveryCandidate | null,
     asins: string[],
-    source: ExternalRecordingSource | undefined,
-    options: { absToken?: string; onStart?: (job: GrabJob) => void },
-  ): Promise<GrabJob | null> {
+    source?: GrabJob['source'],
+    existingOnly = false,
+  ): ReturnType<GrabOrchestrator['selectTorboxRoute']> {
     const id = torboxGrabId(asins, source);
-    if (!await this.torbox?.prepare(id, book, edition)) return null;
-    return this.startPreparedTorboxGrab(id, edition.title, asins, source, options);
+    const selecting = this.torboxSelections.get(id);
+    if (selecting) return selecting;
+    const selection = this.selectTorboxRoute(id, torboxGrabId(asins, source, true), recording, existingOnly)
+      .finally(() => this.torboxSelections.delete(id));
+    this.torboxSelections.set(id, selection);
+    return selection;
   }
 
-  async startPublicTorboxGrab(
-    recording: DiscoveryCandidate,
-    asins: string[],
-    source: ExternalRecordingSource | undefined,
-    options: PersonalGrabOptions,
-  ): Promise<{ lookup: PublicTorboxLookup; job?: GrabJob }> {
+  private async selectTorboxRoute(
+    accountId: string,
+    publicId: string,
+    recording: DiscoveryCandidate | null,
+    existingOnly: boolean,
+  ): Promise<{ id: string; scope: string; client: TorboxAccount | TorboxPublic } | 'unavailable' | null> {
+    let selected = this.db?.prepare(
+      'SELECT job_id, scope FROM torbox_recording_routes WHERE recording_id = ?',
+    ).get(accountId);
+    if (!selected) {
+      // Legacy Saved jobs predate the route table. Resume their original route,
+      // including failed jobs whose old submission may still exist.
+      const previous = this.db?.prepare('SELECT DISTINCT grab_job_id FROM saved_books WHERE grab_job_id IN (?, ?)')
+        .all(accountId, publicId) ?? [];
+      if (previous.length > 1) return 'unavailable';
+      const id = previous[0]?.grab_job_id;
+      if (id === accountId || id === publicId) selected = { job_id: id, scope: this.torboxFor(id)?.scope() ?? '' };
+    }
+    if (selected) {
+      const id = selected.job_id;
+      if (id !== accountId && id !== publicId) return 'unavailable';
+      const client = this.torboxFor(id);
+      const scope = client?.scope();
+      if (!client || !scope || scope !== selected.scope) return 'unavailable';
+      // Account plans from before catalog verification need fresh evidence on Play.
+      if (!client.canResume(id) && id === accountId && recording) {
+        await this.torbox?.prepare(id, recording.book, recording.book.defaultEdition);
+      }
+      return client.canResume(id) ? { id, scope, client } : 'unavailable';
+    }
+    if (!recording || existingOnly) return null;
     const { book } = recording;
+
+    // Public and account lookups receive canonical recording metadata only.
+    // Validate the public indexer before permitting either prepared route to run.
     const edition = book.defaultEdition;
-    const id = torboxGrabId(asins, source, true);
-    const lookup = await this.publicTorbox?.prepare(id, book, edition) ?? 'unavailable';
-    return lookup === 'matched'
-      ? { lookup, job: await this.startPreparedTorboxGrab(id, edition.title, asins, source, options) }
-      : { lookup };
+    const publicClient = this.publicTorbox;
+    const account = this.torbox;
+    const publicScope = publicClient?.scope();
+    const accountScope = account?.scope();
+    const lookup = publicClient?.isConfigured() ? await publicClient.prepare(publicId, book, edition) : 'missing';
+    if (lookup === 'unavailable') return 'unavailable';
+    if (lookup === 'matched' && !await publicClient!.recheckPublicRelease(publicId).then(() => true, () => false)) {
+      return 'unavailable';
+    }
+    const accountMatched = account?.isConfigured() && await account.prepare(accountId, book, edition);
+    if (publicScope !== publicClient?.scope() || accountScope !== account?.scope()) return 'unavailable';
+    const publicQuality = lookup === 'matched' ? publicClient!.releaseQuality(publicId) : null;
+    const accountQuality = accountMatched ? account!.releaseQuality(accountId) : null;
+    const profile = this.qualityProfile?.();
+    const comparable = profile && publicQuality && accountQuality && {
+      ...profile,
+      rules: profile.rules.filter(({ id }) =>
+        (id === 'bitrate' && Boolean(publicQuality.bitrateKbps && accountQuality.bitrateKbps)) ||
+        (id === 'm4b' && Boolean(publicQuality.audioFormat && accountQuality.audioFormat))),
+    };
+    const preferAccount = comparable && compareQuality(accountQuality!, publicQuality!, comparable) < 0;
+    const choosePublic = lookup === 'matched' && !preferAccount;
+    const id = choosePublic ? publicId : accountId;
+    const scope = choosePublic ? publicScope : accountScope;
+    const client = choosePublic ? publicClient : account;
+    if (!choosePublic && !accountMatched) return null;
+    if (!client || !scope) return 'unavailable';
+    this.db?.prepare(
+      'INSERT OR IGNORE INTO torbox_recording_routes (recording_id, job_id, scope) VALUES (?, ?, ?)',
+    ).run(accountId, id, scope);
+    const pinned = this.db?.prepare('SELECT job_id, scope FROM torbox_recording_routes WHERE recording_id = ?').get(accountId);
+    if (pinned && (pinned.job_id !== id || pinned.scope !== scope)) return 'unavailable';
+    return { id, scope, client };
   }
 
   private startPreparedTorboxGrab(
@@ -676,17 +743,39 @@ export class GrabOrchestrator {
     return job;
   }
 
-  async startGrab(
+  async startRecording(
+    title: string,
+    asins: string[],
+    source: GrabJob['source'],
+    verified: DiscoveryCandidate | null,
+    options: PersonalGrabOptions,
+  ): Promise<GrabJob | null> {
+    if (source?.provider === 'librivox') {
+      return this.canAcquireLibrivox() ? this.startLibrivoxGrab(source, title, options) : null;
+    }
+    if (source && source.provider !== 'audiobookdb') return null;
+    const identity = { asins, source };
+    const canUsePersonal = this.canAcquirePersonal(identity);
+    const knownPersonalRecording = canUsePersonal && this.hasPersonalRecording(identity);
+    if (knownPersonalRecording) return this.startPersonalGrab(identity, title, null, { ...options, allowCloudFallback: true });
+    const route = await this.prepareTorboxRoute(verified, asins, source, canUsePersonal);
+    if (route === 'unavailable') return null;
+    if (route) return this.startPreparedTorboxGrab(route.id, verified?.book.defaultEdition.title ?? title, asins, source, options);
+    if (canUsePersonal) {
+      return verified ? this.startPersonalGrab(identity, title, verified, { ...options, allowCloudFallback: true }) : null;
+    }
+    if ((source && !verified) || !this.canAcquireSpokarr?.()) return null;
+    return source && verified
+      ? this.startManualGrab(source, verified.book.defaultEdition.title, verified, options)
+      : this.startGrab(title, asins, { ...options, authors: verified?.book.authors });
+  }
+
+  private async startGrab(
     title: string,
     asins: string[],
     options?: PersonalGrabOptions & { authors?: string[] }
   ): Promise<GrabJob> {
     const normalizedAsins = asins.map((a) => a.trim().toUpperCase());
-    if (this.canAcquirePersonal({ asins: normalizedAsins })) {
-      const verified = this.hasPersonalRecording({ asins: normalizedAsins }) ? null :
-        await this.verifyAsinRecording(title, normalizedAsins);
-      return this.startPersonalGrab({ asins: normalizedAsins }, title, verified, options);
-    }
     const key = normalizedAsins.join(',');
     const existingId = this.keyToJobId.get(key);
     if (existingId) {
@@ -696,9 +785,7 @@ export class GrabOrchestrator {
           await existing.failure;
           return this.startGrab(title, asins, options);
         }
-        if (options?.absToken && !existing.absToken) {
-          existing.absToken = options.absToken;
-        }
+        if (options?.absToken) existing.spokarrListenerTokens?.add(options.absToken);
         if (options?.authors?.length && existing.authors.length === 0) {
           existing.authors = options.authors;
         }
@@ -722,7 +809,7 @@ export class GrabOrchestrator {
       },
       listeners: new Set(),
       running: true,
-      absToken: options?.absToken,
+      spokarrListenerTokens: new Set(options?.absToken ? [options.absToken] : []),
       authors: options?.authors ?? [],
       tracking: { triggeredScan: false },
     };
@@ -755,9 +842,7 @@ export class GrabOrchestrator {
       if (existing.manualListenerTokens && options?.absToken) {
         existing.manualListenerTokens?.add(options.absToken);
       }
-      if (options?.absToken && !existing.absToken) {
-        existing.absToken = options.absToken;
-      }
+      if (options?.absToken) existing.spokarrListenerTokens?.add(options.absToken);
       if (options?.authors?.length && existing.authors.length === 0) {
         existing.authors = options.authors;
       }
@@ -766,6 +851,9 @@ export class GrabOrchestrator {
     }
 
     const fallback = options?.fallbackGrab;
+    if (fallback?.id === jobId && fallback.status === 'failed' && jobId.startsWith('grab-unavailable-')) {
+      return fallback;
+    }
     if (isPersonalGrab(jobId)) return fallback?.id === jobId ? this.restorePersonalGrab(fallback, options?.absToken) : null;
     if (fallback && fallback.id === jobId && isTorboxGrab(fallback)) return this.restoreTorboxGrab(fallback, options?.absToken);
     if (fallback?.source?.provider === 'audiobookdb' && jobId === manualGrabId(fallback.source)) {
@@ -814,7 +902,7 @@ export class GrabOrchestrator {
       job: snapshot.job,
       listeners: new Set(),
       running: !isTerminalGrabStatus(snapshot.job.status),
-      absToken: options?.absToken,
+      spokarrListenerTokens: new Set(options?.absToken ? [options.absToken] : []),
       authors: snapshot.authors,
       tracking: snapshot.tracking,
     };
@@ -894,12 +982,12 @@ export class GrabOrchestrator {
     const primaryAsin = asins[0];
     const bookInfo = await this.spokarr.getBook(primaryAsin);
     let req = bookInfo.request;
-    if (!req) {
+    if (req?.asin?.toUpperCase() !== primaryAsin) {
       const requests = await this.spokarr.getRequests();
       const requestId = bookInfo.status?.requestId ?? primaryRequestId;
-      req = requests.find((request) => request.id === requestId);
+      req = requests.find((request) => request.asin?.toUpperCase() === primaryAsin && request.id === requestId);
       if (!req && !bookInfo.status?.requestId) {
-        req = requests.find((request) => request.asin === primaryAsin);
+        req = requests.find((request) => request.asin?.toUpperCase() === primaryAsin);
       }
     }
 
@@ -923,7 +1011,7 @@ export class GrabOrchestrator {
       state,
     });
 
-    const partProblem = partSequenceProblem([bookInfo]);
+    const partProblem = partSequenceProblem([bookInfo], asins);
     if (partProblem) return snapshot('failed', 0, partProblem);
 
     if (failedPartStatus(state)) {
@@ -939,25 +1027,32 @@ export class GrabOrchestrator {
       state === 'available' ||
       bookInfo.status?.state === 'available';
     if (inImportStage) {
-      let absId = bookInfo.status?.absId ?? req?.absId;
-      if (!absId && absToken) {
-        if (!triggeredScan && this.abs?.triggerScan) {
-          triggeredScan = true;
-          await this.abs.triggerScan(absToken);
-        }
-        if (this.abs?.findItemByAsinOrTitle) {
-          absId = await this.abs.findItemByAsinOrTitle(
-            absToken,
-            primaryAsin,
-            title,
-            authors,
-            false
-          );
+      if (absToken && !triggeredScan && !req?.absId && this.abs?.triggerScan) {
+        triggeredScan = true;
+        await this.abs.triggerScan(absToken);
+      }
+      if (req?.status === 'available' && req.id && absToken && this.abs) {
+        const itemId = req.absId ?? await this.abs.findItemByAsinOrTitle(
+          absToken, primaryAsin, title, authors, false,
+        );
+        if (itemId) {
+          const manifest = await this.abs.getAudioManifest(absToken, itemId).catch(() => null);
+          const narrators = (bookInfo.narrators ?? []).map(normalizeKey).filter(Boolean);
+          const playback = manifest?.session;
+          const runtime = (bookInfo.minutes ?? 0) * 60;
+          const exactIdentity = manifest?.asin ? manifest.asin.toUpperCase() === primaryAsin :
+            req.absId === itemId && !!playback?.title &&
+            normalizeKey(stripReleaseNoise(playback.title)) === normalizeKey(stripReleaseNoise(title)) &&
+            (!authors.length || authors.every((author) => playback.authors?.some((name) => normalizeKey(name) === normalizeKey(author))));
+          if (manifest?.id === itemId && playback && exactIdentity &&
+              (!narrators.length || normalizeKey(playback.narratorName ?? '') === narrators.join(' ')) &&
+              (!runtime || playback.duration <= runtime + Math.max(60, runtime * 0.03)) &&
+              completeTimeline(playback, [bookInfo], false)) {
+            return snapshot('ready', 100, 'Ready to play!', itemId);
+          }
         }
       }
-      return absId
-        ? snapshot('ready', 100, 'Ready to play!', absId)
-        : snapshot('processing', 100, 'Importing into your library…');
+      return snapshot('processing', 100, 'Importing into your library…');
     }
 
     if (state === 'downloading') {
@@ -1034,7 +1129,8 @@ export class GrabOrchestrator {
         asin: request.asin, requestId: request.id, itemId: request.absId,
       }] : []);
       if (parts.length === asins.length) {
-        const itemId = await this.multipart.publisher.reconcile(parts, books, false);
+        const itemId = absToken
+          ? await this.multipart.publisher.reconcile(parts, books, false, absToken) : null;
         if (itemId) return snapshot('ready', 100, 'Ready to play!', 'available', itemId);
         if (publish) void this.multipart.publisher.reconcile(parts, books, true);
       }
@@ -1088,15 +1184,22 @@ export class GrabOrchestrator {
       }
 
       while (!this.closed) {
-        const snapshot = await this.inspectRemoteGrabState({
+        const tokens = [...entry.spokarrListenerTokens ?? entry.manualListenerTokens ?? []];
+        const inspect = (absToken?: string) => this.inspectRemoteGrabState({
           jobId: entry.job.id,
           fallbackTitle: entry.job.title,
           asins: entry.job.asins,
           fallbackAuthors: entry.authors,
-          absToken: entry.absToken,
+          absToken,
           tracking: entry.tracking,
           publish: true,
         }).catch(() => null);
+        let snapshot = await inspect(tokens[0]);
+        for (const token of tokens.slice(1)) {
+          if (snapshot?.job.status !== 'processing' && snapshot) break;
+          if (snapshot) entry.tracking = snapshot.tracking;
+          snapshot = await inspect(token) ?? snapshot;
+        }
         if (this.closed) return;
 
         if (snapshot) {

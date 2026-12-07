@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { chmod, lstat, mkdtemp, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
@@ -12,6 +12,7 @@ import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrBook } from '../clients/spokarr.js';
 import type { MultipartImportConfig } from '../config.js';
 import { stripReleaseNoise } from './grouping.js';
+import { movePublication, withPublicationDraft } from './publication-directory.js';
 
 type Chapter = PlaybackSession['chapters'][number];
 type Manifest = Awaited<ReturnType<AbsClient['getAudioManifest']>>;
@@ -104,7 +105,7 @@ export class MultipartPublisher {
     await Promise.allSettled(this.pending.values());
   }
 
-  async reconcile(parts: MultipartSource[], books: SpokarrBook[], publish: boolean): Promise<string | null> {
+  async reconcile(parts: MultipartSource[], books: SpokarrBook[], publish: boolean, token?: string): Promise<string | null> {
     const identity = parts.map(({ asin }) => asin);
     if (
       new Set(identity).size !== parts.length ||
@@ -116,7 +117,7 @@ export class MultipartPublisher {
     const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
     const existing = this.pending.get(key);
     if (existing) return publish ? existing : null;
-    if (!publish) return this.findPublished(key, parts).catch(() => null);
+    if (!publish) return this.findPublished(key, parts, token).catch(() => null);
 
     if ((this.retryAt.get(key) ?? 0) > Date.now() || this.closeSignal.signal.aborted) return null;
     const operation = this.reconcilePublication(key, parts, books).then((itemId) => {
@@ -148,16 +149,17 @@ export class MultipartPublisher {
     return publication;
   }
 
-  private async findPublished(key: string, parts: MultipartSource[]): Promise<string | null> {
+  private async findPublished(key: string, parts: MultipartSource[], listenerToken?: string): Promise<string | null> {
     const publication = await this.readPublication(key, parts);
     if (!publication) return null;
     const { absToken, absTargetDirectory, targetLibraryId } = this.config;
     const directory = path.posix.join(absTargetDirectory, `audiostream-${key}`);
     const signal = AbortSignal.any([this.closeSignal.signal, AbortSignal.timeout(15_000)]);
-    const items = await this.abs.getLibraryItems(absToken, 500, signal);
+    const token = listenerToken ?? absToken;
+    const items = await this.abs.getLibraryItems(token, 500, signal);
     const item = items.find((candidate) => candidate.path === directory);
     if (!item) return null;
-    const manifest = await this.abs.getAudioManifest(absToken, item.id, signal);
+    const manifest = await this.abs.getAudioManifest(token, item.id, signal);
     return manifest.id === item.id && manifest.libraryId === targetLibraryId && manifest.path === directory &&
       matchesPublication(manifest, directory, publication) ? item.id : null;
   }
@@ -208,12 +210,11 @@ export class MultipartPublisher {
       return manifest;
     }));
 
-    const draft = await mkdtemp(path.join(stageRoot, 'audiostream-'));
-    const publication: Publication = { parts, tracks: [], chapters: [] };
-    let offset = 0;
-    const primary = books[0];
-    const title = stripReleaseNoise(primary.title);
-    try {
+    return withPublicationDraft(path.join(stageRoot, 'audiostream-'), async (draft) => {
+      const publication: Publication = { parts, tracks: [], chapters: [] };
+      let offset = 0;
+      const primary = books[0];
+      const title = stripReleaseNoise(primary.title);
       for (const [partIndex, source] of sources.entries()) {
         const { session, trackPaths } = source;
         for (const [trackIndex, track] of session.tracks.entries()) {
@@ -275,20 +276,8 @@ export class MultipartPublisher {
         chapters: publication.chapters,
       }));
       await writeFile(path.join(draft, PROVENANCE), JSON.stringify(publication));
-      await chmod(draft, 0o755);
-      signal.throwIfAborted();
-      try {
-        await run('mv', [
-          '--no-copy', '--no-clobber', '--no-target-directory', '--', draft,
-          path.join(targetRoot, `audiostream-${key}`),
-        ], { signal });
-      } catch (error) {
-        // Another AudioStream process may have won the atomic rename.
-        if (!await this.readPublication(key, parts)) throw error;
-      }
-      if (!await this.readPublication(key, parts)) throw new Error('Multipart publication was not moved.');
-    } finally {
-      await rm(draft, { recursive: true, force: true });
-    }
+      await movePublication(draft, path.join(targetRoot, `audiostream-${key}`), signal,
+        () => this.readPublication(key, parts), 'Multipart publication was not moved.');
+    });
   }
 }

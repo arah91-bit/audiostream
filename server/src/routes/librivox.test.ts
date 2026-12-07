@@ -241,3 +241,65 @@ it('resumes the exact staged recording across listeners and restart, then verifi
     await rm(root, { recursive: true, force: true });
   }
 });
+
+
+it('queues a failed LibriVox Play and retries the exact verified recording with Spokarr disabled', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = await mkdtemp(join(tmpdir(), 'audiostream-librivox-retry-'));
+  let now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const exact = project('254', 'Pride and Prejudice', ['Annie Coleman Rothenberg']);
+  const upstream = vi.fn(async (input: string | URL) => {
+    const url = new URL(input);
+    if (url.origin === 'https://librivox.org') {
+      if (url.searchParams.has('id')) {
+        expect(url.searchParams.get('id')).toBe(exact.id);
+        return Response.json({ books: [] });
+      }
+      return Response.json({ books: [project('253', exact.title, ['Different Reader']), exact] });
+    }
+    if (url.origin === 'http://abs.test' && url.pathname === '/api/libraries/library') {
+      return Response.json({ id: 'library', mediaType: 'book', folders: [{ path: '/books' }] });
+    }
+    throw new Error('Unexpected provider call');
+  });
+  vi.stubGlobal('fetch', upstream);
+  try {
+    app = await buildApp({
+      config: { ...config, dbPath: join(root, 'app.sqlite'),
+        librivoxImport: { stagingDirectory: root, targetDirectory: root, absTargetDirectory: '/books' } },
+      initialInstallationSettings: { librivoxEnabled: 'true', absApiKey: 'import-key' },
+      abs: { sessionIsAdmin: async () => true, getLibraryItems: async () => [] } as unknown as AbsClient,
+    });
+    const play = await app.inject({
+      method: 'POST', url: '/api/jobs/grab', headers,
+      payload: { title: exact.title, source: { provider: 'librivox', recordingId: exact.id } },
+    });
+    const id = play.json().job.id;
+    const read = () => app!.inject({ url: '/api/jobs/' + id, headers });
+    await vi.waitFor(async () => expect((await read()).json().job).toMatchObject({
+      status: 'failed', message: expect.stringContaining('Saved for admin attention.'),
+    }));
+    const queue = () => app!.inject({ url: '/api/owner/recording-requests', headers });
+    const { requests } = (await queue()).json();
+    expect(requests).toMatchObject([{ title: exact.title, deliveryStatus: 'unavailable' }]);
+    now += 3100;
+    const retry = await app.inject({
+      method: 'POST', url: `/api/owner/recording-requests/${requests[0].id}/retry`, headers,
+    });
+    expect(retry.json()).toEqual({ outcome: 'acquiring' });
+    now += 3100;
+    await vi.waitFor(() => {
+      const requests = upstream.mock.calls.map(([url]) => new URL(url));
+      expect(requests.filter((url) => url.hostname === 'librivox.org' && url.searchParams.get('id') === exact.id)).toHaveLength(2);
+    });
+    expect((await queue()).json().requests).toHaveLength(1);
+  } finally {
+    await app?.close();
+    app = undefined;
+    clock.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -368,7 +368,8 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
 
   it('reconciles explicit bookmark actions independently of newer GrabJob updates', async () => {
     const config = makeTestConfig();
-    const app = await buildApp({ config });
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
     apps.push(app);
     const book = makeBook('grab', 'Grab Book');
     const bookmark: SavedBook = {
@@ -402,7 +403,11 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
     await sync({ items: [bookmark] });
     expect(await sync({
       items: [{ ...bookmark, isBookmarked: false, unstartedGrab: job, updatedAt: 400 }],
-    })).toEqual([expect.objectContaining({ isBookmarked: true, unstartedGrab: job })]);
+    })).toEqual([expect.objectContaining({ isBookmarked: true, unstartedGrab: null })]);
+    expect((await app.inject({
+      url: '/api/jobs/' + job.id, headers: { cookie: authCookie(config) },
+    })).statusCode).toBe(404);
+    new SavedStore(db).startGrab('user-1', book, job);
 
     expect(await sync({ items: [], deleted: [{ bookId: book.id, deletedAt: 200 }] }))
       .toEqual([expect.objectContaining({ isBookmarked: false, unstartedGrab: job })]);
