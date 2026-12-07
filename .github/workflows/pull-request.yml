@@ -17,6 +17,10 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Install audio import test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
       - run: npm ci
       - name: Build shared, server, and web workspaces
         run: npm run build
