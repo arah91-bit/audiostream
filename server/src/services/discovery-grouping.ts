@@ -1,4 +1,6 @@
-import type { CatalogBook, Edition } from '@audiostream/shared';
+import { createHash } from 'node:crypto';
+import type { CatalogBook, Edition, GroupingBook, GroupingCorrection } from '@audiostream/shared';
+import type { GroupingCorrectionStore, GroupingRules } from '../db/grouping-correction-store.js';
 import {
   catalogBookId,
   compareEditions,
@@ -163,30 +165,143 @@ function mergeWork(group: DiscoveryCandidate[]): CatalogBook {
   };
 }
 
-export function groupDiscoveryBooks(candidates: DiscoveryCandidate[]): CatalogBook[] {
-  const groups: DiscoveryCandidate[][] = [];
+function identity(parts: string[]): string {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+
+function editionsOf({ editions, defaultEdition }: CatalogBook): Edition[] {
+  return editions.length ? editions : [defaultEdition];
+}
+
+function recordingKeys(edition: Edition): string[] {
+  if (edition.libraryItemId) return [identity(['audiobookshelf', edition.libraryItemId])];
+  if (edition.id?.startsWith('edition::abs::')) return [identity(['audiobookshelf', edition.id.slice('edition::abs::'.length)])];
+  if (edition.sources?.length) {
+    return edition.sources.map(({ provider, recordingId }) => identity([provider, recordingId]));
+  }
+  return [...new Set(edition.asins.map((asin) => identity(['spokarr', asin.trim().toUpperCase()])))];
+}
+
+function correctionBetween(
+  left: string[], right: string[], rules: GroupingRules,
+): GroupingCorrection['operation'] | undefined {
+  let operation: GroupingCorrection['operation'] | undefined;
+  for (const a of left) {
+    for (const b of right) {
+      const rule = a < b ? rules.get(a)?.get(b) : rules.get(b)?.get(a);
+      if (rule === 'separate') return rule;
+      if (rule) operation = rule;
+    }
+  }
+  return operation;
+}
+
+function collectWorks(candidates: DiscoveryCandidate[], store?: GroupingCorrectionStore) {
+  const keys = new Map<DiscoveryCandidate, string[]>();
+  for (const candidate of candidates) {
+    keys.set(candidate, editionsOf(candidate.book).flatMap(recordingKeys));
+  }
+  const rules = store?.read(new Set([...keys.values()].flat())) ?? new Map();
+  const affected = new Set<string>();
+  for (const [key, pairs] of rules) {
+    affected.add(key);
+    for (const other of pairs.keys()) affected.add(other);
+  }
+
+  // Split preassembled works at Edition boundaries only where a correction
+  // applies. The parts of each individual recording always stay together.
+  const recordings = candidates.flatMap((candidate) => {
+    if (!keys.get(candidate)!.some((key) => affected.has(key))) return [candidate];
+    return editionsOf(candidate.book).map((edition) => {
+      const recording = {
+        ...candidate,
+        book: {
+          ...candidate.book,
+          editions: [edition],
+          defaultEdition: edition,
+          inLibrary: Boolean(edition.libraryItemId),
+          libraryItemId: edition.libraryItemId,
+        },
+      };
+      keys.set(recording, recordingKeys(edition));
+      return recording;
+    });
+  });
+
+  const correction = (a: DiscoveryCandidate, b: DiscoveryCandidate) =>
+    correctionBetween(keys.get(a)!, keys.get(b)!, rules);
   // Anchor works to authorized LibraryItems before optional provider editions arrive.
-  const ordered = [...candidates].sort((a, b) => Number(b.book.inLibrary) - Number(a.book.inLibrary));
+  const ordered = [...recordings].sort((a, b) => Number(b.book.inLibrary) - Number(a.book.inLibrary));
+  const explicitGroups: DiscoveryCandidate[][] = [];
   for (const candidate of ordered) {
-    const matches = groups.filter((group) => group.every((other) => sameWork(other, candidate)));
-    if (matches.length === 1) matches[0].push(candidate);
-    else groups.push([candidate]);
+    const matches = explicitGroups.filter((group) =>
+      group.some((other) => correction(other, candidate) === 'combine') &&
+      group.every((other) => correction(other, candidate) !== 'separate'));
+    const first = matches[0];
+    if (!first) {
+      explicitGroups.push([candidate]);
+      continue;
+    }
+    first.push(candidate);
+    for (const group of matches.slice(1)) {
+      if (first.every((a) => group.every((b) => correction(a, b) !== 'separate'))) {
+        first.push(...group);
+        explicitGroups.splice(explicitGroups.indexOf(group), 1);
+      }
+    }
+  }
+
+  const groups: DiscoveryCandidate[][] = [];
+  for (const component of explicitGroups) {
+    const matches = groups.filter((group) => group.every((a) => component.every((b) =>
+      correction(a, b) !== 'separate' && sameWork(a, b))));
+    if (matches.length === 1) matches[0].push(...component);
+    else groups.push(component);
   }
 
   const usedIds = new Set<string>();
   return groups.map((group) => {
     const book = mergeWork(group);
-    if (!usedIds.has(book.id)) {
-      usedIds.add(book.id);
-      return book;
-    }
-    const edition = book.defaultEdition;
-    const baseId = `${book.id}::${edition.id ?? edition.libraryItemId ?? edition.primaryAsin}`;
-    let id = baseId;
-    for (let suffix = 2; usedIds.has(id); suffix += 1) {
-      id = `${baseId}::${suffix}`;
+    const memberKeys = [...new Set(group.flatMap((candidate) => keys.get(candidate)!))].sort();
+    // Corrected cards get their own keys so an existing Saved entry cannot
+    // be replaced by the newly selected default Edition.
+    let id = memberKeys.some((key) => affected.has(key))
+      ? `corrected::${identity(memberKeys)}`
+      : book.id;
+    if (usedIds.has(id)) {
+      const edition = book.defaultEdition;
+      const baseId = `${id}::${edition.id ?? edition.libraryItemId ?? edition.primaryAsin}`;
+      id = baseId;
+      for (let suffix = 2; usedIds.has(id); suffix += 1) id = `${baseId}::${suffix}`;
     }
     usedIds.add(id);
-    return { ...book, id };
+    return { book: { ...book, id }, group };
   });
+}
+
+export function groupDiscoveryBooks(
+  candidates: DiscoveryCandidate[], store?: GroupingCorrectionStore,
+): CatalogBook[] {
+  return collectWorks(candidates, store).map(({ book }) => book);
+}
+
+export function discoveryGroupingPreview(
+  candidates: DiscoveryCandidate[], store: GroupingCorrectionStore,
+): GroupingBook[] {
+  return collectWorks(candidates, store).map(({ book, group }) => {
+    const { id, title, subtitle, authors } = book;
+    const recordings = group.flatMap(({ book: source }) => editionsOf(source).map((edition) => ({
+      keys: recordingKeys(edition), edition,
+    }))).filter(({ keys }) => keys.length > 0);
+    const seen = new Set<string>();
+    return {
+      id, title, subtitle, authors,
+      recordings: recordings.filter(({ keys }) => {
+        const key = keys[0];
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }),
+    };
+  }).filter(({ recordings }) => recordings.length > 0);
 }

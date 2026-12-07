@@ -192,3 +192,48 @@ it('explains the discovery requirement beside the secret Google Books API key', 
   expect(key).toHaveValue('');
   expect(key).toHaveAttribute('placeholder', 'Key saved');
 });
+
+it('lets the owner compare titles and combine or separate recordings', async () => {
+  const first = { keys: ['first'], edition: { title: 'North River', narrators: ['Alex'], libraryItemId: 'copy', asins: [] } };
+  const second = { keys: ['second'], edition: { title: 'Northern River', narrators: ['Pat'], libraryItemId: null, asins: ['B000RIVER1'] } };
+  const a = { id: 'a', title: 'North River', authors: ['Writer'], recordings: [first] };
+  const b = { id: 'b', title: 'Northern River', authors: ['Writer'], recordings: [second] };
+  let combined = false;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    switch (input) {
+      case '/api/version':
+        return Response.json({ version: '0.1.0' });
+      case '/api/owner/session':
+        return new Response(null, { status: 204 });
+      case '/api/owner/configuration':
+        return Response.json({ settings: {}, secretsConfigured: {}, diagnostic: null });
+      case '/api/owner/grouping?q=North+River&compare=Northern+River':
+        return Response.json({ libraryAvailable: true, items: combined ? [{ ...a, recordings: [first, second] }] : [a, b] });
+      case '/api/owner/grouping':
+        combined = JSON.parse(String(init?.body)).operation === 'combine';
+        return Response.json({ ok: true });
+      default:
+        throw new Error('Unexpected request');
+    }
+  });
+
+  const user = userEvent.setup();
+  render(<OwnerSetup />);
+  await user.type(await screen.findByRole('textbox', { name: 'Book title' }), 'North River');
+  await user.type(screen.getByRole('textbox', { name: 'Compare with another title' }), 'Northern River');
+  await user.click(screen.getByRole('button', { name: 'Search books' }));
+  await user.click(await screen.findByRole('checkbox', { name: 'Select North River by Writer' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Select Northern River by Writer' }));
+  await user.click(screen.getByRole('button', { name: 'Combine books' }));
+  expect(await screen.findByText('Books combined.')).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledWith('/api/owner/grouping', expect.objectContaining({
+    body: JSON.stringify({ operation: 'combine', left: ['first'], right: ['second'] }),
+  }));
+  await user.click(screen.getByRole('button', { name: 'Choose recordings to separate for North River by Writer' }));
+  await user.click(screen.getByRole('checkbox', { name: /Northern River · Pat/ }));
+  await user.click(screen.getByRole('button', { name: 'Separate books' }));
+  expect(await screen.findByText('Books separated.')).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledWith('/api/owner/grouping', expect.objectContaining({
+    body: JSON.stringify({ operation: 'separate', left: ['second'], right: ['first'] }),
+  }));
+});

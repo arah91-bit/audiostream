@@ -1,3 +1,5 @@
+import { GroupingCorrectionStore } from './db/grouping-correction-store.js';
+import { registerGroupingCorrectionRoutes } from './routes/grouping-corrections.js';
 import { GoogleBooksClient, googleBooksApiKeySetting } from './clients/google-books.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
@@ -156,6 +158,7 @@ export async function buildApp(
   }
   const alerts = new PushbulletAlerts(() => configuration.snapshot().pushbulletApiKey ?? '', db);
   const savedStore = new SavedStore(db);
+  const groupingCorrections = new GroupingCorrectionStore(db);
   const canAcquireSpokarr = () => {
     const { spokarrUrl, spokarrAdminUser, spokarrAdminPass } = configuration.snapshot();
     return Boolean(options.spokarr || (spokarrUrl && spokarrAdminUser && spokarrAdminPass));
@@ -269,6 +272,8 @@ export async function buildApp(
 
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
   registerOwnerRoutes(app, ownerAccess, requireOwner);
+  registerGroupingCorrectionRoutes(app, requireOwner, groupingCorrections, abs, spokarr, optionalCatalogs,
+    () => configuration.snapshot().absApiKey ?? '');
   registerRecordingRequestRoutes(
     app, recordingRequests, config, requireOwner, orchestrator,
     async (title) => {
@@ -284,7 +289,7 @@ export async function buildApp(
   registerAuthRoutes(app, abs, config);
   registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
   registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active(),
-    new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey));
+    new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections);
   registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active());
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, canAcquireSpokarr);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);

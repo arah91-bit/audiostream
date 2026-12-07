@@ -12,6 +12,7 @@ import {
 import type { AbsClient, AbsRawItem } from '../clients/abs.js';
 import type { GoogleBooksClient } from '../clients/google-books.js';
 import type { SpokarrBook, SpokarrClient } from '../clients/spokarr.js';
+import type { GroupingCorrectionStore } from '../db/grouping-correction-store.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import {
@@ -28,11 +29,11 @@ import {
   filterSeriesCatalogInputs,
   mergeAndAnnotateCatalog,
   mergeDiscoverySearch,
+  searchDiscoveryLibrary,
   searchOptionalCatalogs,
   type OptionalCatalog,
   sortSeriesCatalogBooks,
 } from '../services/catalog.js';
-import { normalizeKey } from '../services/grouping.js';
 import type { QualityProfile } from '@audiostream/shared';
 import { rankBookEditions } from '../services/quality-ranking.js';
 import { buildHomeFeed } from '../services/home-feed.js';
@@ -45,6 +46,7 @@ export function registerLibraryRoutes(
   optionalCatalogs: readonly OptionalCatalog[] = [],
   activeQualityProfile?: () => QualityProfile,
   googleBooks?: GoogleBooksClient,
+  groupingCorrections?: GroupingCorrectionStore,
 ): void {
   const requireAuth = makeAuthGuard(config);
   const rank = (items: CatalogBook[]) => {
@@ -84,21 +86,10 @@ export function registerLibraryRoutes(
       const sort = parseCatalogSortOption(request.query?.sort);
       const cacheKey = JSON.stringify([token, q]);
       const loadLibrary = () => librarySearchCache.getOrLoad(cacheKey, async () => {
-        const absSearch = await abs.searchLibrary(token, q).catch((err) => {
+        return searchDiscoveryLibrary(abs, token, q).catch((err) => {
           request.log.warn({ err }, 'Audiobookshelf search failed');
           return [];
         });
-        const titleKey = normalizeKey(q);
-        const matchesTitle = (item: AbsRawItem) =>
-          normalizeKey(
-            [item.media?.metadata?.title, item.media?.metadata?.subtitle].filter(Boolean).join(' ')
-          ).includes(titleKey);
-        // Audiobookshelf search can miss punctuation and subtitle variants.
-        // Use only the selected library and the same listener token for fallback.
-        const absLibraryMatches = titleKey && !absSearch.some(matchesTitle)
-          ? (await abs.getLibraryItems?.(token).catch(() => []) ?? []).filter(matchesTitle)
-          : [];
-        return dedupeAbsItems([...absSearch, ...absLibraryMatches]);
       });
 
       const libraryOnly = request.query.scope === 'library';
@@ -112,7 +103,7 @@ export function registerLibraryRoutes(
         libraryOnly ? [] : searchOptionalCatalogs(optionalCatalogs, q, () =>
           request.log.warn('Optional catalog search failed')),
       ]);
-      const allItems = mergeDiscoverySearch(absRaw, spokarrRaw, additional);
+      const allItems = mergeDiscoverySearch(absRaw, spokarrRaw, additional, groupingCorrections);
 
       const sortedItems = sortCatalogBooks(rank(allItems), sort);
       const page = paginateItems(sortedItems, pagination);

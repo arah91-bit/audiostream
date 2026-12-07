@@ -79,6 +79,20 @@ export interface CatalogBook {
   progress?: LibraryItem['progress'];
 }
 
+export interface GroupingBook {
+  id: string;
+  title: string;
+  subtitle: string | null;
+  authors: string[];
+  recordings: { keys: string[]; edition: Edition }[];
+}
+
+export interface GroupingCorrection {
+  operation: 'combine' | 'separate';
+  left: string[];
+  right: string[];
+}
+
 export function isSameEdition(a: Edition, b: Edition): boolean {
   return a.id && b.id ? a.id === b.id : a.primaryAsin === b.primaryAsin;
 }

@@ -6,6 +6,7 @@ import { AudnexusConfiguration } from './AudnexusConfiguration';
 import { HardcoverConfiguration } from './HardcoverConfiguration';
 import { AudiobookDbConfiguration } from './AudiobookDbConfiguration';
 import { AudiobookshelfConfiguration } from './AudiobookshelfConfiguration';
+import { OwnerBookGrouping } from './OwnerBookGrouping';
 import { OwnerRecordingRequests } from './OwnerRecordingRequests';
 import { InstallationSecrets } from './InstallationSecrets';
 import { LibrivoxConfiguration } from './LibrivoxConfiguration';
@@ -164,6 +165,7 @@ export function OwnerConfiguration() {
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <QualityProfileConfiguration />}
       {configuration && <OwnerRecordingRequests />}
+      {configuration && <OwnerBookGrouping />}
       {configuration && (
         <footer className="space-y-3 border-t border-[var(--border-subtle)] pt-5">
           <p id="setup-readiness" role="status" className="text-sm text-[var(--text-secondary)]">

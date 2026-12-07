@@ -10,6 +10,8 @@ import type {
   ConfigurationView,
   Edition,
   GenreCatalogResponse,
+  GroupingBook,
+  GroupingCorrection,
   GrabJob,
   HomeFeed,
   NarratorCatalogResponse,
@@ -165,6 +167,14 @@ export const api = {
     jsonFetch<{ request: RecordingRequest; item: SavedBook }>('/api/recording-requests', {
       method: 'POST',
       body: JSON.stringify(input),
+    }),
+  searchGroupingBooks: (q: string, compare: string) =>
+    jsonFetch<{ items: GroupingBook[]; libraryAvailable: boolean }>(
+      `/api/owner/grouping?${new URLSearchParams(compare ? { q, compare } : { q })}`,
+    ),
+  correctBookGrouping: (correction: GroupingCorrection) =>
+    jsonFetch<{ ok: true }>('/api/owner/grouping', {
+      method: 'POST', body: JSON.stringify(correction),
     }),
   ownerRecordingRequests: (signal?: AbortSignal) =>
     jsonFetch<{ requests: RecordingRequest[] }>('/api/owner/recording-requests', { signal }),

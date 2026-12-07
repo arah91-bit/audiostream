@@ -43,6 +43,13 @@ export function openDatabase(dbPath: string): DatabaseSync {
       updated_at INTEGER NOT NULL DEFAULT 0
     );
 
+    CREATE TABLE IF NOT EXISTS discovery_grouping_corrections (
+      left_key TEXT NOT NULL,
+      right_key TEXT NOT NULL,
+      operation TEXT NOT NULL CHECK (operation IN ('combine', 'separate')),
+      PRIMARY KEY (left_key, right_key)
+    );
+
     CREATE TABLE IF NOT EXISTS saved_books (
       user_id TEXT NOT NULL,
       book_id TEXT NOT NULL,

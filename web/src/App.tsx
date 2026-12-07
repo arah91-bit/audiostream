@@ -324,6 +324,7 @@ function ListenerApp({
   const prevSearchQueryRef = useRef('');
 
   const [bookDetail, setBookDetail] = useState<{
+    initialBookId: string;
     book: CatalogBook;
     queuedEdition?: Edition;
     launcher?: HTMLButtonElement;
@@ -331,7 +332,7 @@ function ListenerApp({
   const selectedBook = bookDetail?.book ?? null;
   function setSelectedBook(book: CatalogBook | null, launcher?: HTMLButtonElement) {
     cancelGrabAutoplay();
-    setBookDetail(book ? { book, launcher } : null);
+    setBookDetail(book ? { initialBookId: book.id, book, launcher } : null);
   }
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
   const [queue, setQueue] = useState<PlayQueueItem[]>([]);
@@ -763,7 +764,12 @@ function ListenerApp({
               if (!detail || detail.queuedEdition || !preview.some((book) => book.id === detail.book.id)) {
                 return detail;
               }
-              const book = res.items.find((item) => item.id === detail.book.id);
+              // A grouping correction can change the card ID when the
+              // catalog results arrive. Retain the preview's Play target.
+              const libraryItemId = detail.book.defaultEdition.libraryItemId;
+              const book = res.items.find((item) => item.id === detail.book.id) ??
+                (libraryItemId ? res.items.find((item) =>
+                  item.defaultEdition.libraryItemId === libraryItemId) : undefined);
               return book ? { ...detail, book } : detail;
             });
             setSearchHasMore(Boolean(res.hasMore));
@@ -1377,7 +1383,7 @@ function ListenerApp({
 
   function handleSelectQueueItem(item: PlayQueueItem, launcher: HTMLButtonElement) {
     grabIntent.current = null;
-    setBookDetail({ book: item.book, queuedEdition: item.edition, launcher });
+    setBookDetail({ initialBookId: item.book.id, book: item.book, queuedEdition: item.edition, launcher });
   }
 
   function handlePlayQueueItem(
@@ -2376,7 +2382,7 @@ function ListenerApp({
 
       {selectedBook && (
         <BookDetailModal
-          key={selectedBook.id}
+          key={bookDetail?.initialBookId}
           book={selectedBook}
           googleBooks={googleBooks[selectedBook.id]}
           initialEdition={bookDetail?.queuedEdition}

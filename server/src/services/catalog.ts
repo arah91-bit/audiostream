@@ -5,9 +5,11 @@ import {
 } from '@audiostream/shared';
 import {
   normalizeAbsMetadata,
+  type AbsClient,
   type AbsRawItem,
   type AbsUserProgress,
 } from '../clients/abs.js';
+import type { GroupingCorrectionStore } from '../db/grouping-correction-store.js';
 import type { SpokarrBook } from '../clients/spokarr.js';
 import {
   catalogBookId,
@@ -39,6 +41,27 @@ export async function searchOptionalCatalogs(
     return [];
   })));
   return results.flat();
+}
+
+export async function searchDiscoveryLibrary(
+  abs: Pick<AbsClient, 'searchLibrary' | 'getLibraryItems'>,
+  token: string,
+  query: string,
+): Promise<AbsRawItem[]> {
+  const items = await abs.searchLibrary(token, query).catch((err) => ({ err }));
+  const key = normalizeKey(query);
+  const matchesTitle = ({ media }: AbsRawItem) => normalizeKey(
+    [media?.metadata?.title, media?.metadata?.subtitle].filter(Boolean).join(' '),
+  ).includes(key);
+  if (!Array.isArray(items)) {
+    if (!abs.getLibraryItems) throw items.err;
+    return key ? (await abs.getLibraryItems(token)).filter(matchesTitle) : [];
+  }
+  // Audiobookshelf search can miss punctuation and subtitle variants.
+  const fallback = key && !items.some(matchesTitle)
+    ? (await abs.getLibraryItems?.(token).catch(() => []) ?? []).filter(matchesTitle)
+    : [];
+  return dedupeAbsItems([...items, ...fallback]);
 }
 
 export function libraryDiscoveryCandidates(items: AbsRawItem[]): DiscoveryCandidate[] {
@@ -77,12 +100,22 @@ export function mergeDiscoverySearch(
   absItems: AbsRawItem[],
   spokarrItems: SpokarrBook[],
   additional: DiscoveryCandidate[] = [],
+  corrections?: GroupingCorrectionStore,
 ): CatalogBook[] {
-  return groupDiscoveryBooks([
+  return groupDiscoveryBooks(discoverySearchCandidates(absItems, spokarrItems, additional), corrections)
+    .map((book) => ({ ...book, progress: book.progress ?? null }));
+}
+
+export function discoverySearchCandidates(
+  absItems: AbsRawItem[],
+  spokarrItems: SpokarrBook[],
+  additional: DiscoveryCandidate[],
+): DiscoveryCandidate[] {
+  return [
     ...libraryDiscoveryCandidates(absItems),
     ...spokarrDiscoveryCandidates(spokarrItems),
     ...additional,
-  ]).map((book) => ({ ...book, progress: book.progress ?? null }));
+  ];
 }
 
 export function dedupeAbsItems(items: AbsRawItem[]): AbsRawItem[] {
