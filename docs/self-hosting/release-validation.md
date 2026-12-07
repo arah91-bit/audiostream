@@ -5,7 +5,7 @@ Use this checklist to validate an upgrade on a disposable copy of an existing in
 ## Upgrade and library playback
 
 1. [Back up AudioStream](operations.md#back-up-and-restore) and use a separate volume for the candidate build. Use SQLite's backup API if taking a snapshot while the source database is running. Open the source database read-only and apply migrations to the copy.
-2. Open the upgrade copy twice. Compare Saved records, Play Queue entries, and embedded acquisition snapshots with the pre-upgrade copy. Check that `PRAGMA quick_check` returns `ok` and `PRAGMA foreign_key_check` returns no rows. The existing-installation snapshot at `6ac8973` retained 7 Saved records, 6 queue entries, and 3 embedded acquisition snapshots across both starts. Both integrity checks passed.
+2. Open the upgrade copy twice. Compare Saved records, Play Queue entries, and embedded acquisition snapshots with the pre-upgrade copy. Check that `PRAGMA quick_check` returns `ok` and `PRAGMA foreign_key_check` returns no rows. The existing-installation snapshot retained 7 Saved records, 6 queue entries, and 3 embedded acquisition snapshots across both starts. Both integrity checks passed.
 3. With only Audiobookshelf connected, sign in as a listener and search by title alone for Cory Doctorow’s *The Reverse Centaur’s Guide to Life After AI*. Open the matching library copy and play it. A disposable Audiobookshelf instance with the existing no-ASIN recording mounted read-only returned it in AudioStream search and served audio with HTTP 206. [Library-only acceptance](https://github.com/arah91-bit/audiostream/issues/77)
 
 ## Source capabilities and live checks
@@ -29,7 +29,7 @@ To repeat a live discovery check, select a known recording, enable its provider,
 Use the same listener on both clients and a disposable acquisition fixture. Choose an alternate Edition and verify it stays selected through progress and complete import. Leave the initiating player during startup and check that completion leaves the book in Saved with one ready notice across clients. Start a fresh acquisition in the foreground and verify autoplay. Confirm that completing another acquisition leaves existing playback uninterrupted. Rewind on one client, then reopen playback on the other and check it resumes at the newer, lower position.
 
 - **Android and Chromium.** An Android 16 emulator and Chromium exercised alternate Edition selection, acquisition progress, foreground native autoplay, cancellation during preparation, uninterrupted existing playback, and the shared ready notice. The Chromium client's playback API returned the newer position after an Android rewind. [Android acceptance](https://github.com/arah91-bit/audiostream/issues/97)
-- **iPhone.** The native Swift checks, unsigned simulator and device builds, and simulator launch passed in the [iPhone build](https://github.com/arah91-bit/audiostream/actions/runs/47903076799). The [opt-in acceptance run](https://github.com/arah91-bit/audiostream/actions/runs/47908452914) targets background completion, ready notice acknowledgement, foreground AVPlayer playback, and rewind through a simulated second client. The run was still queued when checked on December 7, 2026. The interactive iPhone journey remains unverified.
+- **iPhone.** The native Swift checks, unsigned simulator and device builds, and simulator launch passed in the [iPhone build](https://github.com/arah91-bit/audiostream/actions/runs/47903076799). The [interactive simulator run](https://github.com/arah91-bit/audiostream/actions/runs/47911402140) targets background completion, ready notice acknowledgement, foreground AVPlayer playback, and rewind through a simulated second client. It passed the build and simulator launch and reached the interactive step. The interactive iPhone journey remains unverified.
 
 ## Repeatable regression tests
 
@@ -42,7 +42,7 @@ npm run typecheck
 npm test
 ```
 
-At `6ac8973`, build and typecheck passed on Node.js 22, along with 158 server tests and 109 web tests.
+Build and typecheck passed on Node.js 22.23.5, along with 163 server tests and 109 web tests.
 
 - **Discovery and owner corrections.** Server fixtures verify library-only search, isolated providers, print-only filtering, recording grouping, and owner Combine and Separate corrections across restart while preserving Saved and progress. [Owner grouping tests](../../server/src/routes/grouping-corrections.test.ts)
 - **Acquisition.** Server fixtures verify Spokarr lookup without an ASIN, edition and quality choices, ordered import, local torrent and NZB routing, and cached and uncached public TorBox copies. They exercise fallback to a compatible copy after failures, route recovery on restart, and zero personal release traffic to TorBox. [Public TorBox tests](../../server/src/routes/public-torbox.test.ts) · [Personal torrent tests](../../server/src/routes/personal-torrent.test.ts) · [Personal NZB tests](../../server/src/routes/personal-nzb.test.ts)
