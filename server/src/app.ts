@@ -7,6 +7,7 @@ import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { AbsClient } from './clients/abs.js';
+import { LibrivoxClient, librivoxSetting } from './clients/librivox.js';
 import { AudiobookDbClient, audiobookDbSettings, validateAudiobookDbSettings } from './clients/audiobookdb.js';
 import { SpokarrClient } from './clients/spokarr.js';
 import { loadConfig, type AppConfig } from './config.js';
@@ -73,6 +74,7 @@ export async function buildApp(
     [
       listenerUrlSetting,
       ...audiobookDbSettings,
+      librivoxSetting,
       {
         name: 'sessionSecret',
         file: 'secrets.json',
@@ -171,7 +173,10 @@ export async function buildApp(
   });
 
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
-  const optionalCatalogs = [new AudiobookDbClient(() => configuration.snapshot(), version)];
+  const optionalCatalogs = [
+    new AudiobookDbClient(() => configuration.snapshot(), version),
+    new LibrivoxClient(() => configuration.snapshot().librivoxEnabled === 'true'),
+  ];
   registerOwnerRoutes(app, ownerAccess, requireOwner);
   registerRecordingRequestRoutes(
     app, recordingRequests, config, requireOwner, orchestrator,

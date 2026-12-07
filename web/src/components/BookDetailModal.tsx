@@ -146,9 +146,8 @@ export function BookDetailModal({
   }, [onClose]);
 
   const bookEditions = book.editions.length > 0 ? book.editions : [book.defaultEdition];
-  const initialEditionIndex = initialEdition
-    ? bookEditions.findIndex((edition) => isSameEdition(edition, initialEdition))
-    : 0;
+  const initialEditionIndex = bookEditions.findIndex((edition) =>
+    isSameEdition(edition, initialEdition ?? book.defaultEdition));
   const editions = initialEdition && initialEditionIndex === -1
     ? [initialEdition, ...bookEditions]
     : bookEditions;
@@ -382,7 +381,12 @@ export function BookDetailModal({
               </button>
               <button
                 type="button"
-                onClick={() => onToggleSave?.(book)}
+                onClick={() => onToggleSave?.(isSameEdition(selected, book.defaultEdition) ? book : {
+                  ...book,
+                  defaultEdition: selected,
+                  libraryItemId: resolvedItemId,
+                  progress: undefined,
+                })}
                 disabled={!onToggleSave}
                 className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer ${
                   isSaved
@@ -519,11 +523,13 @@ export function BookDetailModal({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium truncate">
-                        {ed.isGraphicAudio
-                          ? 'GraphicAudio (Dramatized)'
-                          : ed.isUnabridged
-                            ? 'Unabridged'
-                            : ed.abridgmentKnown === false ? 'Recording' : selected.abridgmentKnown === false ? 'Recording' : 'Abridged'}
+                        {ed.sources?.some((source) => source.provider === 'librivox')
+                          ? ed.title
+                          : ed.isGraphicAudio
+                            ? 'GraphicAudio (Dramatized)'
+                            : ed.isUnabridged
+                              ? 'Unabridged'
+                              : ed.abridgmentKnown === false ? 'Recording' : 'Abridged'}
                         {ed.partCount > 1 ? ` · ${ed.partCount} Parts` : ''}
                       </span>
                       {ed.minutes && (

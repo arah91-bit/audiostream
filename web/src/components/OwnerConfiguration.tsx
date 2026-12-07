@@ -5,6 +5,7 @@ import { AudiobookDbConfiguration } from './AudiobookDbConfiguration';
 import { AudiobookshelfConfiguration } from './AudiobookshelfConfiguration';
 import { OwnerRecordingRequests } from './OwnerRecordingRequests';
 import { InstallationSecrets } from './InstallationSecrets';
+import { LibrivoxConfiguration } from './LibrivoxConfiguration';
 import { SpokarrConfiguration } from './SpokarrConfiguration';
 
 const serviceNames: Record<string, string> = {
@@ -147,6 +148,7 @@ export function OwnerConfiguration() {
       {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <SpokarrConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <AudiobookDbConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <LibrivoxConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <OwnerRecordingRequests />}
       {configuration && (

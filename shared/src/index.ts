@@ -8,11 +8,9 @@ export function isAudiobookshelfAdmin(type: string): boolean {
   return type === 'admin' || type === 'root';
 }
 
-export interface CatalogRecordingSource {
-  provider: 'audiobookdb';
-  workId: string;
-  recordingId: string;
-}
+export type CatalogRecordingSource =
+  | { provider: 'audiobookdb'; workId: string; recordingId: string }
+  | { provider: 'librivox'; recordingId: string };
 
 export interface Edition {
   /** Stable AudioStream recording identity. Older client data may omit this field. */

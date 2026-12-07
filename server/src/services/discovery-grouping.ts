@@ -92,6 +92,9 @@ function sameWork(a: DiscoveryCandidate, b: DiscoveryCandidate): boolean {
   const titleA = workTitle(a.book);
   const titleB = workTitle(b.book);
   if (titleA.subtitle && titleB.subtitle && titleA.subtitle !== titleB.subtitle) return false;
+  // A labeled stage adaptation is a separate work even if the novel has no subtitle.
+  const isPlay = (title: ReturnType<typeof workTitle>) => /^(?:a|the)?play$/.test(title.subtitle);
+  if (isPlay(titleA) !== isPlay(titleB)) return false;
   return Boolean(titleA.full && (
     titleA.full === titleB.full ||
     titleA.base === titleB.base ||
