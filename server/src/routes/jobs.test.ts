@@ -79,7 +79,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       config,
       db,
       spokarr: spokarrStub,
-      abs: {} as AbsClient,
+      abs: { getDownloadSession: vi.fn().mockResolvedValue({}) } as unknown as AbsClient,
       grabPollIntervalMs: 10,
     });
     apps.push(app);
@@ -161,7 +161,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       config,
       db,
       spokarr,
-      abs: {} as AbsClient,
+      abs: { getDownloadSession: vi.fn().mockResolvedValue({}) } as unknown as AbsClient,
       grabPollIntervalMs: 10,
     });
     apps.push(app);
@@ -611,7 +611,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       config,
       db: openDatabase(':memory:'),
       spokarr: spokarrBeforeRestart,
-      abs: {} as AbsClient,
+      abs: { getDownloadSession: vi.fn().mockResolvedValue({}) } as unknown as AbsClient,
       grabPollIntervalMs: 50,
     });
     apps.push(app1);
@@ -655,7 +655,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       config,
       db: openDatabase(':memory:'),
       spokarr: spokarrAfterRestart,
-      abs: {} as AbsClient,
+      abs: { getDownloadSession: vi.fn().mockResolvedValue({}) } as unknown as AbsClient,
       grabPollIntervalMs: 10,
     });
     apps.push(app2);
@@ -715,6 +715,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     const triggerScan = vi.fn(async () => true);
     const findItemByAsinOrTitle = vi.fn(async () => 'abs-early-item-1');
     const absStub = {
+      getDownloadSession: vi.fn().mockResolvedValue({}),
       triggerScan,
       findItemByAsinOrTitle,
     } as unknown as AbsClient;

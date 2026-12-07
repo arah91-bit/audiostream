@@ -35,12 +35,13 @@ it.each(['complete', 'lost response', 'redirect', 'failed job', 'outside mount']
       execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=' + seconds,
         '-f', 'mp3', 'pipe:1'], { maxBuffer: 1024 * 1024 }));
     await Promise.all([stageTrack('10.mp3', 40), stageTrack('2.mp3', 20)]);
+    const competingTorrent = scenario === 'complete';
     const privateNzb = '<nzb><file subject="private-nzb-body"/></nzb>';
     const nzoId = 'SABnzbd_nzo_fixture';
     const sabApiKey = 'private-sab-credential';
     const release = {
       guid: 'private-release', indexerId: 12, protocol: 'usenet', categories: [{ id: 3030 }],
-      title: 'Fixture Author - Fixture Cup (Fixture Narrator) [2024] [Unabridged] [MP3]',
+      title: 'Fixture Author - Fixture Cup (Fixture Narrator) [2024] [Unabridged] [MP3] [192 kbps]',
       downloadUrl: 'http://personal.test/12/download?apikey=private-release-secret',
     };
     let tag = '';
@@ -65,9 +66,17 @@ it.each(['complete', 'lost response', 'redirect', 'failed job', 'outside mount']
       if (url.origin === 'http://personal.test') {
         expect(init?.redirect).toBe('manual');
         expect(new Headers(init?.headers).get('X-Api-Key')).toBe(personal.personalProwlarrApiKey);
-        if (url.pathname.endsWith('/indexer')) return Response.json([{ id: 12, protocol: 'usenet', enable: true }]);
+        if (url.pathname.endsWith('/indexer')) return Response.json([
+          { id: 12, protocol: 'usenet', enable: true },
+          ...(competingTorrent ? [{ id: 13, protocol: 'torrent', enable: true }] : []),
+        ]);
         if (url.pathname.endsWith('/search')) {
           searches++;
+          if (competingTorrent && url.searchParams.get('indexerIds') === '13') {
+            return Response.json([{ ...release, protocol: 'torrent', indexerId: 13,
+              title: release.title.replace('[MP3] [192 kbps]', '[M4B] [64 kbps]'),
+              magnetUrl: 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }]);
+          }
           expect(url.searchParams.getAll('indexerIds')).toEqual(['12']);
           expect(url.searchParams.get('categories')).toBe('3030');
           expect(url.searchParams.get('query')).toBe('Fixture Cup Fixture Author');
@@ -150,9 +159,14 @@ it.each(['complete', 'lost response', 'redirect', 'failed job', 'outside mount']
       }, sabnzbdImport: {
         stagingDirectory, targetDirectory, absTargetDirectory: '/books',
         completedDirectory, remoteDirectory: '/downloads',
-      } },
+      }, ...(competingTorrent && { personalTorrentImport: {
+        stagingDirectory, targetDirectory, absTargetDirectory: '/books',
+        completedDirectory, remoteDirectory: '/downloads',
+      } }) },
       initialInstallationSettings: {
         ...personal,
+        ...(competingTorrent && { qBittorrentUrl: 'http://local-client.test',
+          qBittorrentUsername: 'local-user', qBittorrentPassword: 'private-client-password' }),
         publicProwlarrUrl: 'http://public.test', publicProwlarrApiKey: 'fixture-public-key', publicProwlarrIndexerIds: '4',
         sabnzbdUrl: 'http://local-sab.test', sabnzbdApiKey: sabApiKey,
         absApiKey: 'import-key', torboxApiKey: 'fixture-cloud-key', audiobookDbApiKey: 'approved-fixture-key', audiobookDbContact: 'operator@example.com',
@@ -204,7 +218,7 @@ it.each(['complete', 'lost response', 'redirect', 'failed job', 'outside mount']
       expect(await readdir(targetDirectory)).toEqual([]);
     }
     expect(adds).toBe(1);
-    expect(searches).toBe(1);
+    expect(searches).toBe(competingTorrent ? 2 : 1);
     const allTraffic = upstream.mock.calls.map(([input]) => new URL(input));
     expect(allTraffic.every(({ origin }) =>
       [config.absUrl, 'https://api.audiobookdb.org', 'http://personal.test', 'http://local-sab.test'].includes(origin),

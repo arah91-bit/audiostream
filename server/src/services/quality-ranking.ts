@@ -29,6 +29,14 @@ export function compareQuality(a: RecordingQuality, b: RecordingQuality, profile
   return 0;
 }
 
+
+/** Rank published release labels only after the recording match is established. */
+export function labeledReleaseQuality(title: string): RecordingQuality {
+  const bitrate = /\b(\d{2,4})\s*(?:kbps|kbit(?:\/s)?)\b/i.exec(title);
+  const format = /\b(m4b|mp3|m4a|flac|aac|opus)\b/i.exec(title);
+  return { bitrateKbps: bitrate ? Number(bitrate[1]) : null, audioFormat: format?.[1] };
+}
+
 export function missingEditionPart(edition: Edition): string | null {
   if (edition.libraryItemId || edition.partCount < 2) return null;
   const numbers = new Set(Array.isArray(edition.partNumbers) ? edition.partNumbers : edition.asins.map((_, index) => index + 1));

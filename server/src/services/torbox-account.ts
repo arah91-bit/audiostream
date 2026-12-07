@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
-import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
+import type { CatalogBook, Edition, GrabJob, QualityProfile } from '@audiostream/shared';
 import { PublicProwlarr, type PublicRelease } from '../clients/public-prowlarr.js';
 import { TorboxClient } from '../clients/torbox.js';
+import { compareQuality, labeledReleaseQuality } from './quality-ranking.js';
 import { audioExtension, type AudioExtension, type StagedAudioPublisher, type StagedRecording } from './staged-audio-publisher.js';
 
 interface AccountFile {
@@ -116,6 +117,7 @@ export class TorboxAccount {
     private readonly db: DatabaseSync,
     private readonly publisher: StagedAudioPublisher,
     private readonly settings: () => Readonly<Record<string, string>>,
+    private readonly qualityProfile?: () => QualityProfile,
   ) {}
 
   isConfigured(): boolean {
@@ -156,8 +158,15 @@ export class TorboxAccount {
       const files = orderedFiles(entry, edition);
       return files ? [{ entry, files }] : [];
     });
-    if (matching.length !== 1) return false;
-    const [{ entry, files }] = matching;
+    const profile = this.qualityProfile?.();
+    const quality = ({ entry, files }: typeof matching[number]) => ({
+      ...labeledReleaseQuality(entry.name),
+      audioFormat: files.every((file) => file.extension === '.m4b') ? 'm4b' : null,
+    });
+    if (profile) matching.sort((a, b) => compareQuality(quality(a), quality(b), profile));
+    const [best, next] = matching;
+    if (!best || (next && (!profile || compareQuality(quality(best), quality(next), profile) === 0))) return false;
+    const { entry, files } = best;
     const plan: AccountPlan = {
       torrent: entry, files,
       metadata: { title: edition.title, authors: book.authors, narrators: edition.narrators,
@@ -213,10 +222,12 @@ interface PublicPlan {
   torrentId?: number;
 }
 
+export type PublicTorboxLookup = 'matched' | 'missing' | 'unavailable';
+
 export class TorboxPublic {
   private readonly client = new TorboxClient();
   private readonly stop = new AbortController();
-  private readonly preparing = new Map<string, Promise<boolean>>();
+  private readonly preparing = new Map<string, Promise<PublicTorboxLookup>>();
 
   private readonly submissions = new Map<string, Promise<number>>();
 
@@ -225,6 +236,7 @@ export class TorboxPublic {
     private readonly publisher: StagedAudioPublisher,
     private readonly settings: () => Readonly<Record<string, string>>,
     private readonly pollIntervalMs = 2500,
+    private readonly qualityProfile?: () => QualityProfile,
   ) {}
 
   isConfigured(): boolean {
@@ -245,27 +257,31 @@ export class TorboxPublic {
     return row ? JSON.parse(row.plan) as PublicPlan : null;
   }
 
-  prepare(id: string, book: CatalogBook, edition: Edition): Promise<boolean> {
-    if (!this.isConfigured() || !edition.minutes || !book.authors.length || !edition.narrators.length) {
-      return Promise.resolve(false);
-    }
-    if (this.stored(id)) return Promise.resolve(true);
+  prepare(id: string, book: CatalogBook, edition: Edition): Promise<PublicTorboxLookup> {
+    if (!this.isConfigured()) return Promise.resolve('unavailable');
+    if (!edition.minutes || !book.authors.length || !edition.narrators.length) return Promise.resolve('missing');
+    if (this.stored(id)) return Promise.resolve('matched');
     const scope = this.scope();
     const key = scope + id;
     const existing = this.preparing.get(key);
     if (existing) return existing;
-    const operation = this.find(id, scope, book, edition).catch(() => false).finally(() => this.preparing.delete(key));
+    const operation = this.find(id, scope, book, edition).catch((): PublicTorboxLookup => 'unavailable').finally(() => this.preparing.delete(key));
     this.preparing.set(key, operation);
     return operation;
   }
 
-  private async find(id: string, scope: string, book: CatalogBook, edition: Edition): Promise<boolean> {
+  private async find(id: string, scope: string, book: CatalogBook, edition: Edition): Promise<PublicTorboxLookup> {
     const query = [edition.title, ...book.authors].join(' ').trim();
-    if (!query || query.length > 512) return false;
-    const rows = await new PublicProwlarr(this.settings(), this.stop.signal).search(query);
-    const matching = new Map(rows.filter((row) => matches(row.title, book, edition)).map((row) => [row.hash, row]));
-    if (matching.size !== 1 || scope !== this.scope()) return false;
-    const [release] = matching.values();
+    if (!query || query.length > 512) return 'unavailable';
+    const { releases, hasRejectedRows } = await new PublicProwlarr(this.settings(), this.stop.signal).search(query);
+    const matching = new Map(releases.filter((row) => matches(row.title, book, edition)).map((row) => [row.hash, row]));
+    const profile = this.qualityProfile?.();
+    const choices = [...matching.values()];
+    const compare = (a: PublicRelease, b: PublicRelease) => profile
+      ? compareQuality(labeledReleaseQuality(a.title), labeledReleaseQuality(b.title), profile) : 0;
+    const [release, runnerUp] = choices.sort(compare);
+    if (scope !== this.scope() || (runnerUp && compare(release, runnerUp) === 0)) return 'unavailable';
+    if (!release) return hasRejectedRows ? 'unavailable' : 'missing';
     const plan: PublicPlan = {
       release, edition,
       metadata: { title: edition.title, authors: book.authors, narrators: edition.narrators,
@@ -273,7 +289,7 @@ export class TorboxPublic {
     };
     this.db.prepare('INSERT OR IGNORE INTO torbox_public_grabs (job_id, scope, plan) VALUES (?, ?, ?)')
       .run(id, scope, JSON.stringify(plan));
-    return true;
+    return 'matched';
   }
 
   canResume(id: string): boolean {

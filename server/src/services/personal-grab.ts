@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
-import type { GrabJob } from '@audiostream/shared';
+import type { GrabJob, QualityProfile } from '@audiostream/shared';
 import { PersonalProwlarr, type PersonalProtocol, type PersonalRelease } from '../clients/personal-prowlarr.js';
 import type { PersonalImportConfig } from '../config.js';
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { checkLocalImportMounts } from './local-audio-files.js';
 import { matchesLocalRelease, verifiedLocalRecording, type LocalRecording } from './personal-recording.js';
+import { compareQuality, labeledReleaseQuality } from './quality-ranking.js';
 import { StagedAudioPublisher, type StagedAudioFile } from './staged-audio-publisher.js';
 
 type Settings = Readonly<Record<string, string>>;
@@ -19,6 +20,11 @@ type Row = {
   remote_id: string | null;
 };
 type Update = (patch: Partial<GrabJob>) => void;
+
+// This result is reserved for successful searches across all eligible local
+// protocols. A connection, payload or downloader failure still belongs locally.
+export class NoCompatiblePersonalRelease extends Error {}
+
 
 export interface PersonalDownloader {
   find(tag: string): Promise<string | null>;
@@ -60,6 +66,7 @@ export class PersonalGrab {
     private readonly settings: () => Settings,
     private readonly routes: PersonalDownloadRoute[],
     private readonly pollIntervalMs = 2500,
+    private readonly qualityProfile?: () => QualityProfile,
   ) {
     for (const route of routes) {
       this.publishers.set(route.protocol, new StagedAudioPublisher(route.config, settings, pollIntervalMs));
@@ -138,77 +145,89 @@ export class PersonalGrab {
     const query = [recording.metadata.title, ...recording.metadata.authors].join(' ');
     const routes = this.configuredRoutes(settings).filter(({ protocol }) => !stored.protocol || stored.protocol === protocol);
 
-    for (const route of routes) {
-      const { protocol, config } = route;
-      const routeScope = this.routeScope(settings, route);
-      if (stored.route_scope && routeScope !== stored.route_scope) throw new Error('The saved local route has changed.');
-      await checkLocalImportMounts(config);
-      const marker = 'audiostream-' + digest(JSON.stringify([id, scope, routeScope])).slice(0, 32);
-      const downloader = route.create(settings, config, signal);
-      const publisher = this.publishers.get(protocol)!;
-      let selectedPayload: string | Uint8Array<ArrayBuffer> | undefined;
-
-      const getPayload = async () => {
-        const releases = await source.search(protocol, query);
-        const selected = releases.find((release) => matchesLocalRelease(release.title, recording) &&
-          (!stored.release || stored.release === fingerprint(release)));
-        if (!selected) return undefined;
-        const payload = await source.payload(selected);
-        const identity = fingerprint(selected);
-        const payloadIdentity = digest(payload);
-        signal.throwIfAborted();
-        if (stored.payload && stored.payload !== payloadIdentity) throw new Error('The reserved personal payload changed.');
-        this.db.prepare(`UPDATE personal_grabs SET protocol = ?, route_scope = ?, release = ?, payload = ?
-          WHERE job_id = ? AND scope = ?`).run(protocol, routeScope, identity, payloadIdentity, id, scope);
-        return payload;
-      };
-      if (!stored.protocol) {
-        selectedPayload = await getPayload();
-        if (!selectedPayload) continue;
-      }
-
-      return publisher.acquire(id, async () => {
-        const remember = (remoteId: string) => this.db.prepare(
-          'UPDATE personal_grabs SET remote_id = ? WHERE job_id = ? AND scope = ?',
-        ).run(remoteId, id, scope);
-        let remoteId = stored.remote_id ?? await downloader.find(marker);
-        if (!remoteId) {
-          const payload = selectedPayload ?? await getPayload();
-          if (!payload) throw new Error('The selected personal release is unavailable.');
-          signal.throwIfAborted();
-          try {
-            remoteId = await downloader.add(marker, payload) ?? null;
-          } catch {
-            // Reconcile the local tag before reporting a failed submission.
-          }
-          for (let check = 0; !remoteId && check < 10; check++) {
-            remoteId = await downloader.find(marker);
-            if (!remoteId) await delay(Math.min(this.pollIntervalMs, 1000), undefined, { signal });
-          }
-          if (!remoteId) throw new Error('The local downloader did not register the selected recording.');
-        }
-        remember(remoteId);
-        const deadline = Date.now() + 24 * 60 * 60_000;
-        while (Date.now() < deadline) {
-          signal.throwIfAborted();
-          const state = await downloader.inspect(remoteId);
-          if (!state) throw new Error('The selected download is no longer available.');
-          if (state.files) return { ...recording, files: state.files };
-          update({
-            status: 'downloading', progress: state.progress,
-            message: `Downloading the selected recording locally (${state.progress}%)…`,
-          });
-          await delay(this.pollIntervalMs, undefined, { signal });
-        }
-        throw new Error('The local download did not finish.');
-      }, (patch) => {
-        // The publisher reports transfer progress for remote producers. For a
-        // local source it is processing already-downloaded files.
-        update(patch.status === 'downloading' ? {
-          status: 'processing', progress: 100, message: 'Preparing the complete local recording for import…',
-        } : patch);
-      });
+    const searches = !stored.protocol ? await Promise.allSettled(routes.map(async (route) => {
+      const releases = await source.search(route.protocol, query);
+      return releases.filter((release) => matchesLocalRelease(release.title, recording))
+        .map((release) => ({ route, release }));
+    })) : [];
+    const choices = searches.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+    const profile = this.qualityProfile?.();
+    const [preferred] = choices.sort((a, b) => profile
+      ? compareQuality(labeledReleaseQuality(a.release.title), labeledReleaseQuality(b.release.title), profile) : 0);
+    if (routes.length && !stored.protocol && !preferred) {
+      if (searches.some((result) => result.status === 'rejected')) throw new Error('Personal release search failed.');
+      throw new NoCompatiblePersonalRelease();
     }
-    throw new Error('No compatible personal release is available.');
+
+    const route = preferred?.route ?? routes[0];
+    if (!route) throw new Error('The selected local downloader is unavailable.');
+    const { protocol, config } = route;
+    const routeScope = this.routeScope(settings, route);
+    if (stored.route_scope && routeScope !== stored.route_scope) throw new Error('The saved local route has changed.');
+    const selectedRelease = preferred?.release;
+    if (selectedRelease) {
+      signal.throwIfAborted();
+      this.db.prepare(`UPDATE personal_grabs SET protocol = ?, route_scope = ?, release = ?
+        WHERE job_id = ? AND scope = ?`).run(protocol, routeScope, fingerprint(selectedRelease), id, scope);
+    }
+
+    await checkLocalImportMounts(config);
+    const marker = 'audiostream-' + digest(JSON.stringify([id, scope, routeScope])).slice(0, 32);
+    const downloader = route.create(settings, config, signal);
+    const publisher = this.publishers.get(protocol)!;
+
+    const getPayload = async () => {
+      const selected = selectedRelease ?? (await source.search(protocol, query)).find((release) =>
+        matchesLocalRelease(release.title, recording) && stored.release === fingerprint(release));
+      if (!selected) throw new Error('The selected personal release is unavailable.');
+      const payload = await source.payload(selected);
+      const payloadIdentity = digest(payload);
+      signal.throwIfAborted();
+      if (stored.payload && stored.payload !== payloadIdentity) throw new Error('The reserved personal payload changed.');
+      this.db.prepare('UPDATE personal_grabs SET payload = ? WHERE job_id = ? AND scope = ?')
+        .run(payloadIdentity, id, scope);
+      return payload;
+    };
+
+    return publisher.acquire(id, async () => {
+      const remember = (remoteId: string) => this.db.prepare(
+        'UPDATE personal_grabs SET remote_id = ? WHERE job_id = ? AND scope = ?',
+      ).run(remoteId, id, scope);
+      let remoteId = stored.remote_id ?? await downloader.find(marker);
+      if (!remoteId) {
+        const payload = await getPayload();
+        signal.throwIfAborted();
+        try {
+          remoteId = await downloader.add(marker, payload) ?? null;
+        } catch {
+          // Reconcile the local tag before reporting a failed submission.
+        }
+        for (let check = 0; !remoteId && check < 10; check++) {
+          remoteId = await downloader.find(marker);
+          if (!remoteId) await delay(Math.min(this.pollIntervalMs, 1000), undefined, { signal });
+        }
+        if (!remoteId) throw new Error('The local downloader did not register the selected recording.');
+      }
+      remember(remoteId);
+      const deadline = Date.now() + 24 * 60 * 60_000;
+      while (Date.now() < deadline) {
+        signal.throwIfAborted();
+        const state = await downloader.inspect(remoteId);
+        if (!state) throw new Error('The selected download is no longer available.');
+        if (state.files) return { ...recording, files: state.files };
+        update({
+          status: 'downloading', progress: state.progress,
+          message: `Downloading the selected recording locally (${state.progress}%)…`,
+        });
+        await delay(this.pollIntervalMs, undefined, { signal });
+      }
+      throw new Error('The local download did not finish.');
+    }, (patch) => {
+      // The publisher reports transfer progress for remote producers. For a
+      // local source it is processing already-downloaded files.
+      update(patch.status === 'downloading' ? {
+        status: 'processing', progress: 100, message: 'Preparing the complete local recording for import…',
+      } : patch);
+    });
   }
 }

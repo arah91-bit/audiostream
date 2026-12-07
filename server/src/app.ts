@@ -163,6 +163,7 @@ export async function buildApp(
     const { spokarrUrl, spokarrAdminUser, spokarrAdminPass } = configuration.snapshot();
     return Boolean(options.spokarr || (spokarrUrl && spokarrAdminUser && spokarrAdminPass));
   };
+  const qualityProfiles = new QualityProfileStore(db);
   const personal = new PersonalGrab(db, absSettings, [
     ...(config.personalTorrentImport ? [{
       protocol: 'torrent' as const, config: config.personalTorrentImport, fields: personalTorrentConnection.fields,
@@ -172,7 +173,7 @@ export async function buildApp(
       protocol: 'usenet' as const, config: config.sabnzbdImport, fields: sabnzbdConnection.fields,
       create: createSabnzbdAdapter,
     }] : []),
-  ], options.grabPollIntervalMs);
+  ], options.grabPollIntervalMs, () => qualityProfiles.active());
   const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs,
     () => canAcquireSpokarr() || personal.isConfigured());
   const multipart = config.multipart;
@@ -191,10 +192,11 @@ export async function buildApp(
   );
   const torbox = config.torboxImport && new TorboxAccount(
     db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
+    () => qualityProfiles.active(),
   );
   const publicTorbox = config.torboxImport && new TorboxPublic(
     db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
-    options.grabPollIntervalMs,
+    options.grabPollIntervalMs, () => qualityProfiles.active(),
   );
   const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
   const optionalCatalogs = [
@@ -237,6 +239,8 @@ export async function buildApp(
       const matches = (await searchOptionalCatalogs(optionalCatalogs, title)).filter(matchesAsin);
       return matches.length === 1 ? matches[0] : null;
     },
+    db,
+    canAcquireSpokarr,
   );
   app.addHook('onReady', () => {
     for (const job of savedStore.pendingPersonalGrabs()) {
@@ -261,7 +265,6 @@ export async function buildApp(
     db.close();
     ownerAccess.close();
   });
-  const qualityProfiles = new QualityProfileStore(db);
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
 

@@ -127,6 +127,16 @@ export function openDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY (job_id, scope)
     );
 
+    CREATE TABLE IF NOT EXISTS personal_grab_fallbacks (
+      job_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      recording TEXT NOT NULL,
+      cloud_allowed INTEGER NOT NULL DEFAULT 0,
+      alternate_route TEXT,
+      alternate_scope TEXT,
+      PRIMARY KEY (job_id, scope)
+    );
+
     CREATE TABLE IF NOT EXISTS recording_requests (
       id TEXT PRIMARY KEY,
       recording_key TEXT NOT NULL UNIQUE,

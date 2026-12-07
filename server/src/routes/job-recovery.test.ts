@@ -90,6 +90,7 @@ describe('GrabJob recovery', () => {
     const library = new Map<string, AbsRawItem[]>();
     const getLibraryItems = vi.fn(async (token: string) => library.get(token) ?? []);
     const abs = {
+      getDownloadSession: vi.fn().mockResolvedValue({}),
       getLibraryItems,
       sessionIsAdmin: async () => true,
       triggerScan,

@@ -320,7 +320,7 @@ export class SavedStore {
     const currentBook = upgradeCatalogBookId(book);
     const previous = this.get(userId, currentBook.id)?.unstartedGrab;
     if (previous?.id !== job.id) return false;
-    if (previous.source?.provider === 'audiobookdb' && previous.status === 'ready' &&
+    if (previous.status === 'ready' &&
         previous.libraryItemId && job.status !== 'ready') {
       const clearLink = (edition: CatalogBook['defaultEdition']) =>
         edition.libraryItemId === previous.libraryItemId && grabMatchesEdition(previous, edition)

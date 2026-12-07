@@ -33,7 +33,7 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
     formatType: 'unabridged', runtimeLengthMin: 1,
   };
   const release = {
-    title: 'Public Domain Book - Jane Writer - Alex Reader - Unabridged',
+    title: 'Public Domain Book - Jane Writer - Alex Reader - Unabridged [192 kbps]',
     indexerId: 4, protocol: 'torrent', categories: [{ id: 3030 }],
     infoHash: '1234567890abcdef1234567890abcdef12345678',
     downloadUrl: 'http://public.test/download?apikey=public-key',
@@ -42,6 +42,7 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
   const audio = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=60', '-f', 'mp3', 'pipe:1']);
   let searches = 0;
   let additions = 0;
+  let accountLookups = 0;
   let remoteCalls = 0;
   let downloads = 0;
   let currentPrivacy = 'public';
@@ -70,11 +71,19 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
       expect(url.searchParams.get('query')).toContain(metadata.title);
       expect(url.href).not.toContain('untrusted');
       if (revokeAfterSearch) currentPrivacy = 'private';
-      return Response.json(scopes.map((indexerId) => ({
-        ...release, indexerId, protocol: responseProtocol, privacy: responsePrivacy,
-      })));
+      return Response.json(scopes.flatMap((indexerId) => [
+        { ...release, indexerId, protocol: responseProtocol, privacy: responsePrivacy },
+        { ...release, indexerId, protocol: responseProtocol, privacy: responsePrivacy,
+          title: release.title.replace('192 kbps', '64 kbps'),
+          infoHash: '1111111111111111111111111111111111111111' },
+      ]));
     }
     if (url.hostname === 'api.torbox.app') {
+      if (url.pathname.endsWith('/mylist') && !url.searchParams.has('bypass_cache')) {
+        accountLookups++;
+        expect([...url.searchParams.keys()]).toEqual(['offset', 'limit']);
+        return Response.json({ success: true, data: [] });
+      }
       remoteCalls++;
       if (url.pathname.endsWith('/requestdl')) {
         expect(finishTorrent).toBe(true);
@@ -154,6 +163,14 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
     expect(remoteCalls).toBe(0);
 
     currentPrivacy = 'public';
+    // A clean public miss permits independent account inventory lookup and
+    // then the original ASIN path. A privacy rejection above permits neither.
+    scopes = [];
+    const missed = (await play()).json().job;
+    expect(missed.id).toBe('grab-' + metadata.asin);
+    expect(accountLookups).toBe(1);
+    expect(remoteCalls).toBe(0);
+    scopes = [4];
     revokeAfterSearch = true;
     const rejected = (await play()).json().job;
     await vi.waitFor(async () => expect((await app!.inject({
@@ -163,6 +180,7 @@ it.each([true, false])('safely publishes a public torrent on Play (already cache
 
     revokeAfterSearch = false;
     currentPrivacy = 'public';
+    expect(accountLookups).toBe(1);
     const [one, two] = await Promise.all([play(), play()]);
     expect(one.statusCode).toBe(200);
     const id = one.json().job.id;

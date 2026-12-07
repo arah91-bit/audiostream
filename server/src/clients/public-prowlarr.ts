@@ -97,13 +97,13 @@ export class PublicProwlarr {
     }
   }
 
-  async search(query: string): Promise<PublicRelease[]> {
+  async search(query: string): Promise<{ releases: PublicRelease[]; hasRejectedRows: boolean }> {
     await this.verifyIndexers();
     const params = new URLSearchParams({ query, type: 'search', categories: String(audiobookCategory) });
     for (const id of this.ids) params.append('indexerIds', String(id));
     const raw = await this.request(`api/v1/search?${params}`, 90_000);
     if (!Array.isArray(raw)) throw new Error('Public Prowlarr returned invalid releases.');
-    return raw.filter(isObject).flatMap((row) => {
+    const releases = raw.filter(isObject).flatMap((row) => {
       if (typeof row.indexerId !== 'number' || !this.ids.includes(row.indexerId) || row.protocol !== 'torrent' ||
           (row.privacy !== undefined && row.privacy !== 'public') ||
           (row.private !== undefined && row.private !== false) ||
@@ -113,6 +113,7 @@ export class PublicProwlarr {
           typeof row.infoHash !== 'string' || !/^[a-f0-9]{40}$/i.test(row.infoHash)) return [];
       return [{ title: row.title, hash: row.infoHash.toLowerCase(), indexerId: row.indexerId }];
     });
+    return { releases, hasRejectedRows: releases.length !== raw.length };
   }
 }
 

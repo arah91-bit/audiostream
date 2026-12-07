@@ -71,7 +71,9 @@ it('checks local downloader credentials independent of search and redacts them f
   expect(upstream).toHaveBeenCalledTimes(2);
 });
 
-it('recovers a verified personal torrent across restart and waits for complete, listener-visible ABS playback', async () => {
+it.each(['local', 'local-with-public', 'public-fallback'])('recovers the selected route across restart: %s', async (scenario) => {
+  const publicFallback = scenario === 'public-fallback';
+  const usePublic = scenario !== 'local';
   const { execFileSync } = await import('node:child_process');
   const { mkdtemp, mkdir, readFile, readdir, rm, writeFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
@@ -82,6 +84,8 @@ it('recovers a verified personal torrent across restart and waits for complete, 
     await Promise.all([stagingDirectory, targetDirectory, join(completedDirectory, 'demo')].map((dir) =>
       mkdir(dir, { recursive: true })));
     const audio = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=30',
+      '-f', 'mp3', 'pipe:1'], { maxBuffer: 1024 * 1024 });
+    const completePublicAudio = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=60',
       '-f', 'mp3', 'pipe:1'], { maxBuffer: 1024 * 1024 });
     await Promise.all(['2.mp3', '10.mp3'].map((name) => writeFile(join(completedDirectory, 'demo', name), audio)));
     const torrentHash = 'abcdef0123456789abcdef0123456789abcdef01';
@@ -100,6 +104,11 @@ it('recovers a verified personal torrent across restart and waits for complete, 
     let adds = 0;
     let scans = 0;
     let rejectPrivateRedirect = true;
+    let publicAdded = false;
+    const publicHash = '1234567890abcdef1234567890abcdef12345678';
+    const deniedHeaders = { cookie: `${SESSION_COOKIE_NAME}=${sealSession({
+      absToken: 'denied', user: { id: 'denied', username: 'denied', type: 'user' },
+    }, config.sessionSecret)}` };
     const upstream = vi.fn(async (input: string | URL, init?: RequestInit) => {
       const url = new URL(input);
       if (url.origin === 'https://api.audiobookdb.org') {
@@ -110,6 +119,42 @@ it('recovers a verified personal torrent across restart and waits for complete, 
             language: { name: 'English' }, releaseDate: '2024-02-06', disambiguation: 'Unabridged',
             people: [{ role: { name: 'Narrator' }, person: { name: 'Fixture Narrator' } }] }],
         });
+      }
+      if (url.origin === 'http://public.test') {
+        expect(new Headers(init?.headers).get('x-api-key')).toBe('public-key');
+        if (url.pathname.endsWith('/indexer')) {
+          return Response.json([{ id: 4, protocol: 'torrent', privacy: 'public', enable: true }]);
+        }
+        expect(url.searchParams.get('query')).toBe('Fixture Cup Fixture Author');
+        return Response.json([{
+          title: 'Fixture Cup - Fixture Author - Fixture Narrator - Unabridged',
+          protocol: 'torrent', indexerId: 4, categories: [{ id: 3030 }],
+          infoHash: publicHash,
+        }]);
+      }
+      if (url.origin === 'https://api.torbox.app') {
+        const serialized = JSON.stringify([url.href, [...new Headers(init?.headers)],
+          init?.body instanceof FormData ? [...init.body] : init?.body]);
+        expect(serialized).not.toMatch(/private-release|private-tracker|passkey|fixture-secret-key|abcdef012345|personal.test|local-client.test/);
+        if (url.pathname.endsWith('/createtorrent')) {
+          expect([...init!.body as FormData]).toEqual([
+            ['magnet', 'magnet:?xt=urn:btih:1234567890abcdef1234567890abcdef12345678'],
+          ]);
+          publicAdded = true;
+          return Response.json({ success: true, data: { torrent_id: 42, hash: publicHash } });
+        }
+        if (url.pathname.endsWith('/requestdl')) {
+          expect(url.searchParams.get('torrent_id')).toBe('42');
+          return Response.json({ success: true, data: 'https://cdn.torbox.app/fixture' });
+        }
+        expect(url.pathname).toBe('/v1/api/torrents/mylist');
+        const entry = { id: 42, hash: publicHash, name: 'Fixture Cup', progress: fileProgress,
+          download_finished: fileProgress === 1, files: [{ id: 1, size: completePublicAudio.length, name: 'Fixture.mp3' }] };
+        return Response.json({ success: true, data: url.searchParams.has('id') ? entry : publicAdded ? [entry] : [] });
+      }
+      if (url.origin === 'https://cdn.torbox.app') {
+        expect([...new Headers(init?.headers)]).not.toContainEqual(['authorization', 'Bearer fixture-torbox-key']);
+        return new Response(Uint8Array.from(completePublicAudio), { headers: { 'Content-Length': String(completePublicAudio.length) } });
       }
       if (url.origin === 'http://personal.test') {
         expect(init?.redirect).toBe('manual');
@@ -122,17 +167,18 @@ it('recovers a verified personal torrent across restart and waits for complete, 
           return Response.json([
             { ...release, guid: 'wrong', title: release.title.replace('Fixture Narrator)', 'Fixture Narrator Jr)'),
               downloadUrl: 'https://api.torbox.app/forbidden' },
-            release,
+            ...(publicFallback ? [] : [release]),
           ]);
         }
         expect(url.pathname).toBe('/12/download');
-        return new Response(null, { status: 302, headers: { Location: rejectPrivateRedirect ? 'https://api.torbox.app/forbidden' : magnet } });
+        return new Response(null, { status: 302, headers: { Location: rejectPrivateRedirect && scenario === 'local' ? 'https://api.torbox.app/forbidden' : magnet } });
       }
       if (url.origin === 'http://local-client.test') {
         const endpoint = url.pathname.replace('/api/v2/', '');
         if (endpoint === 'auth/login') return new Response('Ok.', { headers: { 'Set-Cookie': 'SID=fixture-session' } });
         if (endpoint === 'app/webapiVersion') return new Response('2.11.4');
         if (endpoint === 'torrents/info') {
+          if (rejectPrivateRedirect) return new Response(null, { status: 503 });
           return Response.json(tag && (url.searchParams.get('tag') === tag || url.searchParams.get('hashes') === torrentHash) ? [{
             hash: torrentHash, tags: tag, state: fileProgress === 1 ? 'uploading' : 'downloading',
             progress: 1, save_path: '/downloads', content_path: '/downloads/demo',
@@ -168,7 +214,8 @@ it('recovers a verified personal torrent across restart and waits for complete, 
           results: indexed ? [{ id: 'complete', path: publishedPath }] : [],
         });
         if (url.pathname === '/api/items/complete') {
-          if (!listenerAccess && new Headers(init?.headers).get('Authorization') === 'Bearer listener') {
+          const token = new Headers(init?.headers).get('Authorization');
+          if (token === 'Bearer denied' || (!listenerAccess && token === 'Bearer listener')) {
             return new Response(null, { status: 403 });
           }
           const manifest = JSON.parse(await readFile(join(targetDirectory, directory, '.audiostream-publication.json'), 'utf8'));
@@ -177,8 +224,8 @@ it('recovers a verified personal torrent across restart and waits for complete, 
             metadata: { path: publishedPath + '/' + file },
           }));
           return Response.json({ id: 'complete', libraryId: 'books', path: publishedPath, media: {
-            metadata: {}, duration: tracks[0].duration + (incomplete ? 0 : tracks[1].duration),
-            tracks: incomplete ? tracks.slice(0, 1) : tracks, chapters: manifest.chapters,
+            metadata: {}, duration: tracks[0].duration + (incomplete ? 0 : (tracks[1]?.duration ?? 0)),
+            tracks: incomplete ? [] : tracks, chapters: manifest.chapters,
           } });
         }
       }
@@ -194,6 +241,8 @@ it('recovers a verified personal torrent across restart and waits for complete, 
         ...personal, qBittorrentUrl: 'http://local-client.test', qBittorrentUsername: 'username', qBittorrentPassword: 'password',
         absApiKey: 'import-key', torboxApiKey: 'fixture-torbox-key', audiobookDbApiKey: 'approved-fixture-key', audiobookDbContact: 'operator@example.com',
         audiobookDbAgreementConfirmed: 'true',
+        ...(usePublic && { publicProwlarrUrl: 'http://public.test',
+          publicProwlarrApiKey: 'public-key', publicProwlarrIndexerIds: '4' }),
       },
       abs: { sessionIsAdmin: async () => true, searchLibrary: async () => [] } as unknown as AbsClient,
       grabPollIntervalMs: 20,
@@ -203,21 +252,28 @@ it('recovers a verified personal torrent across restart and waits for complete, 
     const [book] = search.json().items;
     expect(search.body).not.toContain('private-release');
     expect(searches).toBe(0);
-    const play = await server.inject({ method: 'POST', url: '/api/jobs/grab', headers, payload: {
-      title: book.title, book, source: book.defaultEdition.sources[0],
-    } });
-    expect(play.statusCode).toBe(200);
-    const jobUrl = '/api/jobs/' + play.json().job.id;
-    const get = async () => (await server!.inject({ url: jobUrl, headers })).json().job;
-    await vi.waitFor(async () => expect(await get()).toMatchObject({ status: 'failed' }));
-    expect(adds).toBe(0);
-    const queue = await server.inject({ url: '/api/owner/recording-requests', headers });
-    const [request] = queue.json().requests;
-    rejectPrivateRedirect = false;
-    const retry = await server.inject({
-      method: 'POST', url: '/api/owner/recording-requests/' + request.id + '/retry', headers,
+    const play = (requestHeaders: typeof headers) => server!.inject({
+      method: 'POST', url: '/api/jobs/grab', headers: requestHeaders,
+      payload: { title: book.title, book, source: book.defaultEdition.sources[0] },
     });
-    expect(retry.json()).toEqual({ outcome: 'acquiring' });
+    const [firstPlay, secondPlay] = await Promise.all([play(headers), play(deniedHeaders)]);
+    expect(firstPlay.statusCode).toBe(200);
+    expect(secondPlay.json().job.id).toBe(firstPlay.json().job.id);
+    const jobUrl = '/api/jobs/' + firstPlay.json().job.id;
+    const get = async (requestHeaders = headers) => (await server!.inject({
+      url: jobUrl, headers: requestHeaders,
+    })).json().job;
+    if (!publicFallback) {
+      await vi.waitFor(async () => expect(await get()).toMatchObject({ status: 'failed' }));
+      expect(adds).toBe(0);
+      const queue = await server.inject({ url: '/api/owner/recording-requests', headers });
+      const [request] = queue.json().requests;
+      rejectPrivateRedirect = false;
+      const retry = await server.inject({
+        method: 'POST', url: '/api/owner/recording-requests/' + request.id + '/retry', headers,
+      });
+      expect(retry.json()).toEqual({ outcome: 'acquiring' });
+    }
     await vi.waitFor(async () => expect(await get()).toMatchObject({ status: 'downloading', progress: 50 }));
     expect(await readdir(targetDirectory)).toEqual([]);
     await server.close();
@@ -234,10 +290,18 @@ it('recovers a verified personal torrent across restart and waits for complete, 
     }));
     listenerAccess = true;
     await vi.waitFor(async () => expect(await get()).toMatchObject({ status: 'ready', libraryItemId: 'complete' }));
-    expect(adds).toBe(1);
-    expect(searches).toBe(2);
+    expect(await get(deniedHeaders)).toMatchObject({ status: 'processing', libraryItemId: null });
+    const saved = async (requestHeaders: typeof headers) => (await server!.inject({
+      url: '/api/saved', headers: requestHeaders,
+    })).body;
+    expect(await saved(headers)).toContain('"libraryItemId":"complete"');
+    expect(await saved(deniedHeaders)).not.toContain('"libraryItemId":"complete"');
+    expect(adds).toBe(publicFallback ? 0 : 1);
+    expect(searches).toBe(publicFallback ? 1 : 2);
+    expect(upstream.mock.calls.filter(([url]) =>
+      new URL(url).pathname.endsWith('/createtorrent'))).toHaveLength(publicFallback ? 1 : 0);
     const allTraffic = JSON.stringify(upstream.mock.calls.map(([input]) => String(input)));
-    expect(allTraffic).not.toContain('torbox.app');
+    if (!publicFallback) expect(allTraffic).not.toMatch(/torbox.app|public.test/);
     expect(JSON.stringify(await get())).not.toMatch(/private-release|private-tracker|abcdef012345/);
   } finally {
     await server?.close();
@@ -259,4 +323,95 @@ it('rejects a TorBox address configured as a personal source or local downloader
     expect(response.body).not.toContain('torbox.app');
   }
   expect(upstream).not.toHaveBeenCalled();
+});
+
+it('continues a clean personal and public miss through the exact Spokarr ASIN on the original job', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = await mkdtemp(join(tmpdir(), 'audiostream-spokarr-alternate-'));
+  const asin = 'B012345678';
+  const metadata = { asin, title: 'Exact Recording', authors: ['Fixture Author'],
+    narrators: ['Fixture Narrator'], language: 'English', minutes: 60, abridged: false };
+  let submitted = false;
+  let available = false;
+  const remote = () => ({
+    id: 'remote-request', asin, status: available ? 'available' : 'downloading',
+    progress: available ? 100 : 50, absId: available ? 'imported-item' : null,
+  });
+  const createAndApproveRequest = vi.fn(async (requested: string) => {
+    expect(requested).toBe(asin);
+    submitted = true;
+    return remote();
+  });
+  const spokarr = {
+    search: async () => [metadata],
+    getBook: async (requested: string) => {
+      expect(requested).toBe(asin);
+      return { ...metadata, request: submitted ? remote() : null };
+    },
+    getRequests: async () => submitted ? [remote()] : [],
+    createAndApproveRequest,
+  } as unknown as import('../clients/spokarr.js').SpokarrClient;
+  const authorized = vi.fn(async (token: string, id: string) => {
+    expect(id).toBe('imported-item');
+    if (token !== 'listener') throw new Error('Audiobookshelf denied access');
+    return {};
+  });
+  const mount = { stagingDirectory: root, targetDirectory: root, absTargetDirectory: '/books' };
+  const options = {
+    config: { ...config, dbPath: join(root, 'db.sqlite'), torboxImport: mount,
+      personalTorrentImport: { ...mount, completedDirectory: root, remoteDirectory: '/downloads' } },
+    initialInstallationSettings: {
+      ...personal, qBittorrentUrl: 'http://local-client.test', qBittorrentUsername: 'local-user', qBittorrentPassword: 'local-password',
+      absApiKey: 'import-key', torboxApiKey: 'account-key', publicProwlarrUrl: 'http://public.test',
+      publicProwlarrApiKey: 'public-key', publicProwlarrIndexerIds: '4',
+    },
+    abs: { searchLibrary: async () => [], getDownloadSession: authorized } as unknown as AbsClient,
+    spokarr,
+    grabPollIntervalMs: 20,
+  };
+  const upstream = vi.fn(async (input: URL, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.origin === 'http://personal.test') {
+      if (url.pathname.endsWith('/indexer')) return Response.json([{ id: 12, enable: true, protocol: 'torrent' }]);
+      return Response.json([{
+        title: 'Exact Recording - Fixture Author - Wrong Narrator (Unabridged)',
+        downloadUrl: 'http://personal.test/12/download?secret=private-secret',
+        magnetUrl: 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        guid: 'private-guid', indexerId: 12, protocol: 'torrent', categories: [{ id: 3030 }],
+      }]);
+    }
+    if (url.origin === 'http://public.test') {
+      expect(url.href).not.toMatch(/Wrong\+Narrator|private-secret|private-guid|aaaaaaa/);
+      expect(new Headers(init?.headers).get('x-api-key')).toBe('public-key');
+      if (url.pathname.endsWith('/indexer')) return Response.json([{ id: 4, enable: true, protocol: 'torrent', privacy: 'public' }]);
+      return Response.json([]);
+    }
+    expect(url.href).toBe('https://api.torbox.app/v1/api/torrents/mylist?offset=0&limit=100');
+    expect([...new Headers(init?.headers)]).toEqual([['authorization', 'Bearer account-key']]);
+    expect(init?.body).toBeUndefined();
+    return Response.json({ success: true, data: [] });
+  });
+  vi.stubGlobal('fetch', upstream);
+  try {
+    server = await buildApp(options);
+    const play = () => server!.inject({ method: 'POST', url: '/api/jobs/grab', headers,
+      payload: { title: metadata.title, asins: [asin] } });
+    const job = (await play()).json().job;
+    expect(job.id).toMatch(/^grab-personal-/);
+    const read = async () => (await server!.inject({ url: '/api/jobs/' + job.id, headers })).json().job;
+    await vi.waitFor(async () => expect(await read()).toMatchObject({ id: job.id, status: 'downloading' }));
+    await server.close();
+    server = await buildApp(options);
+    expect((await play()).json().job.id).toBe(job.id);
+    available = true;
+    await vi.waitFor(async () => expect(await read()).toMatchObject({ id: job.id, status: 'ready', libraryItemId: 'imported-item' }));
+    expect(createAndApproveRequest).toHaveBeenCalledExactlyOnceWith(asin);
+    expect(upstream.mock.calls.filter(([url]) => new URL(url).hostname === 'api.torbox.app')).toHaveLength(1);
+  } finally {
+    await server?.close();
+    server = undefined;
+    await rm(root, { recursive: true, force: true });
+  }
 });

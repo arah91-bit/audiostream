@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { DatabaseSync } from 'node:sqlite';
 import type { LibrivoxPublisher } from './librivox-publisher.js';
 import type { CatalogBook, Edition, GrabJob, PlaybackSession, SavedBook } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
@@ -8,15 +9,29 @@ import type { MultipartPublisher, MultipartSource } from './multipart-publisher.
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { manualGrabId, type ExternalRecordingSource, type SpokarrManualGrab } from './spokarr-manual-grab.js';
 
-import { torboxGrabId, type TorboxAccount, type TorboxPublic } from './torbox-account.js';
+import { torboxGrabId, type PublicTorboxLookup, type TorboxAccount, type TorboxPublic } from './torbox-account.js';
 
-import { isPersonalGrab, personalGrabId, type PersonalGrab } from './personal-grab.js';
+import { isPersonalGrab, NoCompatiblePersonalRelease, personalGrabId, type PersonalGrab } from './personal-grab.js';
 
 const isTorboxGrab = (job: GrabJob) => /^grab-torbox-(?:public-)?[a-f0-9]{64}$/.test(job.id);
 const isPublicTorboxGrab = (id: string) => id.startsWith('grab-torbox-public-');
 
 const LEGACY_GRAB_TIMEOUT_MESSAGE =
   'This download is taking longer than expected. It will finish in the background.';
+
+interface PersonalGrabOptions {
+  absToken?: string;
+  onStart?: (job: GrabJob) => void;
+  allowCloudFallback?: boolean;
+  resumeRemote?: boolean;
+}
+
+interface PersonalFallback {
+  recording: string;
+  cloud_allowed: number;
+  alternate_route: 'public' | 'account' | 'spokarr' | 'manual' | null;
+  alternate_scope: string | null;
+}
 
 type JobListener = (job: GrabJob) => void;
 
@@ -168,6 +183,8 @@ export class GrabOrchestrator {
     private readonly publicTorbox?: TorboxPublic,
     private readonly personal?: PersonalGrab,
     private readonly loadVerifiedAsinRecording?: (title: string, asins: string[]) => Promise<DiscoveryCandidate | null>,
+    private readonly db?: DatabaseSync,
+    private readonly canAcquireSpokarr?: () => boolean,
   ) {}
 
   close(): void {
@@ -187,14 +204,15 @@ export class GrabOrchestrator {
     const runInListenerContext = AsyncLocalStorage.snapshot();
     let retry: ReturnType<typeof setTimeout> | undefined;
     const deliver = (job: GrabJob) => {
-      if ((!isPersonalGrab(job.id) && !isTorboxGrab(job) && !job.source && job.asins.length < 2) || job.status !== 'ready') {
+      if (!active || this.closed) return;
+      if (!absToken || job.status !== 'ready') {
         listener(job);
         return;
       }
       void runInListenerContext(() => this.forListener(job, absToken)).then((visible) => {
         if (!active || this.closed) return;
         listener(visible);
-        if ((job.source || isTorboxGrab(job) || isPersonalGrab(job.id)) && visible.status === 'processing') {
+        if (visible.status === 'processing') {
           if (!active) return;
           retry = setTimeout(() => deliver(job), this.pollIntervalMs);
           retry.unref();
@@ -211,11 +229,14 @@ export class GrabOrchestrator {
   }
 
   private async forListener(job: GrabJob, absToken?: string): Promise<GrabJob> {
-    if ((!isPersonalGrab(job.id) && !isTorboxGrab(job) && !job.source && job.asins.length < 2) || !job.libraryItemId || job.status !== 'ready') return job;
+    if (!job.libraryItemId || job.status !== 'ready') return job;
     if (isPersonalGrab(job.id)) {
       const scope = this.personal?.scope();
-      if (absToken && this.personal && scope && this.jobs.get(job.id)?.personalScope === scope &&
-          await this.personal.verify(job.id, scope, job.libraryItemId, absToken).catch(() => false)) return job;
+      if (absToken && this.personal && scope && this.jobs.get(job.id)?.personalScope === scope) {
+        const fallback = this.personalFallback(job.id, scope);
+        const authorized = await this.verifyPersonalForListener(job, scope, fallback, absToken);
+        if (authorized) return job;
+      }
       return { ...job, status: 'processing', message: 'Waiting for a playable audiobook in your library…', libraryItemId: null };
     }
     if (isTorboxGrab(job)) {
@@ -233,11 +254,33 @@ export class GrabOrchestrator {
         await this.manual.verify(job.id, this.manual.scope(), job.libraryItemId, absToken).catch(() => false)) {
       return job;
     }
-    if (!job.source && absToken && this.abs && (!this.multipart || this.multipart.isConfigured())) {
+    if (!job.source && absToken && this.abs &&
+        (job.asins.length === 1 || !this.multipart || this.multipart.isConfigured())) {
       const playback = await this.abs.getDownloadSession(absToken, job.libraryItemId).catch(() => null);
       if (playback) return job;
     }
     return { ...job, status: 'processing', message: 'Waiting for a playable audiobook in your library…', libraryItemId: null };
+  }
+
+  private async verifyPersonalForListener(
+    job: GrabJob, scope: string, fallback: PersonalFallback | undefined, token: string,
+  ): Promise<boolean> {
+    const itemId = job.libraryItemId!;
+    const route = fallback?.alternate_route;
+    const alternateScope = fallback?.alternate_scope;
+    if (!route) return this.personal!.verify(job.id, scope, itemId, token).catch(() => false);
+    if (route === 'spokarr') {
+      return alternateScope === this.manual?.scope() &&
+        Boolean(await this.abs?.getDownloadSession(token, itemId).catch(() => null));
+    }
+    if (route === 'manual') {
+      return this.manual?.scope() === alternateScope &&
+        Boolean(await this.manual?.verify(job.id, alternateScope!, itemId, token).catch(() => false));
+    }
+    const alternateId = torboxGrabId(job.asins, job.source, route === 'public');
+    const alternate = this.torboxFor(alternateId);
+    return alternate?.scope() === alternateScope &&
+      Boolean(await alternate?.verifyForListener(alternateId, itemId, token).catch(() => false));
   }
 
   private emit(entry: InternalJob, patch: Partial<GrabJob>) {
@@ -298,35 +341,54 @@ export class GrabOrchestrator {
     identity: Pick<GrabJob, 'asins' | 'source'>,
     title: string,
     candidate: DiscoveryCandidate | null,
-    options: { absToken?: string; onStart?: (job: GrabJob) => void } = {},
+    options: PersonalGrabOptions = {},
   ): Promise<GrabJob> {
     const personal = this.personal!;
     const id = personalGrabId(identity);
     const scope = personal.scope();
+    const verified = candidate ? personal.prepare(id, scope, candidate) : personal.canResume(id, scope);
+    if (verified && candidate) {
+      // Only catalog metadata is persisted for public lookup. Personal release
+      // fingerprints and payloads stay inside PersonalGrab.
+      this.db?.prepare(`INSERT OR IGNORE INTO personal_grab_fallbacks (job_id, scope, recording)
+        VALUES (?, ?, ?)`).run(id, scope, JSON.stringify(candidate));
+    }
+    if (verified && options.allowCloudFallback) {
+      this.db?.prepare(`UPDATE personal_grab_fallbacks SET cloud_allowed = 1
+        WHERE job_id = ? AND scope = ?`).run(id, scope);
+    }
     const existing = this.jobs.get(id);
     if (existing?.personalScope === scope && existing.job.status !== 'failed') {
-      await existing.failure;
+      if (existing.failure) {
+        await existing.failure;
+        return this.startPersonalGrab(identity, title, candidate, options);
+      }
+      if (options.absToken) {
+        existing.absToken ??= options.absToken;
+        existing.manualListenerTokens?.add(options.absToken);
+      }
       const visible = await this.forListener(existing.job, options.absToken);
       options.onStart?.(visible);
       return visible;
     }
-    const verified = candidate ? personal.prepare(id, scope, candidate) : personal.canResume(id, scope);
     const job: GrabJob = { ...identity, id, title: candidate?.book.defaultEdition.title ?? title, status: 'searching', progress: 0,
       message: 'Searching for a compatible personal release…', libraryItemId: null };
     const entry: InternalJob = {
       job, listeners: new Set(), running: true, authors: [], personalScope: scope,
+      absToken: options.absToken,
+      manualListenerTokens: new Set(options.absToken ? [options.absToken] : []),
       tracking: { triggeredScan: false },
     };
     options.onStart?.(job);
     this.jobs.set(id, entry);
     const current = () => !this.closed && this.jobs.get(id) === entry;
     const operation = verified
-      ? personal.run(id, scope, (patch) => {
+      ? this.acquirePersonalRecording(entry, scope, (patch) => {
         if (current() && hasGrabChanged(entry.job, { ...entry.job, ...patch })) this.emit(entry, patch);
-      })
+      }, current, options.resumeRemote === true)
       : Promise.reject(new Error('The personal recording could not be verified.'));
     void operation.then((libraryItemId) => {
-      if (current()) this.emit(entry, { status: 'ready', progress: 100, message: null, libraryItemId });
+      if (current() && libraryItemId) this.emit(entry, { status: 'ready', progress: 100, message: null, libraryItemId });
     }, async () => {
       if (current()) await this.reportFailure(entry, {
         ...entry.job, status: 'failed', message: 'A compatible local copy of the selected recording could not be imported.',
@@ -335,21 +397,129 @@ export class GrabOrchestrator {
     return job;
   }
 
+  private personalFallback(id: string, scope: string): PersonalFallback | undefined {
+    return this.db?.prepare(`SELECT recording, cloud_allowed, alternate_route, alternate_scope FROM personal_grab_fallbacks
+      WHERE job_id = ? AND scope = ?`).get(id, scope) as PersonalFallback | undefined;
+  }
+
+  private async acquirePersonalRecording(
+    entry: InternalJob,
+    scope: string,
+    update: (patch: Partial<GrabJob>) => void,
+    current: () => boolean,
+    resumeRemote: boolean,
+  ): Promise<string | null> {
+    const { job } = entry;
+    const fallback = this.personalFallback(job.id, scope);
+    if (fallback?.alternate_scope) {
+      if (fallback.alternate_route === 'spokarr' || fallback.alternate_route === 'manual') {
+        if (this.manual?.scope() !== fallback.alternate_scope || !this.canAcquireSpokarr?.()) {
+          throw new Error('The selected Spokarr route is unavailable.');
+        }
+        return this.runAlternateSpokarr(entry, fallback.alternate_route, fallback.alternate_scope, update, current, resumeRemote);
+      }
+      const alternateId = torboxGrabId(job.asins, job.source, fallback.alternate_route === 'public');
+      const alternate = this.torboxFor(alternateId);
+      if (alternate?.scope() !== fallback.alternate_scope || !alternate.canResume(alternateId)) {
+        throw new Error('The selected alternative acquisition route is unavailable.');
+      }
+      return alternate.acquire(alternateId, update);
+    }
+
+    try {
+      return await this.personal!.run(job.id, scope, update);
+    } catch (error) {
+      if (!(error instanceof NoCompatiblePersonalRelease) || !current()) throw error;
+      const permitted = this.personalFallback(job.id, scope);
+      if (!permitted) throw error;
+
+      const candidate = JSON.parse(permitted.recording) as DiscoveryCandidate;
+      const { book } = candidate;
+      const edition = book.defaultEdition;
+      const select = (route: NonNullable<PersonalFallback['alternate_route']>, alternateScope: string) => {
+        this.db!.prepare(`UPDATE personal_grab_fallbacks SET alternate_route = ?, alternate_scope = ?
+          WHERE job_id = ? AND scope = ?`).run(route, alternateScope, job.id, scope);
+      };
+      if (permitted.cloud_allowed) {
+        for (const route of ['public', 'account'] as const) {
+          const alternateId = torboxGrabId(job.asins, job.source, route === 'public');
+          const alternate = this.torboxFor(alternateId);
+          if (!alternate?.isConfigured()) continue;
+          const alternateScope = alternate.scope();
+          const result = await alternate.prepare(alternateId, book, edition);
+          if (!current() || alternateScope !== alternate.scope() || result === 'unavailable') throw error;
+          if (!result || result === 'missing') continue;
+          select(route, alternateScope);
+          return alternate.acquire(alternateId, update);
+        }
+      }
+
+      const spokarrScope = this.manual?.scope();
+      if (!spokarrScope || !this.canAcquireSpokarr?.()) throw error;
+      if (job.asins.length === 1) {
+        const [asin] = job.asins;
+        const spokarrBook = await this.spokarr.getBook(asin).catch(() => null);
+        if (!current() || this.manual?.scope() !== spokarrScope || spokarrBook?.asin?.toUpperCase() !== asin ||
+            partSequenceProblem([spokarrBook])) throw error;
+        select('spokarr', spokarrScope);
+        return this.runAlternateSpokarr(entry, 'spokarr', spokarrScope, update, current, false);
+      }
+      if (!this.manual?.prepare(job.id, spokarrScope, candidate)) throw error;
+      select('manual', spokarrScope);
+      return this.runAlternateSpokarr(entry, 'manual', spokarrScope, update, current, false);
+    }
+  }
+
+  private async runAlternateSpokarr(
+    entry: InternalJob,
+    route: 'spokarr' | 'manual',
+    scope: string,
+    update: (patch: Partial<GrabJob>) => void,
+    current: () => boolean,
+    resumeRemote: boolean,
+  ): Promise<null> {
+    if (route === 'manual') {
+      await this.manual!.run(entry.job.id, scope, () => entry.manualListenerTokens!, update,
+        () => !current() || this.manual!.scope() !== scope, this.pollIntervalMs, !resumeRemote);
+      return null;
+    }
+
+    const snapshot = await this.inspectRemoteGrabState({
+      jobId: entry.job.id, fallbackTitle: entry.job.title, asins: entry.job.asins,
+      fallbackAuthors: entry.authors, absToken: entry.absToken,
+    });
+    if (!current() || this.manual?.scope() !== scope) return null;
+    if (snapshot && (snapshot.job.status !== 'failed' || resumeRemote)) {
+      entry.tracking = snapshot.tracking;
+      entry.authors = snapshot.authors;
+      if (snapshot.job.status === 'failed') await this.reportFailure(entry, snapshot.job);
+      else {
+        this.emit(entry, snapshot.job);
+        if (snapshot.job.status !== 'ready') await this.runJob(entry, false);
+      }
+    } else {
+      await this.runJob(entry, true);
+    }
+    return null;
+  }
+
   retryPersonalGrab(job: GrabJob, options: { absToken: string; onStart: (job: GrabJob) => void }): Promise<GrabJob | null> {
     if (!isPersonalGrab(job.id) || job.id !== personalGrabId(job) ||
         !this.personal?.canResume(job.id, this.personal.scope())) return Promise.resolve(null);
     return this.startPersonalGrab(job, job.title, null, options);
   }
 
-  restorePersonalGrab(job: GrabJob, absToken?: string): Promise<GrabJob | null> {
-    if (!isPersonalGrab(job.id) || job.id !== personalGrabId(job)) return Promise.resolve(null);
-    if (job.status === 'failed') return Promise.resolve(job);
-    if (!this.personal?.canResume(job.id, this.personal.scope())) {
-      return Promise.resolve({
-        ...job, status: 'processing', libraryItemId: null, message: 'Local audiobook import is unavailable.',
-      });
+  async restorePersonalGrab(job: GrabJob, absToken?: string): Promise<GrabJob | null> {
+    if (!isPersonalGrab(job.id) || job.id !== personalGrabId(job)) return null;
+    if (job.status === 'failed') return job;
+    const scope = this.personal?.scope();
+    if (!scope || !this.personal?.canResume(job.id, scope)) {
+      return { ...job, status: 'processing', libraryItemId: null, message: 'Local audiobook import is unavailable.' };
     }
-    return this.startPersonalGrab(job, job.title, null, { absToken });
+    const alternate = this.personalFallback(job.id, scope);
+    if (job.status === 'ready' && job.libraryItemId && absToken && alternate?.alternate_route !== 'spokarr' &&
+        await this.verifyPersonalForListener(job, scope, alternate, absToken)) return job;
+    return this.startPersonalGrab(job, job.title, null, { absToken, resumeRemote: true });
   }
 
   canAcquireTorbox(): boolean {
@@ -375,30 +545,35 @@ export class GrabOrchestrator {
     source: ExternalRecordingSource | undefined,
     options: { absToken?: string; onStart?: (job: GrabJob) => void },
   ): Promise<GrabJob | null> {
-    return this.prepareTorboxGrab(book, edition, asins, source, options, false);
+    const id = torboxGrabId(asins, source);
+    if (!await this.torbox?.prepare(id, book, edition)) return null;
+    return this.startPreparedTorboxGrab(id, edition.title, asins, source, options);
   }
 
-  startPublicTorboxGrab(
+  async startPublicTorboxGrab(
     recording: DiscoveryCandidate,
     asins: string[],
     source: ExternalRecordingSource | undefined,
-    options: { absToken?: string; onStart?: (job: GrabJob) => void },
-  ): Promise<GrabJob | null> {
-    return this.prepareTorboxGrab(recording.book, recording.book.defaultEdition, asins, source, options, true);
+    options: PersonalGrabOptions,
+  ): Promise<{ lookup: PublicTorboxLookup; job?: GrabJob }> {
+    const { book } = recording;
+    const edition = book.defaultEdition;
+    const id = torboxGrabId(asins, source, true);
+    const lookup = await this.publicTorbox?.prepare(id, book, edition) ?? 'unavailable';
+    return lookup === 'matched'
+      ? { lookup, job: await this.startPreparedTorboxGrab(id, edition.title, asins, source, options) }
+      : { lookup };
   }
 
-  private async prepareTorboxGrab(
-    book: CatalogBook,
-    edition: Edition,
+  private startPreparedTorboxGrab(
+    id: string,
+    title: string,
     asins: string[],
     source: ExternalRecordingSource | undefined,
-    options: { absToken?: string; onStart?: (job: GrabJob) => void },
-    publicRelease: boolean,
-  ): Promise<GrabJob | null> {
-    const id = torboxGrabId(asins, source, publicRelease);
-    if (!await this.torboxFor(id)?.prepare(id, book, edition)) return null;
+    options: PersonalGrabOptions,
+  ): Promise<GrabJob> {
     return this.runTorboxGrab({
-      id, title: edition.title, asins, source, status: 'searching', progress: 0,
+      id, title, asins, source, status: 'searching', progress: 0,
       message: 'Preparing the confirmed TorBox recording…', libraryItemId: null,
     }, options);
   }
@@ -504,7 +679,7 @@ export class GrabOrchestrator {
   async startGrab(
     title: string,
     asins: string[],
-    options?: { absToken?: string; authors?: string[]; onStart?: (job: GrabJob) => void }
+    options?: PersonalGrabOptions & { authors?: string[] }
   ): Promise<GrabJob> {
     const normalizedAsins = asins.map((a) => a.trim().toUpperCase());
     if (this.canAcquirePersonal({ asins: normalizedAsins })) {
@@ -577,7 +752,7 @@ export class GrabOrchestrator {
       ? existing.torboxScope === this.torboxFor(jobId)?.scope()
       : existing.job.source?.provider !== 'audiobookdb' || existing.manualScope === this.manual?.scope())) {
       if ((existing.job.source || isTorboxGrab(existing.job) || isPersonalGrab(jobId)) && options?.fallbackGrab?.id !== jobId) return null;
-      if (existing.job.source?.provider === 'audiobookdb' && options?.absToken) {
+      if (existing.manualListenerTokens && options?.absToken) {
         existing.manualListenerTokens?.add(options.absToken);
       }
       if (options?.absToken && !existing.absToken) {
@@ -666,7 +841,6 @@ export class GrabOrchestrator {
       const grab = item.unstartedGrab;
       if (
         !grab ||
-        (grab.status === 'ready' && !isTorboxGrab(grab) && !grab.source && grab.asins.length < 2) ||
         (grab.status === 'failed' &&
           grab.message !== LEGACY_GRAB_TIMEOUT_MESSAGE &&
           item.recordingRequest !== undefined)

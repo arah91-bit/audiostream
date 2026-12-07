@@ -87,7 +87,11 @@ export function registerJobRoutes(
       const title = typeof request.body?.title === 'string' ? request.body.title.trim() : 'Audiobook';
       const submittedAsins = request.body?.asins ?? [];
       if (!Array.isArray(submittedAsins)) return reply.code(400).send({ error: 'Valid ASINs are required' });
-      const asins = submittedAsins.filter((a) => typeof a === 'string' && /^[A-Z0-9]{10}$/i.test(a));
+      if (submittedAsins.some((asin) => typeof asin !== 'string' || !/^[A-Z0-9]{10}$/i.test(asin))) {
+        return reply.code(400).send({ error: 'Valid ASINs are required' });
+      }
+      const asins = submittedAsins.map((asin) => asin.toUpperCase());
+      if (new Set(asins).size !== asins.length) return reply.code(400).send({ error: 'Select each ASIN only once' });
       let source = request.body?.source;
       const validSource = source && (source.provider === 'librivox'
         ? typeof source.recordingId === 'string' && /^\d{1,16}$/.test(source.recordingId)
@@ -164,19 +168,24 @@ export function registerJobRoutes(
       const userId = request.session!.user.id;
       const options = {
         absToken: request.session!.absToken,
+        allowCloudFallback: request.body?.play !== false,
         authors: targetBook.authors,
         onStart: (started: GrabJob) => recordingRequests.startGrab(userId, targetBook, started),
       };
-      const publicJob = verified ? await orchestrator.startPublicTorboxGrab(
+      const publicResult = verified ? await orchestrator.startPublicTorboxGrab(
         verified, asins, external ?? undefined, options,
       ) : null;
-      const accountJob = !local && !verified && selected && source?.provider !== 'librivox' && request.body?.play !== false
-        ? await orchestrator.startTorboxGrab(targetBook, selected, asins, external ?? undefined, options)
+      if (publicResult?.lookup === 'unavailable') {
+        return reply.code(503).send({ error: 'The public acquisition source could not be verified' });
+      }
+      const accountEdition = verified ? verified.book.defaultEdition : selected;
+      const accountJob = !local && !publicResult?.job && accountEdition && source?.provider !== 'librivox' && request.body?.play !== false
+        ? await orchestrator.startTorboxGrab(verified ? verified.book : targetBook, accountEdition, asins, external ?? undefined, options)
         : null;
-      if (!local && !publicJob && !accountJob && external && !canAcquireSpokarr()) {
+      if (!local && !publicResult?.job && !accountJob && external && !canAcquireSpokarr()) {
         return reply.code(503).send({ error: 'Spokarr acquisition is unavailable' });
       }
-      const job = publicJob ?? accountJob ?? (source?.provider === 'librivox'
+      const job = publicResult?.job ?? accountJob ?? (source?.provider === 'librivox'
         ? await orchestrator.startLibrivoxGrab(source, title, options)
         : local && external
           ? await orchestrator.startPersonalGrab({ asins, source: external }, title, candidate ?? null, options)
@@ -214,16 +223,7 @@ export function registerJobRoutes(
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
       }
-      if (savedStore && savedEntry) {
-        bindSavedGrabUpdates(
-          orchestrator,
-          savedStore,
-          userId,
-          savedEntry.book,
-          job.id,
-          request.session!.absToken,
-        );
-      }
+      if (savedEntry) savedStore.updateGrab(userId, savedEntry.book, job);
       return { job };
     }
   );

@@ -186,6 +186,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     } as unknown as SpokarrClient;
 
     const absStub = {
+      getDownloadSession: vi.fn().mockResolvedValue({}),
       startPlayback: vi.fn(
         async (_token: string, itemId: string): Promise<PlaybackSession> => ({
           sessionId: 'sess-77',
@@ -325,6 +326,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     } as unknown as SpokarrClient;
 
     const absStub = {
+      getDownloadSession: vi.fn().mockResolvedValue({}),
       startPlayback: vi.fn(
         async (_token: string, itemId: string): Promise<PlaybackSession> => ({
           sessionId: 'sess-88',
@@ -583,7 +585,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       config,
       db,
       spokarr: spokarrStub,
-      abs: {} as AbsClient,
+      abs: { getDownloadSession: vi.fn().mockResolvedValue({}) } as unknown as AbsClient,
     });
     apps.push(app);
 
