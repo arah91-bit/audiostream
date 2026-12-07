@@ -1,0 +1,73 @@
+import type { ConfigurationSetting } from '../lib/installation-configuration.js';
+
+const origin = 'https://api.torbox.app/v1/api/torrents';
+
+export const torboxApiKeySetting: ConfigurationSetting = {
+  name: 'torboxApiKey',
+  file: 'secrets.json',
+  parse(value) {
+    if (typeof value !== 'string' || value.trim().length > 4096 || /\s/.test(value.trim())) {
+      throw new Error('Enter a TorBox API key or leave it blank to disable account acquisition.');
+    }
+    return value.trim();
+  },
+};
+
+async function get(url: URL, signal: AbortSignal, token?: string): Promise<unknown> {
+  const response = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    redirect: 'error',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('TorBox account API is unavailable.');
+  }
+  const envelope = await response.json() as { success?: boolean; data?: unknown };
+  if (envelope.success !== true) throw new Error('TorBox account API is unavailable.');
+  return envelope.data;
+}
+
+export class TorboxClient {
+  async list(token: string, signal: AbortSignal): Promise<unknown[]> {
+    const pageSize = 100;
+    signal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+    const torrents: unknown[] = [];
+    for (let offset = 0; offset < 10_000; offset += pageSize) {
+      const url = new URL(origin + '/mylist');
+      url.search = new URLSearchParams({ offset: String(offset), limit: String(pageSize) }).toString();
+      const page = await get(url, signal, token);
+      if (!Array.isArray(page) || page.length > pageSize) throw new Error('TorBox inventory could not be verified.');
+      torrents.push(...page);
+      if (page.length < pageSize) return torrents;
+    }
+    throw new Error('TorBox inventory exceeds the supported size.');
+  }
+
+  byId(token: string, id: number, signal: AbortSignal): Promise<unknown> {
+    const url = new URL(origin + '/mylist');
+    url.searchParams.set('id', String(id));
+    return get(url, signal, token);
+  }
+
+  async open(token: string, torrentId: number, fileId: number, signal: AbortSignal): Promise<Response> {
+    const request = new URL(origin + '/requestdl');
+    request.search = new URLSearchParams({
+      token, torrent_id: String(torrentId), file_id: String(fileId),
+    }).toString();
+    const link = await get(request, signal);
+    let url = typeof link === 'string' ? URL.parse(link) : null;
+    for (let redirects = 0; redirects <= 5; redirects++) {
+      if (!url || url.protocol !== 'https:' || url.username || url.password || url.port ||
+        !url.hostname.endsWith('.torbox.app') || url.hostname === 'api.torbox.app') {
+        throw new Error('TorBox returned an unsupported media host.');
+      }
+      const response = await fetch(url, { redirect: 'manual', signal });
+      if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+      const location = response.headers.get('Location');
+      await response.body?.cancel();
+      url = location ? URL.parse(location, url) : null;
+    }
+    throw new Error('Too many TorBox media redirects.');
+  }
+}

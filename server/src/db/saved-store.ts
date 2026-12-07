@@ -92,6 +92,15 @@ export class SavedStore {
     return rows.map((row) => ({ userId: row.user_id, item: rowToSavedBook(row) }));
   }
 
+  pendingTorboxGrabs(): GrabJob[] {
+    const rows = this.db.prepare(`
+      SELECT DISTINCT grab_job_json FROM saved_books
+      WHERE grab_job_id LIKE 'grab-torbox-%' AND grab_job_json IS NOT NULL
+    `).all() as { grab_job_json: string }[];
+    return rows.map(({ grab_job_json }) => JSON.parse(grab_job_json) as GrabJob)
+      .filter(({ status }) => status === 'searching' || status === 'downloading' || status === 'processing');
+  }
+
   pendingLibrivoxGrabs(): GrabJob[] {
     const rows = this.db.prepare(`
       SELECT DISTINCT grab_job_json FROM saved_books

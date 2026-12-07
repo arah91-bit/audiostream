@@ -112,3 +112,19 @@ Open the setup dashboard to verify both backends, then sign in as a listener and
 | Owner code is rejected | Generate a fresh code from the correct Compose project and redeem it within 10 minutes. |
 
 If you [file an issue](https://github.com/arah91-bit/audiostream/issues), include the image version, expected and actual behavior, and relevant log lines with credentials removed.
+
+## Enable TorBox account acquisition
+
+Set the TorBox API key under **Owner setup → Optional settings**, or set
+`torboxApiKey` in `secrets.json`. Configure the Audiobookshelf API key and
+three absolute paths on the AudioStream server:
+
+- `TORBOX_WORK_DIRECTORY` holds downloads before publication.
+- `TORBOX_TARGET_DIRECTORY` is the writable AudioStream mount for the destination.
+- `TORBOX_ABS_TARGET_DIRECTORY` is the same destination as seen by Audiobookshelf,
+  under the selected audiobook library.
+
+Create the work and target directories on the same filesystem and keep the work
+directory outside the watched library. On Play, AudioStream looks for a complete
+account torrent with matching title, author and narrator credits. Label multipart
+files in listening order, such as `Part 1 of 2.m4b` and `Part 2 of 2.m4b`. AudioStream checks the ordered Audiobookshelf tracks and each listener's access before playback.

@@ -15,7 +15,7 @@ export interface MultipartImportConfig {
   spokarrAdminPass: string;
 }
 
-export interface LibrivoxImportConfig {
+export interface AudioImportConfig {
   stagingDirectory: string;
   targetDirectory: string;
   absTargetDirectory: string;
@@ -36,7 +36,8 @@ export interface AppConfig {
   pushbulletApiKey: string;
   dbPath: string;
   multipart?: MultipartImportConfig;
-  librivoxImport?: LibrivoxImportConfig;
+  librivoxImport?: AudioImportConfig;
+  torboxImport?: AudioImportConfig;
 }
 
 function env(name: string, fallback = ''): string {
@@ -68,15 +69,17 @@ function multipartImportConfig(): MultipartImportConfig | undefined {
   return settings;
 }
 
-function librivoxImportConfig(): LibrivoxImportConfig | undefined {
+export type LibrivoxImportConfig = AudioImportConfig;
+
+function audioImportConfig(provider: 'LIBRIVOX' | 'TORBOX'): AudioImportConfig | undefined {
   const settings = {
-    stagingDirectory: env('LIBRIVOX_WORK_DIRECTORY'),
-    targetDirectory: env('LIBRIVOX_TARGET_DIRECTORY'),
-    absTargetDirectory: env('LIBRIVOX_ABS_TARGET_DIRECTORY'),
+    stagingDirectory: env(`${provider}_WORK_DIRECTORY`),
+    targetDirectory: env(`${provider}_TARGET_DIRECTORY`),
+    absTargetDirectory: env(`${provider}_ABS_TARGET_DIRECTORY`),
   };
   const paths = Object.values(settings);
   if (paths.every((value) => !value)) return undefined;
-  if (!paths.every(isAbsolute)) throw new Error('Set all LIBRIVOX_ import directories to absolute paths.');
+  if (!paths.every(isAbsolute)) throw new Error(`Set all ${provider}_ import directories to absolute paths.`);
   return settings;
 }
 
@@ -93,7 +96,8 @@ export function loadConfig(): AppConfig {
     pushbulletApiKey: '',
     dbPath: env('DB_PATH', './data/audiostream.db'),
     multipart: multipartImportConfig(),
-    librivoxImport: librivoxImportConfig(),
+    librivoxImport: audioImportConfig('LIBRIVOX'),
+    torboxImport: audioImportConfig('TORBOX'),
   };
 }
 

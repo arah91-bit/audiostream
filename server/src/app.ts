@@ -12,6 +12,9 @@ import { LibrivoxClient, librivoxSetting } from './clients/librivox.js';
 import { AudiobookDbClient, audiobookDbSettings, validateAudiobookDbSettings } from './clients/audiobookdb.js';
 import { HardcoverClient, hardcoverSettings, validateHardcoverSettings } from './clients/hardcover.js';
 import { SpokarrClient } from './clients/spokarr.js';
+import { torboxApiKeySetting } from './clients/torbox.js';
+import { StagedAudioPublisher } from './services/staged-audio-publisher.js';
+import { TorboxAccount } from './services/torbox-account.js';
 import { loadConfig, type AppConfig } from './config.js';
 import { QualityProfileStore } from './db/quality-profile-store.js';
 import { registerQualityProfileRoutes } from './routes/quality-profiles.js';
@@ -83,6 +86,7 @@ export async function buildApp(
       ...audnexusSettings,
       ...hardcoverSettings,
       librivoxSetting,
+      torboxApiKeySetting,
       {
         name: 'sessionSecret',
         file: 'secrets.json',
@@ -157,6 +161,9 @@ export async function buildApp(
     librivox, config.librivoxImport, absSettings, options.grabPollIntervalMs,
     (error) => app.log.warn({ err: error }, 'LibriVox publication failed'),
   );
+  const torbox = config.torboxImport && new TorboxAccount(
+    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
+  );
   const orchestrator = new GrabOrchestrator(
     spokarr,
     options.grabPollIntervalMs,
@@ -173,8 +180,12 @@ export async function buildApp(
     } : undefined,
     librivoxPublisher,
     new SpokarrManualGrab(spokarr, abs, db, absSettings),
+    torbox,
   );
   app.addHook('onReady', () => {
+    for (const job of savedStore.pendingTorboxGrabs()) {
+      void orchestrator.restoreTorboxGrab(job).catch(() => app.log.warn('Could not restore the TorBox import'));
+    }
     if (!orchestrator.canAcquireLibrivox()) return;
     for (const job of savedStore.pendingLibrivoxGrabs()) {
       if (job.source?.provider !== 'librivox') continue;
@@ -185,7 +196,7 @@ export async function buildApp(
   app.addHook('onClose', async () => {
     configuration.close();
     orchestrator.close();
-    await Promise.all([publisher?.close(), librivoxPublisher?.close()]);
+    await Promise.all([publisher?.close(), librivoxPublisher?.close(), torbox?.close()]);
     await recordingRequests.drain();
     await alerts.drain();
     db.close();

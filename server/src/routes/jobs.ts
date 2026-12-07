@@ -80,7 +80,7 @@ export function registerJobRoutes(
 ): void {
   const requireAuth = makeAuthGuard(config);
 
-  app.post<{ Body: { title?: string; asins?: string[]; book?: CatalogBook; source?: GrabJob['source'] } }>(
+  app.post<{ Body: { title?: string; asins?: string[]; book?: CatalogBook; source?: GrabJob['source']; play?: boolean } }>(
     '/api/jobs/grab',
     { preHandler: requireAuth },
     async (request, reply) => {
@@ -105,7 +105,7 @@ export function registerJobRoutes(
       }
       const rawBook = request.body?.book;
       const external = source?.provider === 'audiobookdb' ? source : null;
-      if (external && !canAcquireSpokarr()) {
+      if (external && !orchestrator.canAcquireTorbox() && !canAcquireSpokarr()) {
         return reply.code(503).send({ error: 'Spokarr acquisition is unavailable' });
       }
       const candidate = external && (await audiobookDb.search(typeof rawBook?.title === 'string' ? rawBook.title : title).catch(() => []))
@@ -148,11 +148,20 @@ export function registerJobRoutes(
         authors: targetBook.authors,
         onStart: (started: GrabJob) => recordingRequests.startGrab(userId, targetBook, started),
       };
-      const job = source?.provider === 'librivox'
+      const selected = candidate?.book.defaultEdition ?? targetBook.editions?.find((edition) =>
+        Array.isArray(edition.asins) && edition.asins.length === asins.length &&
+        edition.asins.every((asin, index) => typeof asin === 'string' && asin.toUpperCase() === asins[index].toUpperCase()));
+      const accountJob = selected && source?.provider !== 'librivox' && request.body?.play !== false
+        ? await orchestrator.startTorboxGrab(targetBook, selected, asins, external ?? undefined, options)
+        : null;
+      if (!accountJob && external && !canAcquireSpokarr()) {
+        return reply.code(503).send({ error: 'Spokarr acquisition is unavailable' });
+      }
+      const job = accountJob ?? (source?.provider === 'librivox'
         ? await orchestrator.startLibrivoxGrab(source, title, options)
         : external && candidate
           ? await orchestrator.startManualGrab(external, candidate.book.defaultEdition.title, candidate, options)
-          : await orchestrator.startGrab(title, asins, options);
+          : await orchestrator.startGrab(title, asins, options));
       if (!job) return reply.code(503).send({ error: 'Acquisition is unavailable' });
 
       if (savedStore) {

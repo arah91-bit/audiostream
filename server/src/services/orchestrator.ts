@@ -1,12 +1,16 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { LibrivoxPublisher } from './librivox-publisher.js';
-import type { CatalogBook, GrabJob, PlaybackSession, SavedBook } from '@audiostream/shared';
+import type { CatalogBook, Edition, GrabJob, PlaybackSession, SavedBook } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrBook, SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
 import { extractPartInfo, normalizeKey, stripReleaseNoise } from './grouping.js';
 import type { MultipartPublisher, MultipartSource } from './multipart-publisher.js';
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { manualGrabId, type ExternalRecordingSource, type SpokarrManualGrab } from './spokarr-manual-grab.js';
+
+import { torboxGrabId, type TorboxAccount } from './torbox-account.js';
+
+const isTorboxGrab = (job: GrabJob) => /^grab-torbox-[a-f0-9]{64}$/.test(job.id);
 
 const LEGACY_GRAB_TIMEOUT_MESSAGE =
   'This download is taking longer than expected. It will finish in the background.';
@@ -108,6 +112,7 @@ interface InternalJob {
   authors: string[];
   tracking: RemoteGrabTracking;
   manualScope?: string;
+  torboxScope?: string;
   manualListenerTokens?: Set<string>;
 }
 
@@ -155,6 +160,7 @@ export class GrabOrchestrator {
     },
     private readonly librivox?: LibrivoxPublisher,
     private readonly manual?: SpokarrManualGrab,
+    private readonly torbox?: TorboxAccount,
   ) {}
 
   close(): void {
@@ -174,14 +180,14 @@ export class GrabOrchestrator {
     const runInListenerContext = AsyncLocalStorage.snapshot();
     let retry: ReturnType<typeof setTimeout> | undefined;
     const deliver = (job: GrabJob) => {
-      if ((!job.source && job.asins.length < 2) || job.status !== 'ready') {
+      if ((!isTorboxGrab(job) && !job.source && job.asins.length < 2) || job.status !== 'ready') {
         listener(job);
         return;
       }
       void runInListenerContext(() => this.forListener(job, absToken)).then((visible) => {
         if (!active || this.closed) return;
         listener(visible);
-        if (job.source && visible.status === 'processing') {
+        if ((job.source || isTorboxGrab(job)) && visible.status === 'processing') {
           if (!active) return;
           retry = setTimeout(() => deliver(job), this.pollIntervalMs);
           retry.unref();
@@ -198,7 +204,12 @@ export class GrabOrchestrator {
   }
 
   private async forListener(job: GrabJob, absToken?: string): Promise<GrabJob> {
-    if ((!job.source && job.asins.length < 2) || !job.libraryItemId || job.status !== 'ready') return job;
+    if ((!isTorboxGrab(job) && !job.source && job.asins.length < 2) || !job.libraryItemId || job.status !== 'ready') return job;
+    if (isTorboxGrab(job)) {
+      if (absToken && this.torbox && this.jobs.get(job.id)?.torboxScope === this.torbox.scope() &&
+          await this.torbox.verifyForListener(job.id, job.libraryItemId, absToken).catch(() => false)) return job;
+      return { ...job, status: 'processing', message: 'Waiting for a playable audiobook in your library…', libraryItemId: null };
+    }
     if (job.source?.provider === 'librivox' && absToken &&
         await this.librivox?.verifyForListener(job.source.recordingId, job.libraryItemId, absToken).catch(() => false)) {
       return job;
@@ -256,6 +267,71 @@ export class GrabOrchestrator {
         status: 'failed', message: 'LibriVox import failed. Play again to retry the recording.',
       });
     });
+    return job;
+  }
+
+  canAcquireTorbox(): boolean {
+    return this.torbox?.isConfigured() ?? false;
+  }
+
+  async startTorboxGrab(
+    book: CatalogBook,
+    edition: Edition,
+    asins: string[],
+    source: ExternalRecordingSource | undefined,
+    options: { absToken?: string; onStart?: (job: GrabJob) => void },
+  ): Promise<GrabJob | null> {
+    const id = torboxGrabId(asins, source);
+    if (!await this.torbox?.prepare(id, book, edition)) return null;
+    return this.runTorboxGrab({
+      id, title: edition.title, asins, source, status: 'searching', progress: 0,
+      message: 'Preparing the confirmed TorBox recording…', libraryItemId: null,
+    }, options);
+  }
+
+  restoreTorboxGrab(job: GrabJob, absToken?: string): Promise<GrabJob | null> {
+    if (!isTorboxGrab(job) || job.id !== torboxGrabId(job.asins, job.source)) return Promise.resolve(null);
+    if (job.status === 'failed') return Promise.resolve(job);
+    if (!this.torbox?.canResume(job.id)) {
+      return Promise.resolve({
+        ...job, status: 'processing', libraryItemId: null, message: 'TorBox account import is unavailable.',
+      });
+    }
+    return this.runTorboxGrab(job, { absToken });
+  }
+
+  private async runTorboxGrab(
+    input: GrabJob,
+    options: { absToken?: string; onStart?: (job: GrabJob) => void },
+  ): Promise<GrabJob> {
+    const torbox = this.torbox!;
+    const scope = torbox.scope();
+    const id = input.id;
+    const existing = this.jobs.get(id);
+    if (existing?.torboxScope === scope && existing.job.status !== 'failed') {
+      await existing.failure;
+      const visible = await this.forListener(existing.job, options.absToken);
+      options.onStart?.(visible);
+      return visible;
+    }
+    const job: GrabJob = { ...input, status: 'searching', progress: 0,
+      message: 'Preparing the confirmed TorBox recording…', libraryItemId: null };
+    const entry: InternalJob = {
+      job, listeners: new Set(), running: true, authors: [], torboxScope: scope,
+      tracking: { triggeredScan: false },
+    };
+    options.onStart?.(job);
+    this.jobs.set(id, entry);
+    const current = () => !this.closed && this.jobs.get(id) === entry;
+    void torbox.acquire(id, (patch) => {
+      if (current()) this.emit(entry, patch);
+    }).then((libraryItemId) => {
+      if (current()) this.emit(entry, { status: 'ready', progress: 100, message: null, libraryItemId });
+    }, async () => {
+      if (current()) await this.reportFailure(entry, {
+        ...entry.job, status: 'failed', message: 'The TorBox recording could not be fully imported.',
+      });
+    }).finally(() => { entry.running = false; });
     return job;
   }
 
@@ -377,9 +453,10 @@ export class GrabOrchestrator {
     }
   ): Promise<GrabJob | null> {
     const existing = this.jobs.get(jobId);
-    if (existing && (existing.job.source?.provider !== 'audiobookdb' ||
-        existing.manualScope === this.manual?.scope())) {
-      if (existing.job.source && options?.fallbackGrab?.id !== jobId) return null;
+    if (existing && (isTorboxGrab(existing.job)
+      ? existing.torboxScope === this.torbox?.scope()
+      : existing.job.source?.provider !== 'audiobookdb' || existing.manualScope === this.manual?.scope())) {
+      if ((existing.job.source || isTorboxGrab(existing.job)) && options?.fallbackGrab?.id !== jobId) return null;
       if (existing.job.source?.provider === 'audiobookdb' && options?.absToken) {
         existing.manualListenerTokens?.add(options.absToken);
       }
@@ -394,6 +471,7 @@ export class GrabOrchestrator {
     }
 
     const fallback = options?.fallbackGrab;
+    if (fallback && fallback.id === jobId && isTorboxGrab(fallback)) return this.restoreTorboxGrab(fallback, options?.absToken);
     if (fallback?.source?.provider === 'audiobookdb' && jobId === manualGrabId(fallback.source)) {
       if (fallback.status === 'failed') return fallback;
       return await this.startManualGrab(fallback.source, fallback.title, null, { absToken: options?.absToken }) ??
@@ -467,7 +545,7 @@ export class GrabOrchestrator {
       const grab = item.unstartedGrab;
       if (
         !grab ||
-        (grab.status === 'ready' && !grab.source && grab.asins.length < 2) ||
+        (grab.status === 'ready' && !isTorboxGrab(grab) && !grab.source && grab.asins.length < 2) ||
         (grab.status === 'failed' &&
           grab.message !== LEGACY_GRAB_TIMEOUT_MESSAGE &&
           item.recordingRequest !== undefined)

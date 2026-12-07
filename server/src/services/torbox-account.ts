@@ -1,0 +1,205 @@
+import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
+import { TorboxClient } from '../clients/torbox.js';
+import { audioExtension, type AudioExtension, type StagedAudioPublisher, type StagedRecording } from './staged-audio-publisher.js';
+
+interface AccountFile {
+  id: number;
+  name: string;
+  extension: AudioExtension;
+  bytes: number;
+}
+
+interface AccountTorrent {
+  id: number;
+  name: string;
+  files: AccountFile[];
+}
+
+interface AccountPlan {
+  torrent: AccountTorrent;
+  files: AccountFile[];
+  metadata: StagedRecording['metadata'];
+  minutes: number | null;
+}
+
+const partPattern = /\b(?:part|pt|disc|cd)\s*(\d+)(?:\s*of\s*(\d+))?\b/i;
+const partial = /\b(?:sample|sampler|excerpt|preview|box set|boxed set|anthology|omnibus)\b/;
+
+function object(input: unknown): Record<string, unknown> | null {
+  return input !== null && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : null;
+}
+
+function number(input: unknown): input is number {
+  return typeof input === 'number' && Number.isSafeInteger(input) && input >= 0;
+}
+
+function torrent(input: unknown): AccountTorrent | null {
+  const row = object(input);
+  if (!row || !number(row.id) || typeof row.name !== 'string' || !row.name.trim() ||
+      row.download_finished !== true || !Array.isArray(row.files) || row.files.length > 1000) return null;
+  const files: AccountFile[] = [];
+  for (const inputFile of row.files) {
+    const file = object(inputFile);
+    if (!file || typeof file.name !== 'string') return null;
+    const extension = audioExtension(file.name);
+    if (!extension) continue;
+    if (!number(file.id) || !number(file.size) || !file.size || files.some((entry) => entry.id === file.id)) return null;
+    files.push({ id: file.id, name: file.name, bytes: file.size, extension });
+  }
+  return files.length ? { id: row.id, name: row.name, files: files.sort((a, b) => a.id - b.id) } : null;
+}
+
+function words(value: string): string {
+  return value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function matches(name: string, book: CatalogBook, edition: Edition): boolean {
+  const stripped = name.replace(/\.(?:mp3|m4[ab]|flac)$/i, '');
+  const fields = stripped.split(/\s+[-–—|]\s+|[()[\]]/).map(words).filter(Boolean);
+  const title = words(edition.title);
+  if (!title || !book.authors?.length || !edition.narrators?.length) return false;
+  const authors = book.authors.map(words);
+  const titleWithAuthor = `${title} by ${authors[0]}`;
+  const titleMatches = fields[0] === title || fields[0] === titleWithAuthor ||
+    (fields[0] === authors[0] && fields[1] === title);
+  const credits = fields.map((field) => field.replace(/^(?:by|read by|narrated by) /, ''));
+  if (!titleMatches || authors.some((author, index) =>
+    !author || (!credits.includes(author) && !(index === 0 && fields[0] === titleWithAuthor))) ||
+    edition.narrators.some((narrator) => !words(narrator) || !credits.includes(words(narrator)))) return false;
+  const rest = ` ${words(stripped)} `.replace(` ${title} `, ' ');
+  const abridged = /\babridged\b/.test(rest);
+  const graphic = /\bgraphic ?audio\b/.test(rest);
+  return graphic === edition.isGraphicAudio && !partial.test(rest) &&
+    !/\b(?:part|pt|disc|cd)\s*\d+\b/.test(rest) &&
+    !(abridged && edition.isUnabridged) &&
+    !(edition.abridgmentKnown && !edition.isUnabridged && !abridged);
+}
+
+function orderedFiles(entry: AccountTorrent, edition: Edition): AccountFile[] | null {
+  const files = entry.files.map((file) => {
+    const name = file.name.split('/').at(-1)!;
+    return { file, number: partPattern.exec(name), name: words(name.slice(0, -file.extension.length)) };
+  });
+  if (files.some((entry) => partial.test(entry.name))) return null;
+  const partCount = Math.max(1, edition.partCount);
+  if (partCount > 1) {
+    if (files.length !== partCount) return null;
+    const ordered = files.sort((a, b) => Number(a.number?.[1]) - Number(b.number?.[1]));
+    if (ordered.some((entry, index) => Number(entry.number?.[1]) !== index + 1 ||
+        (entry.number?.[2] && Number(entry.number[2]) !== partCount))) return null;
+    return ordered.map(({ file }) => file);
+  }
+  if (files.some((entry) => entry.number)) return null;
+  if (files.length === 1) return [files[0].file];
+  if (!edition.minutes) return null;
+  const numbered = files.map((file) => ({
+    ...file, index: Number(/^(?:(?:chapter|track) )?(\d+)\b/.exec(file.name)?.[1]),
+  })).sort((a, b) => a.index - b.index);
+  return numbered.every((file, index) => index + 1 === file.index) ? numbered.map(({ file }) => file) : null;
+}
+
+export function torboxGrabId(asins: string[], source?: GrabJob['source']): string {
+  const key = asins.length ? asins.map((asin) => asin.toUpperCase()) : source;
+  return 'grab-torbox-' + createHash('sha256').update(JSON.stringify(key)).digest('hex');
+}
+
+export class TorboxAccount {
+  private readonly client = new TorboxClient();
+  private readonly stop = new AbortController();
+  private readonly preparing = new Map<string, Promise<boolean>>();
+
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly publisher: StagedAudioPublisher,
+    private readonly settings: () => Readonly<Record<string, string>>,
+  ) {}
+
+  isConfigured(): boolean {
+    return this.publisher.isConfigured() && Boolean(this.settings().torboxApiKey);
+  }
+
+  scope(): string {
+    const { absUrl, absLibraryId } = this.settings();
+    return JSON.stringify([absUrl, absLibraryId]);
+  }
+
+  private stored(id: string): AccountPlan | null {
+    const row = this.db.prepare('SELECT plan FROM torbox_account_grabs WHERE job_id = ? AND scope = ?')
+      .get(id, this.scope()) as { plan: string } | undefined;
+    return row ? JSON.parse(row.plan) as AccountPlan : null;
+  }
+
+  prepare(id: string, book: CatalogBook, edition: Edition): Promise<boolean> {
+    if (!this.isConfigured() || typeof edition?.title !== 'string' ||
+        !Array.isArray(book.authors) || !book.authors.every((author) => typeof author === 'string') ||
+        !Array.isArray(edition.narrators) || !edition.narrators.every((narrator) => typeof narrator === 'string') ||
+        !Number.isInteger(edition.partCount) || edition.partCount < 1 ||
+        (edition.minutes !== null && (!Number.isFinite(edition.minutes) || edition.minutes <= 0))) return Promise.resolve(false);
+    if (this.stored(id)) return Promise.resolve(true);
+    const key = this.scope() + id;
+    const existing = this.preparing.get(key);
+    if (existing) return existing;
+    const operation = this.find(id, book, edition).catch(() => false).finally(() => this.preparing.delete(key));
+    this.preparing.set(key, operation);
+    return operation;
+  }
+
+  private async find(id: string, book: CatalogBook, edition: Edition): Promise<boolean> {
+    const inventory = await this.client.list(this.settings().torboxApiKey, this.stop.signal);
+    const matching = inventory.flatMap((raw) => {
+      const entry = torrent(raw);
+      if (!entry || !matches(entry.name, book, edition)) return [];
+      const files = orderedFiles(entry, edition);
+      return files ? [{ entry, files }] : [];
+    });
+    if (matching.length !== 1) return false;
+    const [{ entry, files }] = matching;
+    const plan: AccountPlan = {
+      torrent: entry, files,
+      metadata: { title: edition.title, authors: book.authors, narrators: edition.narrators,
+        publisher: edition.publisher, asin: edition.asins.length === 1 ? edition.asins[0] : undefined },
+      minutes: edition.minutes,
+    };
+    this.db.prepare('INSERT OR IGNORE INTO torbox_account_grabs (job_id, scope, plan) VALUES (?, ?, ?)')
+      .run(id, this.scope(), JSON.stringify(plan));
+    return true;
+  }
+
+  canResume(id: string): boolean {
+    return this.isConfigured() && Boolean(this.stored(id));
+  }
+
+  private publicationKey(id: string): string {
+    return 'audiostream-' + createHash('sha256').update(this.scope() + id).digest('hex');
+  }
+
+  acquire(id: string, update: (patch: Partial<GrabJob>) => void): Promise<string> {
+    const token = this.settings().torboxApiKey;
+    return this.publisher.acquire(this.publicationKey(id), async () => {
+      const plan = this.stored(id);
+      if (!plan) throw new Error('No confirmed account recording.');
+      const fresh = torrent(await this.client.byId(token, plan.torrent.id, this.stop.signal));
+      if (!fresh || JSON.stringify(fresh) !== JSON.stringify(plan.torrent)) {
+        throw new Error('The confirmed TorBox file manifest has changed.');
+      }
+      return {
+        ...plan,
+        files: plan.files.map(({ id, bytes, extension }) => ({
+          bytes, extension, open: (signal) => this.client.open(token, fresh.id, id, signal),
+        })),
+      };
+    }, update);
+  }
+
+  verifyForListener(id: string, itemId: string, token: string): Promise<boolean> {
+    return this.publisher.verifyForListener(this.publicationKey(id), itemId, token);
+  }
+
+  async close(): Promise<void> {
+    this.stop.abort();
+    await Promise.allSettled(this.preparing.values());
+    await this.publisher.close();
+  }
+}

@@ -1956,7 +1956,7 @@ function ListenerApp({
     if (!background) grabIntent.current = null;
     const intent = beginGrabIntent(targetBook, !background && options?.playOnReady !== false);
     try {
-      const { job } = await api.startGrab(title, edition.asins, targetBook, source);
+      const { job } = await api.startGrab(title, edition.asins, targetBook, source, !background && options?.playOnReady !== false);
       dismissedGrabsRef.current.delete(targetBook.id);
       const waiting = Boolean(intent && grabIntent.current === intent);
       const showProgress = !background && (waiting || (!intent && selectedBookRef.current?.id === targetBook.id));

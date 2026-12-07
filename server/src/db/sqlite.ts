@@ -82,6 +82,13 @@ export function openDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY (user_id, job_id)
     );
 
+    CREATE TABLE IF NOT EXISTS torbox_account_grabs (
+      job_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      plan TEXT NOT NULL,
+      PRIMARY KEY (job_id, scope)
+    );
+
     CREATE TABLE IF NOT EXISTS spokarr_manual_grabs (
       job_id TEXT NOT NULL,
       scope TEXT NOT NULL,
