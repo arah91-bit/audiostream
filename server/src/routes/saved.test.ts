@@ -241,6 +241,48 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       expect(items[0].unstartedGrab?.libraryItemId).toBe('abs-item-77');
     });
 
+    const noticeUrl = `/api/saved/${encodeURIComponent(book.id)}/imports/${job.id}/ready-notice`;
+    const claim = (cookie: string) => app.inject({
+      method: 'POST', url: noticeUrl, headers: { cookie },
+    }).then((res) => res.json());
+    expect(await claim(authCookie(config, 'bob-id'))).toEqual({ claimed: false });
+    const claims = await Promise.all([claim(aliceCookie), claim(aliceCookie)]);
+    expect(claims.filter(({ claimed }) => claimed)).toHaveLength(1);
+    const afterClaim = await app.inject({
+      method: 'GET', url: '/api/saved', headers: { cookie: aliceCookie },
+    });
+    expect(afterClaim.json().items[0].unstartedGrab.status).toBe('ready');
+
+    const bobCookie = authCookie(config, 'bob-id');
+    const bobHeaders = { cookie: bobCookie };
+    const secondGrab = await app.inject({
+      method: 'POST', url: '/api/jobs/grab', headers: bobHeaders,
+      payload: { title: book.title, asins: book.defaultEdition.asins, book },
+    });
+    expect(secondGrab.json().job.id).toBe(job.id);
+    await vi.waitFor(async () => {
+      const saved = await app.inject({ method: 'GET', url: '/api/saved', headers: bobHeaders });
+      expect(saved.json().items[0]?.unstartedGrab?.status).toBe('ready');
+    });
+    const deferredPlay = await app.inject({
+      method: 'POST', url: '/api/player/abs-item-77/play', headers: bobHeaders,
+      payload: { deferReadyAcknowledgement: true },
+    });
+    expect(deferredPlay.statusCode).toBe(200);
+
+    const beforeAudio = await app.inject({ method: 'GET', url: '/api/saved', headers: bobHeaders });
+    expect(beforeAudio.json().items[0]?.unstartedGrab.status).toBe('ready');
+    const started = await app.inject({
+      method: 'POST', url: noticeUrl, headers: bobHeaders, payload: { started: true },
+    });
+    expect(started.json()).toEqual({ claimed: true });
+    expect(await claim(bobCookie)).toEqual({ claimed: false });
+    const staleSync = await app.inject({
+      method: 'POST', url: '/api/sync', headers: bobHeaders,
+      payload: { saved: { items: [{ ...beforeAudio.json().items[0], updatedAt: Date.now() + 1000 }] } },
+    });
+    expect(staleSync.json().saved).toEqual([]);
+
     // Starting playback on abs-item-77 clears the unstarted grab
     const playRes = await app.inject({
       method: 'POST',

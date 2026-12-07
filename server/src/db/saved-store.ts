@@ -295,17 +295,40 @@ export class SavedStore {
     return true;
   }
 
+  claimReadyNotice(userId: string, incomingId: string, jobId: string, started = false): boolean {
+    return this.transaction(() => {
+      const bookId = resolveLegacyCatalogId(this.db, 'saved_books', userId, incomingId);
+      const item = this.get(userId, bookId);
+      const job = item?.unstartedGrab;
+      if (!item || job?.id !== jobId || job.status !== 'ready' || !job.libraryItemId) return false;
+      const claimed = this.recordReadyNotice(userId, jobId);
+      if (started) this.finishGrab(userId, bookId, jobId, item.isBookmarked);
+      return claimed;
+    });
+  }
+
+  private recordReadyNotice(userId: string, jobId: string): boolean {
+    const result = this.db.prepare(
+      'INSERT OR IGNORE INTO ready_notice_receipts (user_id, job_id) VALUES (?, ?)'
+    ).run(userId, jobId);
+    return Number(result.changes) > 0;
+  }
+
   dismissGrab(userId: string, incomingId: string, jobId: string): void {
     this.transaction(() => {
       const bookId = resolveLegacyCatalogId(this.db, 'saved_books', userId, incomingId);
       const existing = this.get(userId, bookId);
       if (existing?.unstartedGrab?.id === jobId) {
-        this.db.prepare(
-          'INSERT OR IGNORE INTO dismissed_grabs (user_id, book_id, job_id) VALUES (?, ?, ?)'
-        ).run(userId, bookId, jobId);
-        this.clearUnstartedGrab(userId, bookId, existing.isBookmarked);
+        this.finishGrab(userId, bookId, jobId, existing.isBookmarked);
       }
     });
+  }
+
+  private finishGrab(userId: string, bookId: string, jobId: string, bookmarked: boolean): void {
+    this.db.prepare(
+      'INSERT OR IGNORE INTO dismissed_grabs (user_id, book_id, job_id) VALUES (?, ?, ?)'
+    ).run(userId, bookId, jobId);
+    this.clearUnstartedGrab(userId, bookId, bookmarked);
   }
 
   private clearUnstartedGrab(userId: string, bookId: string, bookmarked: boolean): void {
@@ -330,17 +353,21 @@ export class SavedStore {
   ): void {
     const rows = this.db
       .prepare(
-        `SELECT user_id, book_id, is_bookmarked
+        `SELECT user_id, book_id, is_bookmarked, grab_job_id
          FROM saved_books
          WHERE user_id = ? AND grab_library_item_id = ?`
       )
       .all(userId, libraryItemId) as unknown as Pick<
       SavedBookRow,
-      'user_id' | 'book_id' | 'is_bookmarked'
+      'user_id' | 'book_id' | 'is_bookmarked' | 'grab_job_id'
     >[];
 
-    for (const row of rows) {
-      this.clearUnstartedGrab(userId, row.book_id, row.is_bookmarked === 1);
-    }
+    this.transaction(() => {
+      for (const row of rows) {
+        if (!row.grab_job_id) continue;
+        this.recordReadyNotice(userId, row.grab_job_id);
+        this.finishGrab(userId, row.book_id, row.grab_job_id, row.is_bookmarked === 1);
+      }
+    });
   }
 }

@@ -50,6 +50,15 @@ export function registerSavedRoutes(
     }
   );
 
+  app.post<{ Params: { bookId: string; jobId: string }; Body: { started?: boolean } }>(
+    '/api/saved/:bookId/imports/:jobId/ready-notice',
+    { preHandler: requireAuth },
+    async (request) => {
+      const { bookId, jobId } = request.params;
+      return { claimed: store.claimReadyNotice(request.session!.user.id, bookId, jobId, request.body?.started === true) };
+    }
+  );
+
   app.delete<{ Params: { bookId: string; jobId: string } }>(
     '/api/saved/:bookId/imports/:jobId',
     { preHandler: requireAuth },

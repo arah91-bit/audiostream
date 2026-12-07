@@ -185,15 +185,22 @@ export const api = {
       `/api/saved/${encodeURIComponent(bookId)}`,
       { method: 'DELETE' }
     ),
+  claimReadyNotice: (bookId: string, jobId: string, started = false) =>
+    jsonFetch<{ claimed: boolean }>(
+      `/api/saved/${encodeURIComponent(bookId)}/imports/${encodeURIComponent(jobId)}/ready-notice`,
+      { method: 'POST', body: JSON.stringify({ started }), keepalive: started },
+    ),
   dismissSavedGrab: (bookId: string, jobId: string) =>
     jsonFetch<{ ok: boolean }>(
       `/api/saved/${encodeURIComponent(bookId)}/imports/${encodeURIComponent(jobId)}`,
       { method: 'DELETE' }
     ),
-  startPlay: (itemId: string, supportedMimeTypes?: string[]) =>
+  startPlay: (itemId: string, supportedMimeTypes?: string[], deferReadyAcknowledgement = false) =>
     jsonFetch<{ session: PlaybackSession }>(`/api/player/${encodeURIComponent(itemId)}/play`, {
       method: 'POST',
-      ...(supportedMimeTypes && { body: JSON.stringify({ supportedMimeTypes }) }),
+      ...((supportedMimeTypes || deferReadyAcknowledgement) && {
+        body: JSON.stringify({ supportedMimeTypes, ...(deferReadyAcknowledgement && { deferReadyAcknowledgement }) }),
+      }),
     }),
   getDownloadSession: (itemId: string) =>
     jsonFetch<{ session: PlaybackSession }>(

@@ -758,6 +758,9 @@ describe('App phone-first shell, navigation, and themes', () => {
     const baseImpl = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/saved/cat-1/imports/job-1/ready-notice') {
+        return new Response(JSON.stringify({ claimed: true }), { status: 200 });
+      }
       if (url === '/api/home') {
         return new Response(JSON.stringify(unownedHome), { status: 200 });
       }
@@ -822,8 +825,9 @@ describe('App phone-first shell, navigation, and themes', () => {
     });
 
     expect(await screen.findByText(/^Ready$/i)).toBeInTheDocument();
-    const playBtn = screen.getByRole('button', { name: /^Play$/i });
-    await user.click(playBtn);
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/player/abs-item-77/play', expect.anything());
+    const notice = await screen.findByRole('button', { name: /The Way of Kings is ready. Play/i });
+    await user.click(notice);
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -836,7 +840,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     });
   });
 
-  it('recovers from an SSE disconnect during processing via GET /api/jobs/:id fallback instead of staying stuck on Importing', async () => {
+  it.each(['foreground', 'hidden then returned', 'another book is playing'])('recovers a ready job after an SSE disconnect (%s)', async (visibility) => {
     const instances: Array<{
       onmessage: ((ev: MessageEvent) => void) | null;
       onerror: (() => void) | null;
@@ -876,6 +880,9 @@ describe('App phone-first shell, navigation, and themes', () => {
       if (url === '/api/home') {
         return new Response(JSON.stringify(unownedHome), { status: 200 });
       }
+      if (url === '/api/saved/cat-1/imports/job-1/ready-notice') {
+        return new Response(JSON.stringify({ claimed: true }), { status: 200 });
+      }
       if (url === '/api/jobs/job-1') {
         return new Response(
           JSON.stringify({
@@ -896,7 +903,16 @@ describe('App phone-first shell, navigation, and themes', () => {
     });
 
     const user = userEvent.setup();
-    render(<App />);
+    const { container } = render(<App />);
+    let existingAudio: HTMLAudioElement | null = null;
+    if (visibility === 'another book is playing') {
+      await user.click(await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' }));
+      await screen.findByRole('dialog', { name: 'Now Playing' });
+      existingAudio = container.querySelector('audio');
+      expect(existingAudio).not.toBeNull();
+      fireEvent.play(existingAudio!);
+      await user.click(screen.getByRole('button', { name: 'Minimize' }));
+    }
 
     await user.click(
       await screen.findByRole('button', { name: /The Way of Kings/i })
@@ -928,21 +944,40 @@ describe('App phone-first shell, navigation, and themes', () => {
       await within(dialog).findByText(/Importing into your library/i)
     ).toBeInTheDocument();
 
+    if (visibility === 'hidden then returned') {
+      const visibilityState = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      fireEvent(document, new Event('visibilitychange'));
+      visibilityState.mockRestore();
+      fireEvent(document, new Event('visibilitychange'));
+    }
     act(() => {
       instances[0]?.onerror?.();
     });
 
-    // Fallback GET /api/jobs/job-1 recovers 'ready' and launches playback automatically
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/jobs/job-1',
-        expect.anything()
-      );
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/player/abs-item-77/play',
-        expect.objectContaining({ method: 'POST' })
-      );
+      expect(fetchMock).toHaveBeenCalledWith('/api/jobs/job-1', expect.anything());
     });
+    if (visibility !== 'foreground') {
+      expect(await within(dialog).findByRole('button', { name: /The Way of Kings is ready. Play/i })).toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalledWith('/api/player/abs-item-77/play', expect.anything());
+      expect(container.querySelector('audio')).toBe(existingAudio);
+    } else {
+      await screen.findByRole('dialog', { name: 'Now Playing' });
+      expect(fetchMock).toHaveBeenCalledWith('/api/player/abs-item-77/play', expect.objectContaining({
+        body: expect.stringContaining('"deferReadyAcknowledgement":true'),
+      }));
+      const readyNoticeUrl = '/api/saved/cat-1/imports/job-1/ready-notice';
+      expect(fetchMock).not.toHaveBeenCalledWith(readyNoticeUrl, expect.anything());
+      const audio = container.querySelector('audio');
+      expect(audio).not.toBeNull();
+      fireEvent.playing(audio!);
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(readyNoticeUrl, expect.objectContaining({
+          body: JSON.stringify({ started: true }),
+        }));
+      });
+      expect(screen.queryByRole('button', { name: /The Way of Kings is ready/ })).not.toBeInTheDocument();
+    }
   });
 
   it('renders Continue Listening at the top followed by personalized recommendation and discover shelves with green inLibrary checkmarks', async () => {

@@ -270,6 +270,11 @@ interface PlaybackOptions {
   expandPlayer?: boolean;
   autoPlay?: boolean;
   preferDownload?: boolean;
+  acquisition?: { book: CatalogBook; job: GrabJob; intent: GrabIntent; canAutoplay: () => boolean };
+}
+
+interface GrabIntent {
+  bookId: string;
 }
 
 function ListenerApp({
@@ -322,6 +327,7 @@ function ListenerApp({
   } | null>(null);
   const selectedBook = bookDetail?.book ?? null;
   function setSelectedBook(book: CatalogBook | null, launcher?: HTMLButtonElement) {
+    grabIntent.current = null;
     setBookDetail(book ? { book, launcher } : null);
   }
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
@@ -368,9 +374,15 @@ function ListenerApp({
   const [resuming, setResuming] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const eventSourceRef = useRef<EventSource | null>(null);
-  const grabCleanupRef = useRef<(() => void) | null>(null);
-  const preGrabCleanupsRef = useRef<Map<string, () => void>>(new Map());
+  const grabIntent = useRef<GrabIntent | null>(null);
+  const acquisitionPlayback = useRef<{ sessionId: string; acquisition: NonNullable<PlaybackOptions['acquisition']> } | null>(null);
+  const playingRef = useRef(false);
+  const [foreground, setForeground] = useState(() => document.visibilityState === 'visible');
+  const [readyNotice, setReadyNotice] = useState<SavedBook | null>(null);
+  const readyNoticeAttempts = useRef(new Set<string>());
+  const claimingReadyNotice = useRef(false);
+
+  const grabWatchers = useRef(new Map<string, () => void>());
   const selectedBookRef = useRef<CatalogBook | null>(null);
   selectedBookRef.current = selectedBook;
   const playerExpandedRef = useRef<boolean>(playerExpanded);
@@ -806,13 +818,80 @@ function ListenerApp({
   ]);
 
   useEffect(() => {
-    return () => {
-      grabCleanupRef.current?.();
-      for (const cleanup of preGrabCleanupsRef.current.values()) {
-        cleanup();
+    let disposed = false;
+    function handleVisibility() {
+      const visible = document.visibilityState === 'visible';
+      setForeground(visible);
+      if (!visible) {
+        grabIntent.current = null;
+        return;
       }
-      preGrabCleanupsRef.current.clear();
-      eventSourceRef.current?.close();
+      if (needsSignIn || !navigator.onLine) return;
+      const previous = savedItemsRef.current;
+      void api.getSaved().then(({ items }) => {
+        if (disposed) return;
+        const current = withoutDismissedGrabs(items);
+        const original = new Set(previous);
+        setSavedItems((latest) => {
+          const changed = latest.filter((item) => !original.has(item));
+          const changedIds = new Set(changed.map((item) => item.id));
+          const latestIds = new Set(latest.map((item) => item.id));
+          for (const item of previous) {
+            if (!latestIds.has(item.id)) changedIds.add(item.id);
+          }
+          return [...changed, ...current.filter((item) => !changedIds.has(item.id))];
+        });
+        resumePendingSavedGrab(current);
+      }).catch(() => {});
+    }
+    function leaveForeground() {
+      grabIntent.current = null;
+      setForeground(false);
+    }
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', leaveForeground);
+    window.addEventListener('pageshow', handleVisibility);
+    window.addEventListener('blur', leaveForeground);
+    window.addEventListener('focus', handleVisibility);
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', leaveForeground);
+      window.removeEventListener('pageshow', handleVisibility);
+      window.removeEventListener('blur', leaveForeground);
+      window.removeEventListener('focus', handleVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsSignIn, withoutDismissedGrabs]);
+
+  useEffect(() => {
+    if (!foreground || !isOnline || needsSignIn || readyNotice ||
+        playerExpanded || claimingReadyNotice.current) return;
+    const ready = savedItems.find(({ id, unstartedGrab: job }) =>
+      job?.status === 'ready' && job.libraryItemId &&
+      (!selectedBook || selectedBook.id === id) &&
+      grabIntent.current?.bookId !== id &&
+      job.id !== acquisitionPlayback.current?.acquisition.job.id &&
+      !readyNoticeAttempts.current.has(job.id)
+    );
+    if (!ready?.unstartedGrab) return;
+    const jobId = ready.unstartedGrab.id;
+    readyNoticeAttempts.current.add(jobId);
+    claimingReadyNotice.current = true;
+    void api.claimReadyNotice(ready.id, jobId).then(({ claimed }) => {
+      claimingReadyNotice.current = false;
+      if (claimed) setReadyNotice(ready);
+      else setSavedItems((items) => [...items]);
+    }).catch(() => {
+      claimingReadyNotice.current = false;
+      readyNoticeAttempts.current.delete(jobId);
+    });
+  }, [foreground, isOnline, needsSignIn, readyNotice, selectedBook, playerExpanded, savedItems]);
+
+  useEffect(() => {
+    return () => {
+      grabIntent.current = null;
+      for (const cleanup of grabWatchers.current.values()) cleanup();
     };
   }, []);
 
@@ -1033,7 +1112,9 @@ function ListenerApp({
     book?: CatalogBook | null,
     options?: PlaybackOptions
   ): Promise<boolean | undefined> {
-    if (nativeListener) return startPlayback(itemId, book, options);
+    if (!options?.acquisition) grabIntent.current = null;
+    const canStart = options?.acquisition?.canAutoplay ?? (() => true);
+    if (nativeListener) return canStart() ? startPlayback(itemId, book, options, canStart) : Promise.resolve(undefined);
 
     // Wait for any superseded request to close the session it opened.
     const previous = webPlayRequest.current;
@@ -1041,10 +1122,10 @@ function ListenerApp({
       .then(() => current() ? startPlayback(itemId, book, options, current) : undefined);
     webPlayRequest.current = request;
     function current() {
-      return webPlayRequest.current === request;
+      return webPlayRequest.current === request && canStart();
     }
     return request.finally(() => {
-      if (current()) webPlayRequest.current = null;
+      if (webPlayRequest.current === request) webPlayRequest.current = null;
     });
   }
 
@@ -1055,6 +1136,7 @@ function ListenerApp({
     isCurrent = () => true
   ): Promise<boolean | undefined> {
     const launchSession = (nextSession: PlaybackSession) => {
+      if (acquisitionPlayback.current) settleAcquisitionPlayback(acquisitionPlayback.current.sessionId, false);
       setSessionAutoPlay(options?.autoPlay !== false);
       if (!nativeListener) activeWebSession.current = nextSession;
       setSession(nextSession);
@@ -1064,17 +1146,14 @@ function ListenerApp({
         globalTime: nextSession.currentTime,
         speed: preferences.defaultSpeed,
       });
-      setSelectedBook(null);
+      if (options?.acquisition) {
+        acquisitionPlayback.current = { sessionId: nextSession.sessionId, acquisition: options.acquisition };
+      }
+      setBookDetail(null);
       if (options?.expandPlayer !== false) {
         setPlayerExpanded(true);
       }
-      setSavedItems((prev) =>
-        prev.flatMap((item) => {
-          if (item.unstartedGrab?.libraryItemId !== itemId) return [item];
-          if (!item.isBookmarked) return [];
-          return [{ ...item, unstartedGrab: null }];
-        })
-      );
+      if (!options?.acquisition) clearStartedGrabs(itemId);
     };
 
     const offlineSession = getOfflinePlaybackSession(user.id, itemId);
@@ -1101,7 +1180,7 @@ function ListenerApp({
         }
       }
       const supportedMimeTypes = nativeListener ? undefined : browserAudioMimeTypes();
-      const res = await api.startPlay(itemId, supportedMimeTypes);
+      const res = await api.startPlay(itemId, supportedMimeTypes, Boolean(options?.acquisition));
       if (!isCurrent()) {
         await closeUnstartedWebSession(res.session);
         return;
@@ -1121,6 +1200,35 @@ function ListenerApp({
       }
       console.error('Failed to start playback:', err);
       return false;
+    }
+  }
+
+  function clearStartedGrabs(itemId: string) {
+    setReadyNotice((current) => current?.unstartedGrab?.libraryItemId === itemId ? null : current);
+    setSavedItems((items) => items.flatMap((item) => {
+      if (item.unstartedGrab?.libraryItemId !== itemId) return [item];
+      return item.isBookmarked ? [{ ...item, unstartedGrab: null }] : [];
+    }));
+  }
+
+  const handlePlaybackStateChange = useCallback((state: ActivePlaybackState) => {
+    playingRef.current = state.playing;
+    if (state.playing && !acquisitionPlayback.current) grabIntent.current = null;
+    setPlaybackState(state);
+  }, []);
+
+  function settleAcquisitionPlayback(sessionId: string, started: boolean) {
+    const pending = acquisitionPlayback.current;
+    if (pending?.sessionId !== sessionId) return;
+    acquisitionPlayback.current = null;
+    const { book, job, intent } = pending.acquisition;
+    if (grabIntent.current === intent) grabIntent.current = null;
+    if (started && job.libraryItemId) {
+      readyNoticeAttempts.current.add(job.id);
+      clearStartedGrabs(job.libraryItemId);
+      void api.claimReadyNotice(book.id, job.id, true).catch(() => {});
+    } else {
+      setSavedItems((items) => [...items]);
     }
   }
 
@@ -1246,6 +1354,7 @@ function ListenerApp({
   }
 
   function handleSelectQueueItem(item: PlayQueueItem, launcher: HTMLButtonElement) {
+    grabIntent.current = null;
     setBookDetail({ book: item.book, queuedEdition: item.edition, launcher });
   }
 
@@ -1275,10 +1384,11 @@ function ListenerApp({
           expandPlayer: options?.expandPlayer,
         });
       } else {
-        setActiveGrab(existingGrab);
+        const intent = beginGrabIntent(item.book, options?.expandPlayer !== false);
+        if (intent) setActiveGrab(existingGrab);
         attachGrabEventSource(existingGrab, item.book, {
-          playOnReady: true,
-          forcePlay: true,
+          intent,
+          background: !intent,
           expandPlayer: options?.expandPlayer,
         });
       }
@@ -1286,8 +1396,8 @@ function ListenerApp({
     }
 
     void handleGrabEdition(item.book.title, item.edition, item.book, {
-      playOnReady: true,
-      forcePlay: true,
+      playOnReady: options?.expandPlayer !== false,
+      background: options?.expandPlayer === false,
       expandPlayer: options?.expandPlayer,
     });
   }
@@ -1628,52 +1738,39 @@ function ListenerApp({
   }
 
   function resumePendingSavedGrab(items: SavedBook[]) {
-    if (
-      typeof EventSource === 'undefined' ||
-      grabCleanupRef.current ||
-      preGrabCleanupsRef.current.size > 0
-    ) {
-      return;
+    for (const { book, unstartedGrab: job } of items) {
+      if (job && job.status !== 'ready' && job.status !== 'failed') {
+        attachGrabEventSource(job, book, { background: true });
+      }
     }
-    const pending = items.find(
-      (item) =>
-        item.unstartedGrab !== null &&
-        item.unstartedGrab.status !== 'ready' &&
-        item.unstartedGrab.status !== 'failed'
-    );
-    if (pending?.unstartedGrab) {
-      attachGrabEventSource(pending.unstartedGrab, pending.book, {
-        playOnReady: false,
-        background: true,
-      });
-    }
+  }
+
+  function beginGrabIntent(book: CatalogBook, requested: boolean): GrabIntent | undefined {
+    if (!requested || document.visibilityState !== 'visible' || selectedBookRef.current?.id !== book.id ||
+        playingRef.current || webPlayRequest.current) return;
+    const intent = { bookId: book.id };
+    grabIntent.current = intent;
+    return intent;
   }
 
   function attachGrabEventSource(
     job: GrabJob,
     targetBook: CatalogBook,
     options?: {
-      playOnReady?: boolean;
+      intent?: GrabIntent;
       background?: boolean;
-      forcePlay?: boolean;
       expandPlayer?: boolean;
     }
   ) {
-    const playOnReady = options?.playOnReady ?? true;
     const background = options?.background ?? false;
-    const forcePlay = options?.forcePlay ?? false;
 
-    preGrabCleanupsRef.current.get(job.id)?.();
-    if (!background) {
-      grabCleanupRef.current?.();
-    }
-
-    const es = new EventSource(`/api/jobs/${job.id}/events`, {
+    if (typeof EventSource === 'undefined') return;
+    const previous = grabWatchers.current.get(job.id);
+    if (background && previous) return;
+    previous?.();
+    const es = new EventSource(`/api/jobs/${encodeURIComponent(job.id)}/events`, {
       withCredentials: true,
     });
-    if (!background) {
-      eventSourceRef.current = es;
-    }
 
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -1689,24 +1786,20 @@ function ListenerApp({
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnlinePoll);
       es.close();
-      if (background && preGrabCleanupsRef.current.get(job.id) === cleanup) {
-        preGrabCleanupsRef.current.delete(job.id);
-      } else if (!background && grabCleanupRef.current === cleanup) {
-        grabCleanupRef.current = null;
-      }
+      if (grabWatchers.current.get(job.id) === cleanup) grabWatchers.current.delete(job.id);
     };
 
     const applyGrabUpdate = (updated: GrabJob) => {
-      if (settled) return;
+      if (settled || updated.id !== job.id) return;
       if (!background) {
-        setActiveGrab(updated);
+        setActiveGrab((active) => active?.id === updated.id ? updated : active);
       }
       upsertSavedGrab(targetBook, updated);
       if (updated.status === 'ready' && updated.libraryItemId) {
         const resolvedId = updated.libraryItemId;
         cleanup();
         if (!background) {
-          setActiveGrab(null);
+          setActiveGrab((active) => active?.id === updated.id ? null : active);
         }
         setBookDetail((prev) =>
           prev?.book.id === targetBook.id
@@ -1729,12 +1822,23 @@ function ListenerApp({
               : q
           )
         );
-        if (
-          playOnReady &&
-          (forcePlay || selectedBookRef.current?.id === targetBook.id)
-        ) {
+        const intent = options?.intent;
+        const canAutoplay = () => Boolean(
+          intent && grabIntent.current === intent && intent.bookId === targetBook.id &&
+          document.visibilityState === 'visible'
+        );
+        if (intent && canAutoplay() && !playingRef.current) {
           void playLibraryItem(resolvedId, targetBook, {
             expandPlayer: options?.expandPlayer,
+            acquisition: {
+              book: targetBook, job: updated, intent,
+              canAutoplay: () => canAutoplay() && (!playingRef.current || acquisitionPlayback.current?.acquisition.intent === intent),
+            },
+          }).then((started) => {
+            if (!started && grabIntent.current === intent) {
+              grabIntent.current = null;
+              setSavedItems((items) => [...items]);
+            }
           });
         }
         api.home().then(setHome).catch(() => {});
@@ -1783,16 +1887,14 @@ function ListenerApp({
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('online', handleOnlinePoll);
 
-    if (background) {
-      preGrabCleanupsRef.current.set(job.id, cleanup);
-    } else {
-      grabCleanupRef.current = cleanup;
-    }
+    grabWatchers.current.set(job.id, cleanup);
 
     es.onmessage = (ev) => {
       const updated = JSON.parse(ev.data) as GrabJob;
       applyGrabUpdate(updated);
     };
+
+    if (job.status === 'ready' || job.status === 'failed') applyGrabUpdate(job);
 
     es.onerror = () => {
       es.close();
@@ -1807,7 +1909,6 @@ function ListenerApp({
     options?: {
       playOnReady?: boolean;
       background?: boolean;
-      forcePlay?: boolean;
       expandPlayer?: boolean;
     }
   ) {
@@ -1828,15 +1929,20 @@ function ListenerApp({
         editions: [edition],
       };
 
+    if (!background) grabIntent.current = null;
+    const intent = beginGrabIntent(targetBook, !background && options?.playOnReady !== false);
     try {
       const { job } = await api.startGrab(title, edition.asins, targetBook);
       dismissedGrabsRef.current.delete(targetBook.id);
-      if (!background) {
-        setActiveGrab(job);
-      }
+      const waiting = Boolean(intent && grabIntent.current === intent);
+      const showProgress = !background && (waiting || (!intent && selectedBookRef.current?.id === targetBook.id));
+      if (showProgress) setActiveGrab(job);
       upsertSavedGrab(targetBook, job);
-      attachGrabEventSource(job, targetBook, options);
+      attachGrabEventSource(job, targetBook, {
+        ...options, intent, background: !showProgress,
+      });
     } catch (err) {
+      if (intent && grabIntent.current === intent) grabIntent.current = null;
       if (background) {
         preGrabbedBookIdsRef.current.delete(targetBook.id);
       } else {
@@ -1855,6 +1961,7 @@ function ListenerApp({
   }
 
   async function handleOpenNowPlaying() {
+    grabIntent.current = null;
     if (session) {
       setPlayerExpanded(true);
       return;
@@ -1889,6 +1996,7 @@ function ListenerApp({
   }
 
   async function resumeFromHome(item: LibraryItem) {
+    grabIntent.current = null;
     if (session?.libraryItemId === item.id && playerControls.current) {
       playerControls.current.resume();
       setPlayerExpanded(true);
@@ -1984,6 +2092,7 @@ function ListenerApp({
   }
 
   function handleSelectTab(tab: NavTab) {
+    grabIntent.current = null;
     setCatalogView(null);
     setActiveTab(tab);
   }
@@ -1992,6 +2101,19 @@ function ListenerApp({
     .sort((a, b) => (b.progress?.lastUpdate ?? 0) - (a.progress?.lastUpdate ?? 0));
 
   const resolvedDownloadItemId = selectedBook?.libraryItemId ?? selectedBook?.defaultEdition.libraryItemId;
+
+  const readyNoticeItemId = readyNotice?.unstartedGrab?.libraryItemId;
+  const readyNoticeControls = readyNotice && readyNoticeItemId && foreground && !playerExpanded && (
+    <div className="flex items-center gap-2">
+      <button type="button" className="min-h-11 px-2"
+        onClick={() => void playLibraryItem(readyNoticeItemId, readyNotice.book)}>
+        {readyNotice.book.title} is ready. Play
+      </button>
+      <button type="button" className="min-h-11 px-2" onClick={() => setReadyNotice(null)}>
+        Dismiss
+      </button>
+    </div>
+  );
 
   return (
     <div
@@ -2203,6 +2325,15 @@ function ListenerApp({
         )}
       </main>
 
+      {!selectedBook && readyNoticeControls && (
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-40 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-lg"
+          style={{ bottom: `calc(${session ? 140 : 76}px + env(safe-area-inset-bottom))` }}
+        >
+          {readyNoticeControls}
+        </div>
+      )}
+
       {notice && (
         <div
           role="status"
@@ -2220,7 +2351,9 @@ function ListenerApp({
           initialEdition={bookDetail?.queuedEdition}
           launcher={bookDetail?.launcher}
           activeGrab={activeGrab}
+          readyNotice={readyNotice?.id === selectedBook.id ? readyNoticeControls : undefined}
           onClose={() => setSelectedBook(null)}
+          onSelectEdition={() => { grabIntent.current = null; }}
           onPlayLibraryItem={(id) => {
             if (selectedQueueItem) {
               handlePlayQueueItem(selectedQueueItem, { libraryItemId: id });
@@ -2294,7 +2427,12 @@ function ListenerApp({
           preferences={preferences}
           expanded={playerExpanded}
           onExpandedChange={setPlayerExpanded}
-          onPlaybackStateChange={setPlaybackState}
+          canAutoplay={acquisitionPlayback.current?.sessionId === session.sessionId
+            ? acquisitionPlayback.current.acquisition.canAutoplay
+            : undefined}
+          onAutoplayBlocked={() => settleAcquisitionPlayback(session.sessionId, false)}
+          onAudioStarted={() => settleAcquisitionPlayback(session.sessionId, true)}
+          onPlaybackStateChange={handlePlaybackStateChange}
           queue={queue}
           onAddToQueue={(b, ed) => void handleAddToQueue(b, ed)}
           onReorderQueue={(next) => void handleReorderQueue(next)}
@@ -2324,6 +2462,9 @@ function ListenerApp({
           onOfflineProgress={handleOfflineProgress}
           onOfflineClose={handleOfflineClose}
           onClose={() => {
+            grabIntent.current = null;
+            playingRef.current = false;
+            settleAcquisitionPlayback(session.sessionId, false);
             if (nativeListener) nativeListener.control(session.libraryItemId, 'stop', 0);
             else void closeWebPlayback();
             setSession(null);

@@ -1,5 +1,5 @@
 import { CatalogAttribution } from './CatalogAttribution';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Bookmark,
@@ -42,10 +42,12 @@ interface Props {
   listenerId?: string;
   initialEdition?: Edition;
   activeGrab: GrabJob | null;
+  readyNotice?: ReactNode;
   onClose: () => void;
   launcher?: HTMLButtonElement;
   onPlayLibraryItem: (itemId: string) => void;
   onGrabEdition: (title: string, edition: Edition) => void;
+  onSelectEdition?: () => void;
   onImportAndSave?: (title: string, edition: Edition) => void;
   onSelectAuthor?: (authorName: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
@@ -72,10 +74,12 @@ export function BookDetailModal({
   listenerId,
   initialEdition,
   activeGrab,
+  readyNotice,
   onClose,
   launcher,
   onPlayLibraryItem,
   onGrabEdition,
+  onSelectEdition,
   onImportAndSave,
   onSelectAuthor,
   onSelectSeries,
@@ -240,6 +244,11 @@ export function BookDetailModal({
         </div>
 
         <div className="px-5 sm:px-6 pb-6">
+          {readyNotice && (
+            <div className="mb-4 rounded-xl border border-[var(--border-subtle)] px-2 text-sm font-medium">
+              {readyNotice}
+            </div>
+          )}
           <div className="flex gap-4 items-start">
             <img
               src={selected.coverUrl ?? book.coverUrl ?? '/icon.svg'}
@@ -514,7 +523,10 @@ export function BookDetailModal({
                   <button
                     key={ed.id ?? ed.primaryAsin}
                     type="button"
-                    onClick={() => setSelectedIdx(idx)}
+                    onClick={() => {
+                      if (idx !== selectedIdx) onSelectEdition?.();
+                      setSelectedIdx(idx);
+                    }}
                     className={`w-full text-left rounded-xl p-3 border transition cursor-pointer ${
                       idx === selectedIdx
                         ? 'bg-[var(--accent-soft)] border-[var(--accent)]/60 text-[var(--text-primary)]'

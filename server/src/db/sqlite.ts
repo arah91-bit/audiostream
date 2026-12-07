@@ -76,6 +76,12 @@ export function openDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY (user_id, book_id, job_id)
     );
 
+    CREATE TABLE IF NOT EXISTS ready_notice_receipts (
+      user_id TEXT NOT NULL,
+      job_id TEXT NOT NULL,
+      PRIMARY KEY (user_id, job_id)
+    );
+
     CREATE TABLE IF NOT EXISTS recording_requests (
       id TEXT PRIMARY KEY,
       recording_key TEXT NOT NULL UNIQUE,

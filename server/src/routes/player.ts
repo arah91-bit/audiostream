@@ -75,7 +75,7 @@ export function registerPlayerRoutes(
 ): void {
   const requireAuth = makeAuthGuard(config);
 
-  app.post<{ Params: { itemId: string }; Body: { supportedMimeTypes?: string[] } }>(
+  app.post<{ Params: { itemId: string }; Body: { supportedMimeTypes?: string[]; deferReadyAcknowledgement?: boolean } }>(
     '/api/player/:itemId/play',
     { preHandler: requireAuth },
     async (request, reply) => {
@@ -95,7 +95,9 @@ export function registerPlayerRoutes(
             track.streamUrl = `/api/player/hls/${session.sessionId}/${key}/output.m3u8`;
           }
         }
-        savedStore?.clearUnstartedGrabByLibraryItemId(listener.user.id, request.params.itemId);
+        if (request.body?.deferReadyAcknowledgement !== true) {
+          savedStore?.clearUnstartedGrabByLibraryItemId(listener.user.id, request.params.itemId);
+        }
         return { session };
       } catch (err) {
         request.log.error(err, 'Failed to start ABS playback');

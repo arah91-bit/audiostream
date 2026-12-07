@@ -69,6 +69,9 @@ interface Props {
   session: PlaybackSession;
   onClose: () => void;
   autoPlay?: boolean;
+  canAutoplay?: () => boolean;
+  onAutoplayBlocked?: () => void;
+  onAudioStarted?: () => void;
   preferences?: UserPreferences;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
@@ -162,6 +165,9 @@ export function AudioPlayer({
   session,
   onClose,
   autoPlay = true,
+  canAutoplay,
+  onAutoplayBlocked,
+  onAudioStarted,
   preferences,
   expanded: controlledExpanded,
   onExpandedChange,
@@ -625,8 +631,10 @@ export function AudioPlayer({
     setPlaybackError(null);
     if (native) {
       nativeFinished.current = false;
-      if (iosListener) iosListener.openSession(session, autoPlay);
-      else native.openBook(session.libraryItemId, session.title, autoPlay, !session.sessionId.startsWith('offline-'));
+      const shouldPlay = autoPlay && (canAutoplay?.() ?? true);
+      if (autoPlay && !shouldPlay) onAutoplayBlocked?.();
+      if (iosListener) iosListener.openSession(session, shouldPlay);
+      else native.openBook(session.libraryItemId, session.title, shouldPlay, !session.sessionId.startsWith('offline-'));
       native.control(session.libraryItemId, 'speed', speed);
       return;
     }
@@ -640,11 +648,17 @@ export function AudioPlayer({
 
     let cancelled = false;
     const startPlayback = () => {
-      if (autoPlay) {
+      if (autoPlay && (canAutoplay?.() ?? true)) {
         audio.play()
           .then(() => { if (!cancelled) setNeedsTapToPlay(false); })
-          .catch(() => { if (!cancelled) setNeedsTapToPlay(true); });
+          .catch(() => {
+            if (!cancelled) {
+              onAutoplayBlocked?.();
+              setNeedsTapToPlay(true);
+            }
+          });
       } else {
+        if (autoPlay) onAutoplayBlocked?.();
         audio.pause();
         setPlaying(false);
         setNeedsTapToPlay(false);
@@ -666,13 +680,17 @@ export function AudioPlayer({
     };
     const failStream = () => {
       if (cancelled) return;
+      onAutoplayBlocked?.();
       stopListening();
       setPlaybackError('Audiobookshelf streaming could not start or was interrupted.');
     };
     void import('hls.js').then(({ default: Hls }) => {
       if (cancelled) return;
       if (!Hls.isSupported()) {
-        if (!startNativeHls()) setPlaybackError('This browser cannot play Audiobookshelf HLS streams.');
+        if (!startNativeHls()) {
+          onAutoplayBlocked?.();
+          setPlaybackError('This browser cannot play Audiobookshelf HLS streams.');
+        }
         return;
       }
       // Browsers may advertise native HLS but abort when an ABS segment needs a retry.
@@ -797,6 +815,7 @@ export function AudioPlayer({
       setPlaybackError(state.error);
       setGlobalTime(state.position);
       setPlaying(state.playing);
+      if (state.playing) onAudioStarted?.();
       setNeedsTapToPlay(false);
       if (sleepChapter && state.position >= sleepChapter.end - 0.5) {
         native.control(session.libraryItemId, 'pause', 0);
@@ -999,7 +1018,15 @@ export function AudioPlayer({
           setPlaying(true);
           setNeedsTapToPlay(false);
         }}
-        onPlaying={startListening}
+        onPlaying={({ currentTarget: audio }) => {
+          if (canAutoplay && !canAutoplay()) {
+            audio.pause();
+            onAutoplayBlocked?.();
+            return;
+          }
+          onAudioStarted?.();
+          startListening();
+        }}
         onWaiting={stopListening}
         onSeeking={stopListening}
         onSeeked={({ currentTarget: audio }) => {
@@ -1010,6 +1037,7 @@ export function AudioPlayer({
         }}
         onEmptied={stopListening}
         onError={() => {
+          onAutoplayBlocked?.();
           stopListening();
           if (session.playbackMethod === 'hls') {
             setPlaybackError('Audiobookshelf streaming could not start or was interrupted.');
