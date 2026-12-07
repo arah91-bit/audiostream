@@ -11,6 +11,8 @@ import { LibrivoxClient, librivoxSetting } from './clients/librivox.js';
 import { AudiobookDbClient, audiobookDbSettings, validateAudiobookDbSettings } from './clients/audiobookdb.js';
 import { SpokarrClient } from './clients/spokarr.js';
 import { loadConfig, type AppConfig } from './config.js';
+import { QualityProfileStore } from './db/quality-profile-store.js';
+import { registerQualityProfileRoutes } from './routes/quality-profiles.js';
 import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
@@ -164,6 +166,7 @@ export async function buildApp(
     db.close();
     ownerAccess.close();
   });
+  const qualityProfiles = new QualityProfileStore(db);
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
 
@@ -191,8 +194,9 @@ export async function buildApp(
   );
   registerOwnerConfigurationRoutes(app, configuration, requireOwner);
   registerAuthRoutes(app, abs, config);
-  registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs);
-  registerBrowseRoutes(app, abs, spokarr, config);
+  registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
+  registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active());
+  registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active());
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
   registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress);

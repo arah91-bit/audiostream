@@ -6,6 +6,7 @@ import {
   type BrowseCategoryResponse,
   type BrowseFeed,
   type CatalogBook,
+  type QualityProfile,
 } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
@@ -18,6 +19,7 @@ import {
 } from '../lib/pagination.js';
 import { toAbsMatchCandidates } from '../services/catalog.js';
 import { groupCatalogBooks } from '../services/grouping.js';
+import { rankBookEditions } from '../services/quality-ranking.js';
 
 export const BROWSE_CATEGORIES: BrowseCategory[] = [
   { id: 'fantasy', label: 'Fantasy', query: 'fantasy' },
@@ -36,9 +38,14 @@ export function registerBrowseRoutes(
   app: FastifyInstance,
   abs: AbsClient,
   spokarr: SpokarrClient,
-  config: AppConfig
+  config: AppConfig,
+  activeQualityProfile?: () => QualityProfile,
 ): void {
   const requireAuth = makeAuthGuard(config);
+  const rank = (items: CatalogBook[]) => {
+    const profile = activeQualityProfile?.();
+    return profile ? items.map((book) => rankBookEditions(book, profile)) : items;
+  };
   const categoryCache = new TtlCache<CatalogBook[]>();
 
   app.get('/api/browse', { preHandler: requireAuth }, async (request) => {
@@ -54,7 +61,7 @@ export function registerBrowseRoutes(
       .map((row) => ({
         id: row.id,
         title: row.title,
-        items: groupCatalogBooks(row.items, absCandidates),
+        items: rank(groupCatalogBooks(row.items, absCandidates)),
       }))
       .filter((row) => row.items.length > 0);
 
@@ -102,7 +109,7 @@ export function registerBrowseRoutes(
         }
       );
 
-      const sortedItems = sortCatalogBooks(allItems, sort);
+      const sortedItems = sortCatalogBooks(rank(allItems), sort);
       const page = paginateItems(sortedItems, pagination);
       const response: BrowseCategoryResponse = {
         category,

@@ -11,7 +11,10 @@ An audiobook already present in the installation’s selected Audiobookshelf lib
 A book presented in search or discovery, grouping one or more **Editions** of the same work. It can be available as a **LibraryItem** or acquirable on demand.
 
 ### `Edition`
-A specific Audible/Spokarr release of a `CatalogBook`, identified by one or more `asin` values (a single ASIN for standard editions, or ordered part ASINs for multi-part GraphicAudio splits). Ranked by preference: **GraphicAudio > Unabridged > USA region > Newest release**.
+A specific Audible/Spokarr release of a `CatalogBook`, identified by one or more `asin` values (a single ASIN for standard editions, or ordered part ASINs for multi-part GraphicAudio splits). The active **QualityProfile** ranks complete Editions for the main Play action. Listeners may explicitly select an Edition.
+
+### `QualityProfile`
+A named installation-wide set of ordered quality rules. The default applies GraphicAudio, newest edition release date, highest bitrate, and M4B preference in that order. Prefer instant playback gives an eligible library copy priority by default.
 
 ### `GrabJob`
 An on-demand acquisition workflow triggered when a user clicks **Play** on an unowned `CatalogBook`. Backed statelessly by Spokarr's persistent request queue. Transitions through `searching` → `downloading` (with `%` progress) → `processing` (importing & ABS scan) → `ready` (with `libraryItemId`) or `failed`. For multipart GraphicAudio editions, requests every ordered part ASIN and becomes `ready` only when Audiobookshelf exposes one verified complete item.

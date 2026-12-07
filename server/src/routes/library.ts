@@ -32,6 +32,8 @@ import {
   sortSeriesCatalogBooks,
 } from '../services/catalog.js';
 import { normalizeKey } from '../services/grouping.js';
+import type { QualityProfile } from '@audiostream/shared';
+import { rankBookEditions } from '../services/quality-ranking.js';
 import { buildHomeFeed } from '../services/home-feed.js';
 
 export function registerLibraryRoutes(
@@ -40,14 +42,24 @@ export function registerLibraryRoutes(
   spokarr: SpokarrClient,
   config: AppConfig,
   optionalCatalogs: readonly OptionalCatalog[] = [],
+  activeQualityProfile?: () => QualityProfile,
 ): void {
   const requireAuth = makeAuthGuard(config);
+  const rank = (items: CatalogBook[]) => {
+    const profile = activeQualityProfile?.();
+    return profile ? items.map((book) => rankBookEditions(book, profile)) : items;
+  };
   const spokarrSearchCache = new TtlCache<SpokarrBook[]>();
   const librarySearchCache = new TtlCache<AbsRawItem[]>();
 
   app.get('/api/home', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
-    return buildHomeFeed(abs, spokarr, token);
+    const feed = await buildHomeFeed(abs, spokarr, token);
+    return {
+      ...feed,
+      recommendationRows: feed.recommendationRows.map((row) => ({ ...row, items: rank(row.items) })),
+      discoverRows: feed.discoverRows.map((row) => ({ ...row, items: rank(row.items) })),
+    };
   });
 
   app.post('/api/debug/telemetry', async (request) => {
@@ -100,7 +112,7 @@ export function registerLibraryRoutes(
       ]);
       const allItems = mergeDiscoverySearch(absRaw, spokarrRaw, additional);
 
-      const sortedItems = sortCatalogBooks(allItems, sort);
+      const sortedItems = sortCatalogBooks(rank(allItems), sort);
       return paginateItems(sortedItems, pagination);
     }
   );
@@ -127,7 +139,7 @@ export function registerLibraryRoutes(
         filtered.abs,
         progressMap
       );
-      return { author, items };
+      return { author, items: rank(items) };
     }
   );
 
@@ -153,7 +165,7 @@ export function registerLibraryRoutes(
         filtered.abs,
         progressMap
       );
-      const items = sortSeriesCatalogBooks(merged, series);
+      const items = sortSeriesCatalogBooks(rank(merged), series);
       return { series, items };
     }
   );
@@ -184,7 +196,7 @@ export function registerLibraryRoutes(
         progressMap,
         absAll
       );
-      const response: NarratorCatalogResponse = { narrator, items };
+      const response: NarratorCatalogResponse = { narrator, items: rank(items) };
       return response;
     }
   );
@@ -219,7 +231,7 @@ export function registerLibraryRoutes(
         progressMap,
         absAll
       );
-      const response: PublisherCatalogResponse = { publisher, items };
+      const response: PublisherCatalogResponse = { publisher, items: rank(items) };
       return response;
     }
   );
@@ -265,7 +277,7 @@ export function registerLibraryRoutes(
         progressMap,
         absAll
       );
-      const response: GenreCatalogResponse = { genre, items };
+      const response: GenreCatalogResponse = { genre, items: rank(items) };
       return response;
     }
   );

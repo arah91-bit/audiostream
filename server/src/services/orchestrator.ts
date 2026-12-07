@@ -557,14 +557,14 @@ export class GrabOrchestrator {
           });
           return;
         }
+        const books = await Promise.all(entry.job.asins.map((asin) => spokarr.getBook(asin)));
+        const partProblem = partSequenceProblem(books, books.length > 1 ? entry.job.asins : undefined);
+        if (partProblem) {
+          await this.reportFailure(entry, { ...entry.job, status: 'failed', message: partProblem });
+          return;
+        }
         let asinsToSubmit = entry.job.asins;
         if (entry.job.asins.length > 1) {
-          const books = await Promise.all(entry.job.asins.map((asin) => spokarr.getBook(asin)));
-          const partProblem = partSequenceProblem(books, entry.job.asins);
-          if (partProblem) {
-            await this.reportFailure(entry, { ...entry.job, status: 'failed', message: partProblem });
-            return;
-          }
           const requests = await multipartRequests(spokarr, books, entry.job.asins);
           asinsToSubmit = entry.job.asins.filter((_, index) => {
             const request = requests[index];

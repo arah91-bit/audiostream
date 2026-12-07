@@ -12,12 +12,31 @@ export type CatalogRecordingSource =
   | { provider: 'audiobookdb'; workId: string; recordingId: string }
   | { provider: 'librivox'; recordingId: string };
 
+export const qualityRuleIds = ['graphicAudio', 'newest', 'bitrate', 'm4b'] as const;
+export type QualityRuleId = (typeof qualityRuleIds)[number];
+
+export interface QualityProfile {
+  id: string;
+  name: string;
+  preferInstantPlayback: boolean;
+  rules: { id: QualityRuleId; enabled: boolean }[];
+}
+
+export interface QualityProfiles {
+  activeProfileId: string;
+  profiles: QualityProfile[];
+}
+
 export interface Edition {
   /** Stable AudioStream recording identity. Older client data may omit this field. */
   id?: string;
   sources?: CatalogRecordingSource[];
   /** Ordered ASINs (1 for standard editions, N for multi-part GraphicAudio splits). */
   asins: string[];
+  /** Known part numbers in the same order as asins. */
+  partNumbers?: number[];
+  bitrateKbps?: number | null;
+  audioFormat?: string | null;
   primaryAsin: string;
   title: string;
   narrators: string[];
@@ -49,7 +68,7 @@ export interface CatalogBook {
   /** True if at least one edition has a playable start in Audiobookshelf. */
   inLibrary: boolean;
   libraryItemId: string | null;
-  /** Default ranked edition (GraphicAudio > Unabridged > USA > Newest). */
+  /** Edition selected for the main Play action. */
   defaultEdition: Edition;
   /** All grouped editions in ranked order. */
   editions: Edition[];

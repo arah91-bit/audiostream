@@ -7,6 +7,8 @@ export interface SpokarrBook {
   minutes?: number | null;
   abridged?: boolean;
   release?: string | null;
+  bitrateKbps?: number | null;
+  audioFormat?: string | null;
   series?: { title: string; seq?: string | null }[];
   cover?: string | null;
   coverSmall?: string | null;

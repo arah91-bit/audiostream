@@ -6,6 +6,7 @@ import { AudiobookshelfConfiguration } from './AudiobookshelfConfiguration';
 import { OwnerRecordingRequests } from './OwnerRecordingRequests';
 import { InstallationSecrets } from './InstallationSecrets';
 import { LibrivoxConfiguration } from './LibrivoxConfiguration';
+import { QualityProfileConfiguration } from './QualityProfileConfiguration';
 import { SpokarrConfiguration } from './SpokarrConfiguration';
 
 const serviceNames: Record<string, string> = {
@@ -150,6 +151,7 @@ export function OwnerConfiguration() {
       {configuration && <AudiobookDbConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <LibrivoxConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <QualityProfileConfiguration />}
       {configuration && <OwnerRecordingRequests />}
       {configuration && (
         <footer className="space-y-3 border-t border-[var(--border-subtle)] pt-5">

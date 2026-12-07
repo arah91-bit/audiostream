@@ -75,3 +75,50 @@ it('lets the owner retry, link and dismiss queued requests', async () => {
   await user.click(screen.getByRole('button', { name: 'Dismiss Another audiobook' }));
   expect(await screen.findByText('No recording requests.')).toBeInTheDocument();
 });
+
+it('lets the owner name a profile, reorder and disable rules, and set it active', async () => {
+  let profiles = {
+    activeProfileId: 'default',
+    profiles: [{
+      id: 'default', name: 'Default', preferInstantPlayback: true,
+      rules: ['graphicAudio', 'newest', 'bitrate', 'm4b'].map((id) => ({ id, enabled: true })),
+    }],
+  };
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    switch (input) {
+      case '/api/version':
+        return Response.json({ version: '0.1.0' });
+      case '/api/owner/session':
+        return new Response(null, { status: 204 });
+      case '/api/owner/configuration':
+        return Response.json({ settings: {}, secretsConfigured: {}, diagnostic: null });
+      case '/api/owner/quality-profiles':
+        if (init?.method === 'PUT') profiles = JSON.parse(String(init.body));
+        return Response.json(profiles);
+      default:
+        throw new Error('Unexpected request');
+    }
+  });
+  const user = userEvent.setup();
+  render(<OwnerSetup />);
+  await user.click(await screen.findByRole('button', { name: 'New profile' }));
+  const name = screen.getByRole('textbox', { name: 'Profile name' });
+  await user.clear(name);
+  await user.type(name, 'Bandwidth');
+  await user.click(screen.getByRole('button', { name: 'Move Newest edition release date up' }));
+  await user.click(screen.getByRole('checkbox', { name: 'GraphicAudio' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Prefer instant playback' }));
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Active profile' }), screen.getAllByRole('option', { name: 'Bandwidth' })[0]);
+  await user.click(screen.getByRole('button', { name: 'Save quality profiles' }));
+  expect(await screen.findByText('Quality profiles saved.')).toBeInTheDocument();
+  expect(profiles.profiles.find(({ id }) => id === profiles.activeProfileId)).toMatchObject({
+    name: 'Bandwidth',
+    preferInstantPlayback: false,
+    rules: [
+      { id: 'newest', enabled: true },
+      { id: 'graphicAudio', enabled: false },
+      { id: 'bitrate', enabled: true },
+      { id: 'm4b', enabled: true },
+    ],
+  });
+});

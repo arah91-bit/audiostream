@@ -12,6 +12,7 @@ import type { SpokarrBook } from '../clients/spokarr.js';
 import {
   catalogBookId,
   editionId,
+  extractPartInfo,
   groupCatalogBooks,
   normalizeKey,
   type AbsMatchCandidate,
@@ -114,6 +115,11 @@ export function toAbsMatchCandidates(items: AbsRawItem[]): AbsMatchCandidate[] {
 
 export function buildUnmatchedAbsCatalogBook(item: AbsRawItem): CatalogBook {
   const norm = normalizeAbsMetadata(item.media?.metadata);
+  const isGraphicAudio = /graphic\s*audio|dramatiz/i.test(
+    `${norm.title} ${norm.narratorName ?? ''} ${norm.publisher ?? ''}`,
+  );
+  const part = isGraphicAudio ? extractPartInfo(norm.title) : null;
+  const libraryItemId = part && part.totalParts > 1 ? null : item.id;
   const minutes = item.media?.duration
     ? Math.round(item.media.duration / 60)
     : null;
@@ -129,25 +135,24 @@ export function buildUnmatchedAbsCatalogBook(item: AbsRawItem): CatalogBook {
     publisher: norm.publisher,
     genres: norm.genres,
     rating: null,
-    inLibrary: true,
-    libraryItemId: item.id,
+    inLibrary: Boolean(libraryItemId),
+    libraryItemId,
     defaultEdition: {
       id: editionId(null, item.id),
       asins: norm.asin ? [norm.asin] : [],
       primaryAsin: norm.asin ?? item.id,
       title: norm.title,
       narrators: norm.narrators,
-      isGraphicAudio: /graphic\s*audio|dramatiz/i.test(
-        `${norm.title} ${norm.narratorName ?? ''}`
-      ),
+      isGraphicAudio,
       isUnabridged: true,
       isUsaRegion: true,
       releaseDate: norm.releaseDate,
       minutes,
-      partCount: 1,
+      partCount: part?.totalParts ?? 1,
+      ...(part ? { partNumbers: [part.partNumber] } : {}),
       coverUrl: `/api/covers/${item.id}`,
       publisher: norm.publisher,
-      libraryItemId: item.id,
+      libraryItemId,
     },
     editions: [],
   };

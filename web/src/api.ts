@@ -18,6 +18,7 @@ import type {
   PlayQueueSource,
   PlayQueueState,
   PublisherCatalogResponse,
+  QualityProfiles,
   RecordingRequest,
   RecordingRequestInput,
   RecordingRequestRetry,
@@ -76,6 +77,13 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   version: (signal: AbortSignal) =>
     jsonFetch<{ version: string }>('/api/version', { signal }),
+  ownerQualityProfiles: (signal: AbortSignal) =>
+    jsonFetch<QualityProfiles>('/api/owner/quality-profiles', { signal }),
+  updateOwnerQualityProfiles: (profiles: QualityProfiles) =>
+    jsonFetch<QualityProfiles>('/api/owner/quality-profiles', {
+      method: 'PUT',
+      body: JSON.stringify(profiles),
+    }),
   ownerConfiguration: (signal: AbortSignal) =>
     jsonFetch<ConfigurationView>('/api/owner/configuration', { signal }),
   listOwnerAudiobookLibraries: (absUrl: string, absApiKey: string) =>
