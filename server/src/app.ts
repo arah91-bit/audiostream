@@ -12,12 +12,14 @@ import { AudnexusClient, audnexusSettings } from './clients/audnexus.js';
 import { LibrivoxClient, librivoxSetting } from './clients/librivox.js';
 import { AudiobookDbClient, audiobookDbSettings, validateAudiobookDbSettings } from './clients/audiobookdb.js';
 import { HardcoverClient, hardcoverSettings, validateHardcoverSettings } from './clients/hardcover.js';
+import { sabnzbdConnection, sabnzbdSettings } from './clients/local-sabnzbd.js';
 import { personalProwlarrConnection, personalProwlarrSettings } from './clients/personal-prowlarr.js';
 import { createQBittorrentAdapter, personalTorrentConnection, personalTorrentImportConnection, personalTorrentSettings } from './clients/local-qbittorrent.js';
 import { SpokarrClient } from './clients/spokarr.js';
 import { publicProwlarrConnection, publicProwlarrSettings, validatePublicProwlarr } from './clients/public-prowlarr.js';
 import { torboxApiKeySetting } from './clients/torbox.js';
 import { PersonalGrab } from './services/personal-grab.js';
+import { createSabnzbdAdapter } from './services/sabnzbd-acquisition.js';
 import { StagedAudioPublisher } from './services/staged-audio-publisher.js';
 import { TorboxAccount, TorboxPublic } from './services/torbox-account.js';
 import { loadConfig, type AppConfig } from './config.js';
@@ -92,6 +94,7 @@ export async function buildApp(
       ...hardcoverSettings,
       googleBooksApiKeySetting,
       librivoxSetting,
+      ...sabnzbdSettings,
       ...personalProwlarrSettings,
       ...personalTorrentSettings,
       torboxApiKeySetting,
@@ -119,7 +122,7 @@ export async function buildApp(
       validatePublicProwlarr(settings);
     },
     [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection,
-      publicProwlarrConnection, personalProwlarrConnection, personalTorrentConnection, personalTorrentImportConnection(config.personalTorrentImport)],
+      sabnzbdConnection, publicProwlarrConnection, personalProwlarrConnection, personalTorrentConnection, personalTorrentImportConnection(config.personalTorrentImport)],
     options.initialInstallationSettings,
     (settings) => app.log.info({ settings }, 'Restart AudioStream to apply these settings'),
   );
@@ -157,10 +160,16 @@ export async function buildApp(
     const { spokarrUrl, spokarrAdminUser, spokarrAdminPass } = configuration.snapshot();
     return Boolean(options.spokarr || (spokarrUrl && spokarrAdminUser && spokarrAdminPass));
   };
-  const personal = new PersonalGrab(db, absSettings, config.personalTorrentImport ? [{
-    protocol: 'torrent', config: config.personalTorrentImport, fields: personalTorrentConnection.fields,
-    create: createQBittorrentAdapter,
-  }] : [], options.grabPollIntervalMs);
+  const personal = new PersonalGrab(db, absSettings, [
+    ...(config.personalTorrentImport ? [{
+      protocol: 'torrent' as const, config: config.personalTorrentImport, fields: personalTorrentConnection.fields,
+      create: createQBittorrentAdapter,
+    }] : []),
+    ...(config.sabnzbdImport ? [{
+      protocol: 'usenet' as const, config: config.sabnzbdImport, fields: sabnzbdConnection.fields,
+      create: createSabnzbdAdapter,
+    }] : []),
+  ], options.grabPollIntervalMs);
   const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs,
     () => canAcquireSpokarr() || personal.isConfigured());
   const multipart = config.multipart;

@@ -129,6 +129,27 @@ directory outside the watched library. On Play, AudioStream looks for a complete
 account torrent with matching title, author and narrator credits. Label multipart
 files in listening order, such as `Part 1 of 2.m4b` and `Part 2 of 2.m4b`. AudioStream checks the ordered Audiobookshelf tracks and each listener's access before playback.
 
+## Enable personal NZB acquisition
+
+Configure **Personal Prowlarr** and **SABnzbd** in the owner dashboard. Give AudioStream the
+SABnzbd API key from **Config → General**, which allows it to track queue and history entries.
+
+Set these paths in the AudioStream server environment, then restart it.
+
+| Variable | Example |
+| --- | --- |
+| `PERSONAL_NZB_COMPLETED_DIRECTORY` | `/completed/usenet` inside AudioStream, mounted read-only |
+| `PERSONAL_NZB_REMOTE_DIRECTORY` | `/downloads/complete` inside SABnzbd, mapped to the same completed directory |
+| `PERSONAL_NZB_WORK_DIRECTORY` | `/acquisition/work` inside AudioStream, outside Audiobookshelf's watched folders |
+| `PERSONAL_NZB_TARGET_DIRECTORY` | `/acquisition/books` inside AudioStream, writable |
+| `PERSONAL_NZB_ABS_TARGET_DIRECTORY` | `/audiobooks/personal` inside Audiobookshelf, mapped to the same target directory |
+
+Use separate completed, work and target directories. Keep work and target on the same
+filesystem so AudioStream can publish a complete folder in one move. The Audiobookshelf API key
+needs access to the selected audiobook library and permission to scan it. Personal NZBs are
+uploaded as files to the configured local SABnzbd service. Keep SABnzbd queue and history entries
+available until Audiobookshelf finishes importing the recording.
+
 ## Enable public Prowlarr acquisition through TorBox
 
 Use the TorBox and Audiobookshelf keys and import directories above. In

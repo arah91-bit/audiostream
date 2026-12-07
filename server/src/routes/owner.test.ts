@@ -525,3 +525,38 @@ it('reports both connection checks for a rejected file candidate without activat
     },
   });
 });
+
+it('verifies local SABnzbd with its API key and keeps the key out of the owner response', async () => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const sabnzbdApiKey = 'private-sab-api-key';
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    expect(url.origin + url.pathname).toBe('http://sabnzbd.test/local/api');
+    expect(url.searchParams.get('mode')).toBe('queue');
+    expect(url.searchParams.get('apikey')).toBe(sabnzbdApiKey);
+    expect(init?.redirect).toBe('error');
+    return Response.json({ queue: { slots: [] } });
+  });
+  const result = await app.inject({
+    method: 'PATCH', url: '/api/owner/configuration', headers,
+    payload: { sabnzbdUrl: 'http://sabnzbd.test/local', sabnzbdApiKey },
+  });
+  expect(result.statusCode).toBe(200);
+  expect(result.json()).toMatchObject({
+    connections: { sabnzbd: { status: 'connected' } },
+    secretsConfigured: { sabnzbdApiKey: true },
+  });
+  expect(result.body).not.toContain(sabnzbdApiKey);
+});
+
+it('rejects a TorBox endpoint configured as SABnzbd before sending any credentials', async () => {
+  const headers = { authorization: 'Bearer ' + host('establish') };
+  const upstream = vi.spyOn(globalThis, 'fetch');
+  const result = await app.inject({
+    method: 'PATCH', url: '/api/owner/configuration', headers,
+    payload: { sabnzbdUrl: 'https://api.torbox.app.', sabnzbdApiKey: 'private-sab-api-key' },
+  });
+  expect(result.statusCode).toBe(400);
+  expect(result.body).not.toContain('private-sab-api-key');
+  expect(upstream).not.toHaveBeenCalled();
+});

@@ -11,12 +11,14 @@ import { InstallationSecrets } from './InstallationSecrets';
 import { LibrivoxConfiguration } from './LibrivoxConfiguration';
 import { QualityProfileConfiguration } from './QualityProfileConfiguration';
 import { SpokarrConfiguration } from './SpokarrConfiguration';
+import { SabnzbdConfiguration } from './SabnzbdConfiguration';
 import { PersonalTorrentConfiguration } from './PersonalTorrentConfiguration';
 
 const serviceNames: Record<string, string> = {
   audiobookshelf: 'Audiobookshelf',
   spokarr: 'Spokarr',
   pushbullet: 'Pushbullet',
+  sabnzbd: 'SABnzbd',
 };
 
 export function OwnerConfiguration() {
@@ -158,6 +160,7 @@ export function OwnerConfiguration() {
       {configuration && <GoogleBooksConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <HardcoverConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <LibrivoxConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <SabnzbdConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <QualityProfileConfiguration />}
       {configuration && <OwnerRecordingRequests />}

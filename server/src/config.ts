@@ -44,6 +44,7 @@ export interface AppConfig {
   librivoxImport?: AudioImportConfig;
   torboxImport?: AudioImportConfig;
   personalTorrentImport?: PersonalImportConfig;
+  sabnzbdImport?: PersonalImportConfig;
 }
 
 function env(name: string, fallback = ''): string {
@@ -116,6 +117,7 @@ export function loadConfig(): AppConfig {
     librivoxImport: audioImportConfig('LIBRIVOX'),
     torboxImport: audioImportConfig('TORBOX'),
     personalTorrentImport: personalImportConfig('PERSONAL_TORRENT'),
+    sabnzbdImport: personalImportConfig('PERSONAL_NZB'),
   };
 }
 
