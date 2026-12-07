@@ -7,6 +7,7 @@ import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { AbsClient } from './clients/abs.js';
+import { AudiobookDbClient, audiobookDbSettings, validateAudiobookDbSettings } from './clients/audiobookdb.js';
 import { SpokarrClient } from './clients/spokarr.js';
 import { loadConfig, type AppConfig } from './config.js';
 import { PreferencesStore } from './db/preferences-store.js';
@@ -70,6 +71,7 @@ export async function buildApp(
     config.dbPath,
     [
       listenerUrlSetting,
+      ...audiobookDbSettings,
       {
         name: 'sessionSecret',
         file: 'secrets.json',
@@ -87,7 +89,7 @@ export async function buildApp(
       ...spokarrSettings(config.spokarrUrl, config.spokarrAdminUser, config.spokarrAdminPass),
     ],
     (diagnostic) => app.log.warn(diagnostic, 'Rejected installation configuration'),
-    undefined,
+    validateAudiobookDbSettings,
     [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection],
     options.initialInstallationSettings,
     (settings) => app.log.info({ settings }, 'Restart AudioStream to apply these settings'),
@@ -169,7 +171,8 @@ export async function buildApp(
   registerRecordingRequestRoutes(app, recordingRequests, config, requireOwner);
   registerOwnerConfigurationRoutes(app, configuration, requireOwner);
   registerAuthRoutes(app, abs, config);
-  registerLibraryRoutes(app, abs, spokarr, config);
+  const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
+  registerLibraryRoutes(app, abs, spokarr, config, [audiobookDb]);
   registerBrowseRoutes(app, abs, spokarr, config);
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);

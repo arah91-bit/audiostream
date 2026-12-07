@@ -1,6 +1,7 @@
 import { CheckCircle2, Star } from 'lucide-react';
 import type { CatalogBook } from '@audiostream/shared';
 import { formatDuration } from '../api';
+import { CatalogAttribution } from './CatalogAttribution';
 
 interface CatalogCardProps {
   book: CatalogBook;
@@ -89,6 +90,7 @@ export function CatalogCard({
           {primarySeries.seq ? ` #${primarySeries.seq}` : ''}
         </button>
       )}
+      <CatalogAttribution editions={[book.defaultEdition, ...book.editions]} />
       {(book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
         <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5">
           {book.rating != null && (

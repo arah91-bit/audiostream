@@ -106,6 +106,8 @@ function sameRecording(a: Edition, b: Edition): boolean {
     if (names(a) !== names(b)) return false;
   }
   if (a.id && a.id === b.id) return true;
+  if (a.sources?.some((source) => b.sources?.some((other) =>
+    source.provider === other.provider && source.recordingId !== other.recordingId))) return false;
   return a.asins.length > 0 && a.asins.length === b.asins.length &&
     a.asins.every((asin, index) =>
       asin.trim().toUpperCase() === b.asins[index].trim().toUpperCase());
@@ -119,8 +121,17 @@ function mergeWork(group: DiscoveryCandidate[]): CatalogBook {
   for (const book of books) {
     for (const edition of book.editions.length ? book.editions : [book.defaultEdition]) {
       // Preserve each authorized library copy even when two copies share an ASIN.
-      if (edition.libraryItemId || !editions.some((other) => sameRecording(edition, other))) {
+      const index = edition.libraryItemId ? -1 : editions.findIndex((other) => sameRecording(edition, other));
+      if (index === -1) {
         editions.push(edition);
+      } else if (edition.sources?.length) {
+        const existing = editions[index];
+        const sources = [...(existing.sources ?? [])];
+        for (const source of edition.sources) {
+          if (!sources.some((other) => other.provider === source.provider &&
+              other.recordingId === source.recordingId)) sources.push(source);
+        }
+        editions[index] = { ...existing, sources };
       }
     }
   }

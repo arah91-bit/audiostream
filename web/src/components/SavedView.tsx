@@ -1,3 +1,4 @@
+import { CatalogAttribution } from './CatalogAttribution';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -334,6 +335,7 @@ export function SavedView({
                     </p>
                   </div>
                 </button>
+                <CatalogAttribution editions={[item.book.defaultEdition, ...item.book.editions]} />
                 <button
                   type="button"
                   onClick={() => onToggleSave(item.book)}

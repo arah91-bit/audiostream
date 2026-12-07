@@ -8,9 +8,16 @@ export function isAudiobookshelfAdmin(type: string): boolean {
   return type === 'admin' || type === 'root';
 }
 
+export interface CatalogRecordingSource {
+  provider: 'audiobookdb';
+  workId: string;
+  recordingId: string;
+}
+
 export interface Edition {
   /** Stable AudioStream recording identity. Older client data may omit this field. */
   id?: string;
+  sources?: CatalogRecordingSource[];
   /** Ordered ASINs (1 for standard editions, N for multi-part GraphicAudio splits). */
   asins: string[];
   primaryAsin: string;
@@ -18,6 +25,7 @@ export interface Edition {
   narrators: string[];
   isGraphicAudio: boolean;
   isUnabridged: boolean;
+  abridgmentKnown?: boolean;
   isUsaRegion: boolean;
   releaseDate: string | null;
   minutes: number | null;

@@ -58,11 +58,13 @@ export function spokarrDiscoveryCandidates(items: SpokarrBook[]): DiscoveryCandi
 
 export function mergeDiscoverySearch(
   absItems: AbsRawItem[],
-  spokarrItems: SpokarrBook[]
+  spokarrItems: SpokarrBook[],
+  additional: DiscoveryCandidate[] = [],
 ): CatalogBook[] {
   return groupDiscoveryBooks([
     ...libraryDiscoveryCandidates(absItems),
     ...spokarrDiscoveryCandidates(spokarrItems),
+    ...additional,
   ]).map((book) => ({ ...book, progress: book.progress ?? null }));
 }
 

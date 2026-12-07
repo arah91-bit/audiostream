@@ -10,7 +10,7 @@ import {
   type SearchCatalogResponse,
 } from '@audiostream/shared';
 import type { AbsClient, AbsRawItem } from '../clients/abs.js';
-import type { SpokarrClient } from '../clients/spokarr.js';
+import type { SpokarrBook, SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import {
@@ -29,6 +29,7 @@ import {
   mergeDiscoverySearch,
   sortSeriesCatalogBooks,
 } from '../services/catalog.js';
+import type { DiscoveryCandidate } from '../services/discovery-grouping.js';
 import { normalizeKey } from '../services/grouping.js';
 import { buildHomeFeed } from '../services/home-feed.js';
 
@@ -36,10 +37,11 @@ export function registerLibraryRoutes(
   app: FastifyInstance,
   abs: AbsClient,
   spokarr: SpokarrClient,
-  config: AppConfig
+  config: AppConfig,
+  optionalCatalogs: readonly { search(query: string): Promise<DiscoveryCandidate[]> }[] = [],
 ): void {
   const requireAuth = makeAuthGuard(config);
-  const searchCache = new TtlCache<CatalogBook[]>();
+  const spokarrSearchCache = new TtlCache<SpokarrBook[]>();
   const librarySearchCache = new TtlCache<AbsRawItem[]>();
 
   app.get('/api/home', { preHandler: requireAuth }, async (request) => {
@@ -57,7 +59,8 @@ export function registerLibraryRoutes(
   }>(
     '/api/search',
     { preHandler: requireAuth },
-    async (request): Promise<SearchCatalogResponse> => {
+    async (request, reply): Promise<SearchCatalogResponse> => {
+      reply.header('Cache-Control', 'no-store');
       const q = (request.query?.q ?? '').trim();
       if (!q) return { items: [], total: 0, hasMore: false, nextOffset: 0 };
 
@@ -83,18 +86,21 @@ export function registerLibraryRoutes(
         return dedupeAbsItems([...absSearch, ...absLibraryMatches]);
       });
 
-      const allItems = request.query.scope === 'library'
-        ? mergeDiscoverySearch(await loadLibrary(), [])
-        : await searchCache.getOrLoad(cacheKey, async () => {
-            const [absRaw, spokarrRaw] = await Promise.all([
-              loadLibrary(),
-              spokarr.search(q, 50).catch((err) => {
-                request.log.warn({ err }, 'Spokarr search failed');
-                return [];
-              }),
-            ]);
-            return mergeDiscoverySearch(absRaw, spokarrRaw);
-          });
+      const libraryOnly = request.query.scope === 'library';
+      const [absRaw, spokarrRaw, additional] = await Promise.all([
+        loadLibrary(),
+        libraryOnly ? [] : spokarrSearchCache.getOrLoad(cacheKey, () =>
+          spokarr.search(q, 50).catch((err) => {
+            request.log.warn({ err }, 'Spokarr search failed');
+            return [];
+          })),
+        libraryOnly ? [] : Promise.all(optionalCatalogs.map((catalog) =>
+          catalog.search(q).catch(() => {
+            request.log.warn('Optional catalog search failed');
+            return [];
+          }))),
+      ]);
+      const allItems = mergeDiscoverySearch(absRaw, spokarrRaw, additional.flat());
 
       const sortedItems = sortCatalogBooks(allItems, sort);
       return paginateItems(sortedItems, pagination);
