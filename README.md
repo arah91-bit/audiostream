@@ -8,11 +8,11 @@ AudioStream lets you find, save, and play audiobooks from a browser or phone. Au
 - **Setting up a server?** Start with [Install with Docker](docs/self-hosting/README.md). Have your Audiobookshelf address handy. The guide also covers connecting Spokarr for on-demand imports.
 - **Using a phone?** Open the listener link in your browser, or [download a mobile app](#download-the-mobile-apps) and connect it to the same AudioStream server.
 
-## What’s in the unified discovery preview?
+## Find the recording you want
 
-On a server running the preview, search by title to find recordings in your library and any catalogs your owner has enabled. Choose the narrator or edition you want, then save it, play a library copy, or import an available recording. If the discovery feed is empty, Browse can show a **Your library** shelf from Audiobookshelf.
+Search by title to find recordings in your library and any catalogs your owner has enabled. Choose the narrator or edition you want, then save it, play a library copy, or import an available recording. If the discovery feed is empty, Browse can show a **Your library** shelf from Audiobookshelf.
 
-The published Docker release is **v0.1.1**. The unified discovery changes are available to test in [pull request #100](https://github.com/arah91-bit/audiostream/pull/100). The [preview walkthrough](https://github.com/arah91-bit/audiostream/wiki/Find-and-play-your-first-audiobook) explains which actions you’ll see.
+Unified discovery is included in **AudioStream Web v0.2.0**. Follow the [Docker quick start](docs/self-hosting/README.md) to install it, or [find and play your first audiobook](https://github.com/arah91-bit/audiostream/wiki/Find-and-play-your-first-audiobook) on an existing server.
 
 ## From Browse to Now Playing
 

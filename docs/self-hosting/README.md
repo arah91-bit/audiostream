@@ -1,6 +1,6 @@
 # Self-host AudioStream with Docker
 
-Set up the published **AudioStream Web v0.1.1**, sign in, and play a book from your library. The screenshots show a clean installation connected to test services.
+Set up the published **AudioStream Web v0.2.0**, sign in, and play a book from your library. The screenshots show a clean installation connected to test services.
 
 - [Install and play your first book](#install-and-play-your-first-book)
 - [Choose a Docker network and enable HTTPS](networking.md)
@@ -10,7 +10,7 @@ Set up the published **AudioStream Web v0.1.1**, sign in, and play a book from y
 
 ## Before you start
 
-Use a Linux x86-64 Docker host for the published image. You need Docker with the Compose plugin, a running Audiobookshelf server with a scanned audiobook library, and a running Spokarr server. Have an Audiobookshelf API key that can read your chosen library and a Spokarr service account that can submit and approve requests. To play books, use a regular Audiobookshelf listener login. [Audiobookshelf documentation](https://www.audiobookshelf.org/docs/) · [Spokarr project](https://github.com/BlugDeg/Spokarr)
+Use a Linux x86-64 Docker host for the published image. You need Docker with the Compose plugin, and a running Audiobookshelf server with a scanned audiobook library. Have an Audiobookshelf API key that can read your chosen library for setup. To enable Spokarr imports, also have a Spokarr service account that can submit and approve requests. To play books, use a regular Audiobookshelf listener login. [Audiobookshelf documentation](https://www.audiobookshelf.org/docs/) · [Spokarr project](https://github.com/BlugDeg/Spokarr)
 
 ## Install and play your first book
 
@@ -37,7 +37,7 @@ Use a Linux x86-64 Docker host for the published image. You need Docker with the
 
 4. Under **Audiobookshelf**, enter its server URL **as seen from inside AudioStream**. Enter the API key, click **Find libraries**, select an audiobook library, and click **Verify and save Audiobookshelf**. For a separate Compose project, use a host address reachable from Docker or the [shared network example](networking.md#connect-separate-compose-projects-on-a-shared-network).
 
-5. Under **Spokarr**, enter its reachable server URL and service account credentials. Click **Save Spokarr connection**. When both checks pass, the dashboard shows **Setup ready**.
+5. If you use Spokarr for on-demand imports, under **Spokarr**, enter its reachable server URL and service account credentials. Click **Save Spokarr connection**. When both checks pass, the dashboard shows **Setup ready**.
 
    ![Setup ready with a listener address, pairing QR, verified Audiobookshelf library, and connected Spokarr service](images/02-dashboard-ready.png)
 
