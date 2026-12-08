@@ -49,9 +49,16 @@ function parseProject(project: Record<string, unknown>): LibrivoxProject | null 
     [text(author.first_name), text(author.last_name)].filter(Boolean).join(' ')).filter(Boolean);
   const seconds = nonnegativeInteger(project.totaltimesecs);
   const sections = rows(project.sections);
+  const count = nonnegativeInteger(project.num_sections);
+  // Some feeds report the last zero-based section number. Accept this only
+  // when the sequence is complete and the individual runtimes reconcile.
+  const zeroBased = sections.length === count + 1 &&
+    sections.map(row => nonnegativeInteger(row.section_number)).sort((a, b) => a - b).every((n, i) => n === i) &&
+    sections.every(row => nonnegativeInteger(row.playtime) > 0) &&
+    sections.reduce((sum, row) => sum + Number(row.playtime), 0) === seconds;
   if (!/^\d{1,16}$/.test(recordingId) || !title || !authors.length ||
       !catalog || catalog.protocol !== 'https:' || catalog.hostname !== 'librivox.org' ||
-      seconds <= 0 || sections.length !== nonnegativeInteger(project.num_sections) || !sections.length) return null;
+      seconds <= 0 || (sections.length !== count && !zeroBased) || !sections.length) return null;
 
   const sectionIds = new Set<number>();
   const sectionNumbers = new Set<number>();
@@ -110,6 +117,44 @@ function parseProject(project: Record<string, unknown>): LibrivoxProject | null 
   return { sections: orderedSections.sort((a, b) => a.number - b.number), candidate };
 }
 
+const workKey = (value: string) => value.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const sectionTitle = (row: Record<string, unknown>) => text(row.title).replace(/^\d+\s*[-.:]\s*/, '');
+const chapterKey = (value: string) => workKey(value.replace(/^chap(?:ter)?\.?\s+/i, 'chapter '));
+
+export function matchLibrivoxWork(books: Record<string, unknown>[], requested: DiscoveryCandidate, chapters: string[]): LibrivoxProject | null {
+  const { book, language } = requested;
+  const title = workKey(book.title);
+  const authorKey = (names: string[]) => names.map(name => workKey(name.replace(/^(sir|dame)\s+/i, ''))).sort().join('|');
+  const collection = book.subtitle?.split(';').map(part => part.trim().replace(/^and\s+/i, '')) ?? [];
+  const ordered = collection.length > 1 && collection.length === chapters.length &&
+    collection.every((part, i) => workKey(part) === workKey(chapters[i])) ? chapters : [book.title];
+  const tracks = new Map<string, { section: LibrivoxProject['sections'][number]; readers: string[]; seconds: number }>();
+  for (const raw of books) {
+    const project = parseProject(raw);
+    if (!project || authorKey(project.candidate.book.authors) !== authorKey(book.authors) ||
+        workKey(project.candidate.language ?? '') !== workKey(language ?? 'English')) continue;
+    const source = rows(raw.sections);
+    const alias = chapters[0]?.split(',')[0] ?? '';
+    const numbered = chapters.slice(1);
+    const sourceTitle = workKey(project.candidate.book.title);
+    if ((ordered.length === 1 && sourceTitle === title) || (workKey(alias).includes(title) && sourceTitle === workKey(alias) &&
+        numbered.length > 1 && numbered.every(ch => /^chapter (?:[ivxlcdm]+|\d+)$/i.test(ch)) &&
+        numbered.every(ch => source.some(row => chapterKey(sectionTitle(row)) === chapterKey(ch))))) return project;
+    for (const row of source) {
+      const key = workKey(sectionTitle(row));
+      if (tracks.has(key) || !ordered.some(name => workKey(name) === key)) continue;
+      const section = project.sections.find(s => s.id === Number(row.id));
+      if (section && Number(row.playtime) > 0) tracks.set(key, { section, seconds: Number(row.playtime),
+        readers: rows(row.readers).map(r => text(r.display_name)).filter(Boolean) });
+    }
+  }
+  const found = ordered.map(name => tracks.get(workKey(name)));
+  if (!found.every(track => track !== undefined)) return null;
+  const edition = { ...book.defaultEdition, title: book.title, narrators: [...new Set(found.flatMap(t => t.readers))],
+    minutes: Math.round(found.reduce((sum, t) => sum + t.seconds, 0) / 60) };
+  return { sections: found.map(t => t.section), candidate: { ...requested, book: { ...book, defaultEdition: edition } } };
+}
+
 export class LibrivoxClient {
   readonly provider = 'librivox';
   private readonly cache = new TtlCache<DiscoveryCandidate[]>();
@@ -136,6 +181,18 @@ export class LibrivoxClient {
       if (error === coolingDown) return [];
       throw error;
     }
+  }
+
+  private readonly authors = new TtlCache<Record<string, unknown>[]>(30 * 60_000);
+
+  async findWork(candidate: DiscoveryCandidate, chapters: string[], signal: AbortSignal) {
+    const surname = candidate.book.authors[0]?.trim().split(/\s+/).pop();
+    if (!surname || !this.enabled()) return null;
+    const books = await this.authors.getOrLoad(surname, async () => {
+      while (this.pending || Date.now() < this.retryAt) await delay(250, undefined, { signal });
+      return this.load({ author: surname, limit: '50' }, signal);
+    });
+    return matchLibrivoxWork(books, candidate, chapters);
   }
 
   async getProject(id: string, signal: AbortSignal): Promise<LibrivoxProject> {

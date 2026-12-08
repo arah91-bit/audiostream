@@ -303,3 +303,21 @@ it('queues a failed LibriVox Play and retries the exact verified recording with 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('recognizes a reconciled zero-based count and requires every story in catalog order', async () => {
+  const { LibrivoxClient, matchLibrivoxWork } = await import('../clients/librivox.js');
+  const raw = project('12', 'Collected stories', ['Reader']);
+  const sections = ['Second story', 'First story'].map((title, i) => ({
+    ...raw.sections[0], title, id: String(20 + i), section_number: String(i), playtime: '60',
+  }));
+  const full = { ...raw, sections, totaltimesecs: 120, num_sections: '1' };
+  vi.stubGlobal('fetch', async () => Response.json({ books: [full] }));
+  const client = new LibrivoxClient(() => true);
+  const { candidate } = await client.getProject('12', new AbortController().signal);
+  const requested = { ...candidate, book: { ...candidate.book, title: 'Stories', subtitle: 'First story; and Second story' } };
+  const chapters = ['First story', 'Second story'];
+  expect(matchLibrivoxWork([full], requested, chapters)?.sections.map(s => s.id)).toEqual([21, 20]);
+  expect(matchLibrivoxWork([{ ...full, totaltimesecs: 130 }], requested, chapters)).toBeNull();
+  expect(matchLibrivoxWork([{ ...full, sections: sections.slice(0, 1) }], requested, chapters)).toBeNull();
+  expect(matchLibrivoxWork([full], { ...requested, book: { ...requested.book, authors: ['Other author'] } }, chapters)).toBeNull();
+});

@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import type { GrabJob } from '@audiostream/shared';
 import { AbsClient } from '../clients/abs.js';
 import type { LibrivoxClient, LibrivoxProject } from '../clients/librivox.js';
+import type { DiscoveryCandidate } from './discovery-grouping.js';
 import type { LibrivoxImportConfig } from '../config.js';
 import { matchingDuration, orderedSource, within } from './multipart-publisher.js';
 import { movePublication, withPublicationDraft } from './publication-directory.js';
@@ -102,6 +103,37 @@ export class LibrivoxPublisher {
     return operation;
   }
 
+  async acquireWork(id: string, candidate: DiscoveryCandidate, update: Update): Promise<string | null> {
+    if (!this.isConfigured()) return null;
+    const signal = this.stop.signal;
+    if (await this.readPublication(this.publicationName(id), id)) return this.publish(id, update);
+    const settings = this.settings();
+    const asin = candidate.book.defaultEdition.primaryAsin;
+    let chapters: string[] = [];
+    if (settings.audnexusEnabled === 'true' && /^[A-Z0-9]{10}$/.test(asin)) {
+      try {
+        const url = new URL(settings.audnexusUrl.replace(/\/$/, '') + '/books/' + asin + '/chapters');
+        url.searchParams.set('region', 'us');
+        const response = await fetch(url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+        if (response.ok) {
+          const data = await response.json();
+          if (data.asin === asin && data.isAccurate === true && Array.isArray(data.chapters) &&
+              data.chapters.every((ch: {title?: string}) => typeof ch?.title === 'string')) {
+            chapters = data.chapters.map((ch: {title: string}) => ch.title)
+              .filter((title: string) => !/^(?:opening|end|closing) credits$/i.test(title));
+          }
+        } else await response.body?.cancel();
+      } catch { signal.throwIfAborted(); }
+    }
+    const project = await this.client.findWork(candidate, chapters, signal).catch(error => {
+      signal.throwIfAborted();
+      this.warn(error);
+      return null;
+    });
+    if (!project) return null;
+    return this.publish(id, update, project);
+  }
+
   private async readPublication(dir: string, recordingId: string): Promise<Publication | null> {
     const directory = path.join(this.config.targetDirectory, dir);
     const file = await lstat(directory).catch(absent);
@@ -126,7 +158,7 @@ export class LibrivoxPublisher {
         matchingDuration(session.tracks[index].duration, duration));
   }
 
-  private async publish(recordingId: string, update: Update): Promise<string> {
+  private async publish(recordingId: string, update: Update, selected?: LibrivoxProject): Promise<string> {
     if (!this.isConfigured()) throw new Error('LibriVox import is unavailable.');
     const { absUrl, absLibraryId, absApiKey } = this.settings();
     const abs = new AbsClient(absUrl, absLibraryId);
@@ -141,7 +173,7 @@ export class LibrivoxPublisher {
           const root = folder.path ?? folder.fullPath;
           return root && path.posix.isAbsolute(root) && within(root, targetFolder);
         })) throw new Error('The LibriVox target directory is outside the selected audiobook library.');
-      const project = await this.client.getProject(recordingId, signal);
+      const project = selected ?? await this.client.getProject(recordingId, signal);
       publication = await this.stageAndPublish(project, recordingId, dir, update);
     }
 

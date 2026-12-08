@@ -292,6 +292,7 @@ export class GrabOrchestrator {
     const itemId = job.libraryItemId!;
     const route = fallback?.alternate_route;
     const alternateScope = fallback?.alternate_scope;
+    if (!route && this.librivox && await this.librivox.verifyForListener(job.id, itemId, token).catch(() => false)) return true;
     if (!route) return this.personal!.verify(job.id, scope, itemId, token).catch(() => false);
     if (route === 'spokarr') {
       return alternateScope === this.manual?.scope() &&
@@ -443,7 +444,17 @@ export class GrabOrchestrator {
   ): Promise<string | null> {
     const { job } = entry;
     const fallback = this.personalFallback(job.id, scope);
+    const tryPublishedWork = async () => {
+      if (!fallback || !this.sourceEnabled('librivox') || !this.librivox?.isConfigured()) return null;
+      const item = await this.librivox.acquireWork(job.id, JSON.parse(fallback.recording), update);
+      if (item && current()) this.db!.prepare('UPDATE personal_grab_fallbacks SET alternate_route=NULL, alternate_scope=NULL WHERE job_id=? AND scope=?').run(job.id, scope);
+      return item;
+    };
     if (fallback?.alternate_scope) {
+      if (!resumeRemote) {
+        const item = await tryPublishedWork();
+        if (item) return item;
+      }
       const tryLocal = async () => {
         const itemId = await this.personal!.run(job.id, scope, update);
         if (!current()) throw new Error('The import was interrupted.');
@@ -490,6 +501,8 @@ export class GrabOrchestrator {
       if (!(error instanceof NoCompatiblePersonalRelease || error instanceof RecordingMismatch) || !current()) throw error;
       const permitted = this.personalFallback(job.id, scope);
       if (!permitted) throw error;
+      const published = await tryPublishedWork();
+      if (published) return published;
 
       const candidate = JSON.parse(permitted.recording) as DiscoveryCandidate;
       const select = (route: NonNullable<PersonalFallback['alternate_route']>, alternateScope: string) => {
