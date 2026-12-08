@@ -1,3 +1,4 @@
+import { AcquisitionError } from '../lib/acquisition-error.js';
 import { narrationLanguage } from './narration-language.js';
 import { searchSelection } from '../db/indexer-priorities.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -420,9 +421,9 @@ export class GrabOrchestrator {
       : Promise.reject(new Error('The personal recording could not be verified.'));
     void operation.then((libraryItemId) => {
       if (current() && libraryItemId) this.emit(entry, { status: 'ready', progress: 100, message: null, libraryItemId });
-    }, async () => {
+    }, async (error) => {
       if (current()) await this.reportFailure(entry, {
-        ...entry.job, status: 'failed', message: 'A compatible local copy of the selected recording could not be imported.',
+        ...entry.job, status: 'failed', message: error instanceof AcquisitionError ? error.message : 'A compatible local copy of the selected recording could not be imported.',
       });
     }).finally(() => { entry.running = false; });
     return job;
@@ -713,9 +714,9 @@ export class GrabOrchestrator {
       if (current()) this.emit(entry, patch);
     }).then((libraryItemId) => {
       if (current()) this.emit(entry, { status: 'ready', progress: 100, message: null, libraryItemId });
-    }, async () => {
+    }, async (error) => {
       if (current()) await this.reportFailure(entry, {
-        ...entry.job, status: 'failed', message: 'The TorBox recording could not be fully imported.',
+        ...entry.job, status: 'failed', message: error instanceof AcquisitionError ? error.message : 'The TorBox recording could not be fully imported.',
       });
     }).finally(() => { entry.running = false; });
     return job;

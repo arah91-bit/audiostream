@@ -1,3 +1,4 @@
+import { AcquisitionError } from '../lib/acquisition-error.js';
 import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import { lstat, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
@@ -164,7 +165,7 @@ export class StagedAudioPublisher {
       }
       await delay(this.pollIntervalMs, undefined, { signal });
     }
-    throw new Error('Audiobookshelf has not indexed the complete recording.');
+    throw new AcquisitionError('Audiobookshelf has not indexed the complete recording.');
   }
 
   private async stage(key: string, recording: StagedRecording, update: Update): Promise<Publication> {
@@ -202,7 +203,7 @@ export class StagedAudioPublisher {
         offset += duration;
       }
       if (recording.minutes !== null && !matchesCatalogRuntime(offset, recording.minutes)) {
-        throw new Error('The audio duration does not match the selected recording.');
+        throw new AcquisitionError('The audio duration does not match the selected recording.');
       }
       update({ status: 'processing', progress: 100, message: 'Publishing the verified recording…' });
       await writeFile(path.join(draft, 'metadata.json'), JSON.stringify({
@@ -225,7 +226,7 @@ export class StagedAudioPublisher {
     const declared = response.headers.get('Content-Length');
     if (response.status !== 200 || !response.body || (declared !== null && Number(declared) !== source.bytes)) {
       await response.body?.cancel();
-      throw new Error('Could not retrieve the complete audio file.');
+      throw new AcquisitionError('Could not retrieve the complete audio file.');
     }
     let bytes = 0;
     const limit = new Transform({
@@ -236,7 +237,7 @@ export class StagedAudioPublisher {
       },
     });
     await pipeline(Readable.fromWeb(response.body as ReadableStream), limit, createWriteStream(input, { flags: 'wx' }), { signal });
-    if (bytes !== source.bytes) throw new Error('The audio transfer was incomplete.');
+    if (bytes !== source.bytes) throw new AcquisitionError('The audio transfer was incomplete.');
     const probe = ['-v', 'error', '-protocol_whitelist', 'file', '-of', 'json'];
     const demuxer = demuxers[source.extension];
     const { stdout } = await run('ffprobe', [
@@ -262,7 +263,7 @@ export class StagedAudioPublisher {
       const start = Number(chapter.start_time);
       const end = Math.min(Number(chapter.end_time), duration);
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < lastEnd || end <= start) {
-        throw new Error('The audio contains invalid chapters.');
+        throw new AcquisitionError('The audio contains invalid chapters.');
       }
       lastEnd = end;
       return { title: chapter.tags?.title || `Chapter ${index + 1}`, start, end };

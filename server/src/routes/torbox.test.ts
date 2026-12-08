@@ -77,14 +77,28 @@ it('uses a complete account recording only on Play and only exposes the verified
         accountLookups++;
         expect(auth).toBe('Bearer account-key');
         const part = (id: number) => ({ id, size: audio.length, name: `Part ${id} of 2.mp3` });
-        expect([...url.searchParams.keys()].every((key) => ['offset', 'limit', 'id'].includes(key))).toBe(true);
+        expect([...url.searchParams.keys()].every((key) => ['offset', 'limit', 'id', 'files'].includes(key))).toBe(true);
         const exact = { id: 32, name: torrentName, download_finished: true, files: [part(2), part(1)] };
-        return Response.json({ success: true, data: url.searchParams.has('id') ? exact : [
+        const entries = [
           { ...exact, id: 31, files: [part(1)] },
           { ...exact, id: 30, name: torrentName.replace('Alex Reader', 'Another Reader') },
           { ...exact, id: 29, name: torrentName.replace('Alex Reader', 'Alex Reader Jr') },
           ...(completeAccountCopy ? [exact] : []),
-        ] });
+        ];
+        if (url.searchParams.has('id')) {
+          const id = Number(url.searchParams.get('id'));
+          expect([31, 32]).toContain(id);
+          return Response.json({ success: true, data: entries.find(entry => entry.id === id) });
+        }
+        expect(url.searchParams.get('files')).toBe('false');
+        if (url.searchParams.get('offset') === '0') {
+          const data = Array.from({ length: Number(url.searchParams.get('limit')) }, (_, i) =>
+            ({ id: 100 + i, name: 'Other book', download_finished: true }));
+          return Response.json({ success: true, data });
+        }
+        expect(url.searchParams.get('offset')).toBe('1000');
+        return Response.json({ success: true, data: entries.map(({ id, name, download_finished }) =>
+          ({ id, name, download_finished })) });
       }
       expect(url.pathname).toBe('/v1/api/torrents/requestdl');
       expect(url.searchParams.get('token')).toBe('account-key');

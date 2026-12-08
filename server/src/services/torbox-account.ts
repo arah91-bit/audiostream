@@ -1,10 +1,11 @@
+import { AcquisitionError } from '../lib/acquisition-error.js';
 import { searchSelection, indexerPriorities } from '../db/indexer-priorities.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CatalogBook, Edition, GrabJob, QualityProfile } from '@audiostream/shared';
 import { PublicProwlarr, type PublicRelease } from '../clients/public-prowlarr.js';
-import { TorboxClient } from '../clients/torbox.js';
+import { TorboxClient, TorrentAlreadyQueued } from '../clients/torbox.js';
 import { releaseLanguageAllowed, compareQuality, labeledReleaseQuality } from './quality-ranking.js';
 import { audioExtension, type AudioExtension, type StagedAudioPublisher, type StagedRecording } from './staged-audio-publisher.js';
 
@@ -164,14 +165,21 @@ export class TorboxAccount {
   }
 
   private async find(id: string, book: CatalogBook, edition: Edition): Promise<boolean> {
-    const inventory = await this.client.list(this.settings().torboxApiKey, this.stop.signal);
+    const token = this.settings().torboxApiKey;
+    const signal = AbortSignal.any([this.stop.signal, AbortSignal.timeout(15_000)]);
+    const inventory = await this.client.list(token, signal);
     const profile = this.qualityProfile?.(id);
-    const matching = inventory.flatMap((raw) => {
-      const entry = torrent(raw);
-      if (!entry || !matches(entry.name, book, edition) || !releaseLanguageAllowed(profile,entry.name,edition.title,edition.language)) return [];
+    const matching: { entry: AccountTorrent; files: AccountFile[] }[] = [];
+    for (const raw of inventory) {
+      const summary = object(raw);
+      if (!summary || !number(summary.id) || summary.download_finished !== true ||
+          typeof summary.name !== 'string' || !matches(summary.name, book, edition) ||
+          !releaseLanguageAllowed(profile, summary.name, edition.title, edition.language)) continue;
+      const entry = torrent(await this.client.byId(token, summary.id, signal));
+      if (!entry || entry.id !== summary.id || entry.name !== summary.name) continue;
       const files = orderedFiles(entry, edition);
-      return files ? [{ entry, files }] : [];
-    });
+      if (files) matching.push({ entry, files });
+    }
     const quality = ({ entry, files }: typeof matching[number]) => ({
       ...labeledReleaseQuality(entry.name),
       audioFormat: files.every((file) => file.extension === '.m4b') ? 'm4b' : null,
@@ -243,6 +251,7 @@ interface PublicPlan {
   metadata: StagedRecording['metadata'];
   edition: Edition;
   torrentId?: number;
+  queued?: boolean;
 }
 
 export type PublicTorboxLookup = 'matched' | 'missing' | 'unavailable';
@@ -252,7 +261,7 @@ export class TorboxPublic {
   private readonly stop = new AbortController();
   private readonly preparing = new Map<string, Promise<PublicTorboxLookup>>();
 
-  private readonly submissions = new Map<string, Promise<number>>();
+  private readonly submissions = new Map<string, Promise<number | null>>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -338,7 +347,7 @@ export class TorboxPublic {
     return 'audiostream-' + createHash('sha256').update(JSON.stringify([absUrl, absLibraryId, id])).digest('hex');
   }
 
-  private ensureTorrent(scope: string, token: string, hash: string, signal: AbortSignal): Promise<number> {
+  private ensureTorrent(scope: string, token: string, hash: string, signal: AbortSignal): Promise<number | null> {
     const key = scope + hash;
     const existing = this.submissions.get(key);
     if (existing) return existing;
@@ -347,13 +356,26 @@ export class TorboxPublic {
     return submission;
   }
 
-  private async findOrAdd(token: string, hash: string, signal: AbortSignal): Promise<number> {
+  private async activeTorrent(token: string, hash: string, signal: AbortSignal): Promise<number | null> {
     const previous = (await this.client.list(token, signal, true)).map(object).filter((entry) =>
       entry?.hash === hash && number(entry.id));
     if (previous.length > 1) throw new Error('The public torrent has ambiguous account entries.');
     const found = previous[0];
     if (found && number(found.id)) return found.id;
-    const added = object(await this.client.createPublicTorrent(token, hash, signal));
+    return null;
+  }
+
+  private async findOrAdd(token: string, hash: string, signal: AbortSignal): Promise<number | null> {
+    const active = await this.activeTorrent(token, hash, signal);
+    if (active !== null) return active;
+    let added;
+    try {
+      added = object(await this.client.createPublicTorrent(token, hash, signal));
+    } catch (error) {
+      if (error instanceof TorrentAlreadyQueued) return null;
+      throw error;
+    }
+    if (number(added?.queued_id) || added?.queued === true) return null;
     if (added?.hash !== hash || !number(added.torrent_id)) {
       throw new Error('TorBox did not confirm the selected public torrent.');
     }
@@ -371,10 +393,39 @@ export class TorboxPublic {
       const signal = this.stop.signal;
       await new PublicProwlarr(this.settings(), signal).verifyIndexers(release.indexerId);
       if (scope !== this.scope()) throw new Error('The public source configuration changed.');
-      const torrentId = plan.torrentId ?? await this.ensureTorrent(scope, token, release.hash, signal);
+      let torrentId = plan.torrentId ?? (plan.queued ? null : await this.ensureTorrent(scope, token, release.hash, signal));
+      if (torrentId === null) {
+        this.db.prepare('UPDATE torbox_public_grabs SET plan = ? WHERE job_id = ? AND scope = ?')
+          .run(JSON.stringify({ ...plan, queued: true }), id, scope);
+        update({ status: 'downloading', progress: 0, message: 'Queued at TorBox. Waiting for a download slot…' });
+        let missing = 0;
+        let lookupFailures = 0;
+        while (torrentId === null) {
+          signal.throwIfAborted();
+          if (scope !== this.scope()) throw new Error('The public source configuration changed.');
+          // Queue IDs differ from active torrent IDs. Only the approved hash identifies both.
+          try {
+            if (await this.client.isQueued(token, release.hash, signal)) missing = 0;
+            else {
+              torrentId = await this.activeTorrent(token, release.hash, signal);
+              if (torrentId === null) missing++;
+            }
+            lookupFailures = 0;
+          } catch (error) {
+            signal.throwIfAborted();
+            if (++lookupFailures >= 4) throw error;
+          }
+          if (missing >= 4) {
+            this.db.prepare('UPDATE torbox_public_grabs SET plan = ? WHERE job_id = ? AND scope = ?')
+              .run(JSON.stringify({ ...plan, queued: false }), id, scope);
+            throw new AcquisitionError('The selected torrent left the TorBox queue without starting.');
+          }
+          if (torrentId === null) await delay(this.pollIntervalMs * 12, undefined, { signal });
+        }
+      }
       if (plan.torrentId === undefined) {
         this.db.prepare('UPDATE torbox_public_grabs SET plan = ? WHERE job_id = ? AND scope = ?')
-          .run(JSON.stringify({ ...plan, torrentId }), id, scope);
+          .run(JSON.stringify({ ...plan, queued: false, torrentId }), id, scope);
       }
 
       const deadline = Date.now() + 30 * 60_000;
@@ -393,7 +444,7 @@ export class TorboxPublic {
         if (raw.download_finished === true) {
           const entry = torrent(raw);
           const files = entry && orderedFiles(entry, edition);
-          if (!files) throw new Error('The public torrent did not provide a complete audiobook.');
+          if (!files) throw new AcquisitionError('The public torrent did not provide a complete audiobook.');
           waitingForTorrent = false;
           const recording: StagedRecording = {
             minutes: edition.minutes,
@@ -409,7 +460,7 @@ export class TorboxPublic {
         update({ status: 'downloading', progress, message: 'Downloading the public audiobook through TorBox…' });
         await delay(this.pollIntervalMs, undefined, { signal });
       }
-      throw new Error('TorBox has not completed the public audiobook.');
+      throw new AcquisitionError('TorBox has not completed the public audiobook.');
     }, (patch) => update(!waitingForTorrent && patch.status === 'downloading'
       ? { ...patch, status: 'processing', progress: 100 }
       : patch));

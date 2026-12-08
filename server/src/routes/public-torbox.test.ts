@@ -46,6 +46,7 @@ it.each([
   const audio = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=60', '-f', 'mp3', 'pipe:1']);
   let searches = 0;
   let additions = 0;
+  let queued = !cached && !betterAccount;
   let accountLookups = 0;
   let accountAvailable = false;
   let metadataAvailable = true;
@@ -95,7 +96,7 @@ it.each([
           return Response.json({ success: true, data: accountCopy });
         }
         accountLookups++;
-        expect([...url.searchParams.keys()]).toEqual(['offset', 'limit']);
+        expect([...url.searchParams.keys()]).toEqual(['offset', 'limit', 'files']);
         return Response.json({ success: true, data: accountAvailable ? [accountCopy] : [] });
       }
       remoteCalls++;
@@ -109,10 +110,15 @@ it.each([
       }
       expect(auth.get('authorization')).toBe('Bearer torbox-key');
       expect(auth.get('x-api-key')).toBeNull();
+      if (url.pathname.endsWith('/getqueued')) {
+        expect(url.searchParams.get('type')).toBe('torrent');
+        return Response.json({success:true, data:queued ? [{id:77,hash:release.infoHash}] : []});
+      }
       if (url.pathname.endsWith('/createtorrent')) {
         expect(init?.method).toBe('POST');
         expect([...init!.body as FormData]).toEqual([['magnet', 'magnet:?xt=urn:btih:' + release.infoHash]]);
         additions++;
+        if (queued) return Response.json({success:false,error:'DIFF_ISSUE',detail:'Download already queued.'}, {status:400});
         return Response.json({ success: true, data: { torrent_id: 32, hash: release.infoHash } });
       }
       expect(url.pathname).toBe('/v1/api/torrents/mylist');
@@ -204,9 +210,10 @@ it.each([
     expect(accountLookups).toBe(2);
     const read = async () => (await app!.inject({ url: '/api/jobs/' + id, headers })).json().job;
     if (!cached && !betterAccount) {
-      await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'downloading', progress: 50 }));
+      await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'downloading', message: expect.stringContaining('Queued at TorBox') }));
       expect(downloads).toBe(0);
       await app.close();
+      queued = false;
       app = await buildApp({ config, initialInstallationSettings: settings, grabPollIntervalMs: 20 });
       await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'downloading', progress: 50 }));
       expect(additions).toBe(1);

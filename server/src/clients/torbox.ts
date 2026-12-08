@@ -1,3 +1,4 @@
+import { AcquisitionError } from '../lib/acquisition-error.js';
 import type { ConfigurationSetting } from '../lib/installation-configuration.js';
 
 const origin = 'https://api.torbox.app/v1/api/torrents';
@@ -17,6 +18,8 @@ export const torboxApiKeySetting: ConfigurationSetting = {
   },
 };
 
+export class TorrentAlreadyQueued extends Error {}
+
 async function request(url: URL, signal: AbortSignal, token?: string, form?: FormData): Promise<unknown> {
   const response = await fetch(url, {
     ...(form && { method: 'POST', body: form }),
@@ -25,29 +28,33 @@ async function request(url: URL, signal: AbortSignal, token?: string, form?: For
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
   });
   if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error('TorBox account API is unavailable.');
+    if (form && response.status === 400) {
+      const error = await response.json().catch(() => null);
+      if (error?.error === 'DIFF_ISSUE' && /already queued/i.test(error.detail ?? '')) {
+        throw new TorrentAlreadyQueued('TorBox already queued this download.');
+      }
+    } else {
+      await response.body?.cancel();
+    }
+    throw new AcquisitionError('TorBox account API is unavailable.');
   }
   const envelope = await response.json() as { success?: boolean; data?: unknown };
-  if (envelope.success !== true) throw new Error('TorBox account API is unavailable.');
+  if (envelope.success !== true) throw new AcquisitionError('TorBox account API is unavailable.');
   return envelope.data;
 }
 
 export class TorboxClient {
   async list(token: string, signal: AbortSignal, fresh = false): Promise<unknown[]> {
-    // Fresh inventory is used only to find an existing public torrent by hash.
-    const pageSize = fresh ? 1000 : 100;
-    if (!fresh) signal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+    const pageSize = 1000;
     const torrents: unknown[] = [];
-    for (let offset = 0; offset < 10_000; offset += pageSize) {
+    for (let offset = 0; offset <= 10_000; offset += pageSize) {
       const url = new URL(origin + '/mylist');
       url.search = new URLSearchParams({ offset: String(offset), limit: String(pageSize) }).toString();
-      if (fresh) {
-        url.searchParams.set('bypass_cache', 'true');
-        url.searchParams.set('files', 'false');
-      }
+      if (fresh) url.searchParams.set('bypass_cache', 'true');
+      url.searchParams.set('files', 'false');
       const page = await request(url, signal, token);
       if (!Array.isArray(page) || page.length > pageSize) throw new Error('TorBox inventory could not be verified.');
+      if (offset + page.length > 10_000) break;
       torrents.push(...page);
       if (page.length < pageSize) return torrents;
     }
@@ -59,6 +66,17 @@ export class TorboxClient {
     url.searchParams.set('id', String(id));
     if (fresh) url.searchParams.set('bypass_cache', 'true');
     return request(url, signal, token);
+  }
+
+  async isQueued(token: string, hash: string, signal: AbortSignal): Promise<boolean> {
+    for (let offset = 0; ; offset += 1000) {
+      const url = new URL('../queued/getqueued', origin + '/');
+      url.search = new URLSearchParams({ type: 'torrent', bypass_cache: 'true', offset: String(offset), limit: '1000' }).toString();
+      const page = await request(url, signal, token);
+      if (!Array.isArray(page) || page.length > 1000) throw new Error('Invalid TorBox queue response.');
+      if (page.some(row => typeof row?.hash === 'string' && row.hash.toLowerCase() === hash)) return true;
+      if (page.length < 1000) return false;
+    }
   }
 
   createPublicTorrent(token: string, hash: string, signal: AbortSignal): Promise<unknown> {
@@ -78,7 +96,7 @@ export class TorboxClient {
     for (let redirects = 0; redirects <= 5; redirects++) {
       if (!url || url.protocol !== 'https:' || url.username || url.password || url.port ||
         !mediaDomains.some(domain => url?.hostname.endsWith('.' + domain)) || url.hostname === 'api.torbox.app') {
-        throw new Error('TorBox returned an unsupported media host.');
+        throw new AcquisitionError('TorBox returned an unsupported media host.');
       }
       const response = await fetch(url, { redirect: 'manual', signal });
       if (![301, 302, 303, 307, 308].includes(response.status)) return response;

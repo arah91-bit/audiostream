@@ -87,20 +87,24 @@ export class PublicProwlarr {
 
   async verifyIndexers(selected?: number): Promise<void> {
     if (selected !== undefined && !this.ids.includes(selected)) throw new Error('The public indexer is not approved.');
+    await this.verifyApprovedIndexers(selected === undefined ? this.ids : [selected]);
+  }
+
+  private async verifyApprovedIndexers(requiredEnabled: number[]): Promise<void> {
     const raw = await this.request('api/v1/indexer', 8000);
     if (!Array.isArray(raw)) throw new Error('Public Prowlarr returned invalid indexers.');
     const rows = raw.filter(isObject);
     for (const id of this.ids) {
       const matches = rows.filter((row) => row.id === id);
       if (matches.length !== 1 || matches[0].privacy !== 'public' || matches[0].protocol !== 'torrent' ||
-          matches[0].enable !== true) throw new Error('An approved indexer is no longer a public torrent indexer.');
+          (requiredEnabled.includes(id) && matches[0].enable !== true)) throw new Error('An approved indexer is no longer a public torrent indexer.');
     }
   }
 
   async search(query: string, permitted = (_id: number) => true): Promise<{ releases: PublicRelease[]; hasRejectedRows: boolean }> {
     const allowed = this.ids.filter(permitted);
-    if (!allowed.length) return {releases:[],hasRejectedRows:false};
-    await this.verifyIndexers();
+    if (!allowed.length) return { releases: [], hasRejectedRows: false };
+    await this.verifyApprovedIndexers(allowed);
     const params = new URLSearchParams({ query, type: 'search', categories: String(audiobookCategory) });
     for (const id of allowed) params.append('indexerIds', String(id));
     const raw = await this.request(`api/v1/search?${params}`, 90_000);

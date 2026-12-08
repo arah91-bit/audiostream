@@ -397,7 +397,7 @@ it('continues a clean personal and public miss through the exact Spokarr ASIN on
       if (url.pathname.endsWith('/indexer')) return Response.json([{ id: 4, enable: true, protocol: 'torrent', privacy: 'public' }]);
       return Response.json([]);
     }
-    expect(url.href).toBe('https://api.torbox.app/v1/api/torrents/mylist?offset=0&limit=100');
+    expect(url.href).toBe('https://api.torbox.app/v1/api/torrents/mylist?offset=0&limit=1000&files=false');
     expect([...new Headers(init?.headers)]).toEqual([['authorization', 'Bearer account-key']]);
     expect(init?.body).toBeUndefined();
     return Response.json({ success: true, data: [] });
