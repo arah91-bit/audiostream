@@ -1,3 +1,4 @@
+import { RecordingMismatch } from '../lib/acquisition-error.js';
 import { firstPassSeeders } from './public-prowlarr.js';
 import { ConfigurationError, connectionUrlSetting, type ConfigurationSetting,
   type InstallationConnection } from '../lib/installation-configuration.js';
@@ -128,7 +129,8 @@ export class PersonalProwlarr {
     if (response.status >= 300 && response.status < 400) {
       const magnet = response.headers.get('Location');
       if (isMagnet(magnet)) return magnet;
-      throw new Error('Personal Prowlarr returned an unsupported redirect.');
+      await response.body?.cancel();
+      throw new RecordingMismatch('The selected release requires an unsupported download redirect.');
     }
     if (!response.ok || !response.body) throw new Error('Personal release download failed.');
     const reader = response.body.getReader();

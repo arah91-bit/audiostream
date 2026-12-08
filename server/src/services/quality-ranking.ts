@@ -93,7 +93,10 @@ export function labeledReleaseQuality(title: string): RecordingQuality {
 export function releaseLanguageAllowed(profile: QualityProfile | undefined, release: string, title: string, spoken?: string | null) {
   if (!profile?.languageRanks) return true;
   const metadata = release.toLowerCase().replace(title.toLowerCase(),'');
-  const language = labeledReleaseQuality(metadata).language ?? spoken;
+  // The tracker's structured language field takes precedence over words in credits.
+  const tagged = /\[([a-z]{2,3})\s*\/\s*(?:mp3|m4b|flac)\]/i.exec(metadata)?.[1];
+  const language = tagged ? new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' }).of(tagged) :
+    labeledReleaseQuality(metadata).language ?? spoken;
   return narrationLanguage(profile,title,language).eligible;
 }
 

@@ -136,3 +136,11 @@ it('accepts free-text listener feedback, keeps the report admin-only and resolve
     expect((await app.inject({url,headers:headers('admin')})).json()).toEqual([]);
   } finally { await app.close(); }
 });
+
+it('uses the explicit release language even when an author surname is a language', async () => {
+  const { releaseLanguageAllowed } = await import('../services/quality-ranking.js');
+  const profile = { id: 'english', name: 'English', preferInstantPlayback: true, rules: [], languageRanks: { en: 1 } };
+  const label = 'The Witch Elm by Tana French';
+  expect(releaseLanguageAllowed(profile, label + ' [ENG / MP3]', 'The Witch Elm', 'English')).toBe(true);
+  expect(releaseLanguageAllowed(profile, label + ' [FRA / MP3]', 'The Witch Elm', 'English')).toBe(false);
+});

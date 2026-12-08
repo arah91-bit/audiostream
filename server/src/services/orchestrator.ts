@@ -424,7 +424,8 @@ export class GrabOrchestrator {
       if (current() && libraryItemId) this.emit(entry, { status: 'ready', progress: 100, message: null, libraryItemId });
     }, async (error) => {
       if (current()) await this.reportFailure(entry, {
-        ...entry.job, status: 'failed', message: error instanceof AcquisitionError ? error.message : 'A compatible local copy of the selected recording could not be imported.',
+        ...entry.job, status: 'failed', message: (error as NodeJS.ErrnoException)?.code === 'ESTALE' ? 'The library storage mount is stale. Reconnect it and retry the import.' :
+          error instanceof AcquisitionError ? error.message : 'A compatible local copy of the selected recording could not be imported.',
       });
     }).finally(() => { entry.running = false; });
     return job;
@@ -468,7 +469,7 @@ export class GrabOrchestrator {
         }
         if (!resumeRemote && fallback.alternate_route === 'spokarr' && job.asins.length === 1) {
           const remote = await this.spokarr.getBook(job.asins[0]).catch(() => null);
-          if (remote?.request && failedPartStatus(remote.request.status)) {
+          if (!remote?.request || failedPartStatus(remote.request.status)) {
             try { return await tryLocal(); } catch (cause) {
               if (!(cause instanceof NoCompatiblePersonalRelease || cause instanceof RecordingMismatch)) throw cause;
             }
