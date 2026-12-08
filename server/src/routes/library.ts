@@ -1,3 +1,4 @@
+import { audibleSeriesBooks } from '../clients/audible-series.js';
 import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import {
@@ -55,6 +56,7 @@ export function registerLibraryRoutes(
     return profile ? items.map((book) => rankBookEditions(book, profile)) : items;
   };
   const spokarrSearchCache = new TtlCache<SpokarrBook[]>();
+  const seriesCache = new TtlCache<SpokarrBook[]>(300000);
   const librarySearchCache = new TtlCache<AbsRawItem[]>();
 
   app.get('/api/home', { preHandler: requireAuth }, async (request) => {
@@ -157,13 +159,21 @@ export function registerLibraryRoutes(
       }
 
       const token = request.session!.absToken;
-      const [absRaw, spokarrRaw, progressMap] = await Promise.all([
+      const [absRaw, remote, catalog, progressMap] = await Promise.all([
         abs.searchLibrary(token, series).catch(() => []),
-        spokarr.search(series, 100).catch(() => []),
+        spokarr.search(series, 100).catch(() => null),
+        seriesCache.getOrLoad(series, () => audibleSeriesBooks(series)).catch(() => null),
         abs.getMeProgress(token).catch(() => new Map()),
       ]);
-
-      const filtered = filterSeriesCatalogInputs(series, spokarrRaw, absRaw);
+      const editions = new Map((remote ?? []).map(book => [book.asin, book]));
+      for (const book of catalog ?? []) {
+        const existing = editions.get(book.asin);
+        editions.set(book.asin, existing ? { ...existing, series: book.series } : book);
+      }
+      const filtered = filterSeriesCatalogInputs(series, [...editions.values()], absRaw);
+      if (catalog === null && !filtered.spokarr.length && !filtered.abs.length) {
+        return reply.code(503).send({ error: 'Series catalog temporarily unavailable' });
+      }
       const merged = mergeAndAnnotateCatalog(
         filtered.spokarr,
         filtered.abs,

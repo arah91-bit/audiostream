@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, onTestFinished, describe, expect, it, vi } from 'vitest';
 import type { SearchCatalogResponse } from '@audiostream/shared';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
@@ -307,7 +307,36 @@ describe('author and series catalog routes (app.inject)', () => {
     expect(wor.progress).toBeNull();
   });
 
+  it('loads the numbered series members when Spokarr is unavailable and the library is empty', async () => {
+    const config = makeTestConfig();
+    const series = 'The Primal Hunter';
+    const links = ['16', '2', '1'].map(sequence => ({
+      asin: 'B' + sequence.padStart(9, '0'), sequence, relationship_type: 'series', relationship_to_product: 'child',
+    }));
+    const fetchCatalog = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.searchParams.has('keywords')) return Response.json({ products: [
+        { series: [{ title: series, asin: 'B09MZKWFTB' }] },
+      ] });
+      if (url.pathname.endsWith('/B09MZKWFTB')) return Response.json({ product: { relationships: links } });
+      if (!url.searchParams.has('asins')) throw new Error('Unexpected catalog call');
+      return Response.json({ products: links.map(link => ({ asin: link.asin, title: series + ' ' + link.sequence,
+        content_delivery_type: 'MultiPartBook', authors: [{name: 'Zogarth'}] })) });
+    });
+    try {
+      const app = await buildApp({ config, db: openDatabase(':memory:'),
+        abs: {searchLibrary: async () => [], getMeProgress: async () => new Map()} as unknown as AbsClient,
+        spokarr: { search: async () => { throw new Error('Upstream unavailable'); } } as unknown as SpokarrClient });
+      apps.push(app);
+      const res = await app.inject({ url: '/api/series/The%20Primal%20Hunter', headers: { cookie: authCookie(config) } });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().items.map((book: {series: {seq:string}[]}) => book.series[0].seq)).toEqual(['1', '2', '16']);
+    } finally { fetchCatalog.mockRestore(); }
+  });
+
   it('GET /api/series/:title orders books by sequence number (#1, #2, #3, ...) and annotates inLibrary and completion status', async () => {
+    const publicCatalog = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ products: [] }));
+    onTestFinished(() => publicCatalog.mockRestore());
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
 
