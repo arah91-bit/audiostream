@@ -105,7 +105,7 @@ it.each([
         expect(url.searchParams.get('file_id')).toBe('1');
         expect(url.searchParams.get('token')).toBe('torbox-key');
         downloads++;
-        return Response.json({ success: true, data: 'https://cdn.torbox.app/audio' });
+        return Response.json({ success: true, data: 'https://nexus-309.snam.tb-cdn.io/audio' });
       }
       expect(auth.get('authorization')).toBe('Bearer torbox-key');
       expect(auth.get('x-api-key')).toBeNull();
@@ -120,7 +120,7 @@ it.each([
         progress: finishTorrent ? 1 : 0.5, files: [{ id: 1, size: audio.length, name: 'Book.mp3' }] };
       return Response.json({ success: true, data: url.searchParams.has('id') ? entry : additions ? [entry] : [] });
     }
-    if (url.hostname === 'cdn.torbox.app') {
+    if (url.hostname === 'nexus-309.snam.tb-cdn.io') {
       expect(auth.get('authorization')).toBeNull();
       return new Response(Uint8Array.from(audio), { headers: { 'Content-Length': String(audio.length) } });
     }

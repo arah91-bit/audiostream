@@ -2,6 +2,10 @@ import type { ConfigurationSetting } from '../lib/installation-configuration.js'
 
 const origin = 'https://api.torbox.app/v1/api/torrents';
 
+// TorBox publishes its download domains in its NextDNS support article.
+const mediaDomains = ['torbox.app', 'tb-cdn.cx', 'tb-cdn.io', 'tb-cdn.pw', 'tb-cdn.sh',
+  'tb-cdn.st', 'tb-cdn.to', 'tb-cdn.earth'];
+
 export const torboxApiKeySetting: ConfigurationSetting = {
   name: 'torboxApiKey',
   file: 'secrets.json',
@@ -73,7 +77,7 @@ export class TorboxClient {
     let url = typeof link === 'string' ? URL.parse(link) : null;
     for (let redirects = 0; redirects <= 5; redirects++) {
       if (!url || url.protocol !== 'https:' || url.username || url.password || url.port ||
-        !url.hostname.endsWith('.torbox.app') || url.hostname === 'api.torbox.app') {
+        !mediaDomains.some(domain => url?.hostname.endsWith('.' + domain)) || url.hostname === 'api.torbox.app') {
         throw new Error('TorBox returned an unsupported media host.');
       }
       const response = await fetch(url, { redirect: 'manual', signal });
