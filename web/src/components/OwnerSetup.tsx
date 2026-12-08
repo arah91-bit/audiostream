@@ -52,7 +52,7 @@ export function OwnerSetup() {
   }
 
   return (
-    <main className="mx-auto max-w-3xl px-5 pb-12 pt-8 sm:px-10 sm:pt-14">
+    <main className="mx-auto max-w-6xl px-5 pb-12 pt-8 sm:px-10 sm:pt-14">
       <header className="mb-10 flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-5">
         <InstallationVersion />
         <a className="text-sm text-[var(--text-secondary)] underline underline-offset-4" href="/">

@@ -1,3 +1,4 @@
+import { registerReports } from './routes/reports.js';
 import { GroupingCorrectionStore } from './db/grouping-correction-store.js';
 import { registerGroupingCorrectionRoutes } from './routes/grouping-corrections.js';
 import { GoogleBooksClient, googleBooksApiKeySetting } from './clients/google-books.js';
@@ -173,7 +174,7 @@ export async function buildApp(
       protocol: 'usenet' as const, config: config.sabnzbdImport, fields: sabnzbdConnection.fields,
       create: createSabnzbdAdapter,
     }] : []),
-  ], options.grabPollIntervalMs, () => qualityProfiles.active());
+  ], options.grabPollIntervalMs, id => qualityProfiles.forRoute(id));
   const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs);
   const multipart = config.multipart;
   const publisher = multipart && new MultipartPublisher(
@@ -191,11 +192,11 @@ export async function buildApp(
   );
   const torbox = config.torboxImport && new TorboxAccount(
     db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
-    () => qualityProfiles.active(),
+    id => qualityProfiles.forRoute(id),
   );
   const publicTorbox = config.torboxImport && new TorboxPublic(
     db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
-    options.grabPollIntervalMs, () => qualityProfiles.active(),
+    options.grabPollIntervalMs, id => qualityProfiles.forRoute(id),
   );
   const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
   const optionalCatalogs = [
@@ -243,7 +244,8 @@ export async function buildApp(
     },
     db,
     canAcquireSpokarr,
-    () => qualityProfiles.active(),
+    id => qualityProfiles.forRoute(id),
+    (id, title, routes) => qualityProfiles.assign(id, title, routes),
   );
   app.addHook('onReady', () => {
     for (const job of savedStore.pendingPersonalGrabs()) {
@@ -277,7 +279,8 @@ export async function buildApp(
   });
 
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
-  registerOwnerRoutes(app, ownerAccess, requireOwner);
+  registerReports(app, config, db, requireOwner, version);
+  registerOwnerRoutes(app, ownerAccess, requireOwner, db);
   registerGroupingCorrectionRoutes(app, requireOwner, groupingCorrections, abs, spokarr, optionalCatalogs,
     () => configuration.snapshot().absApiKey ?? '');
   registerRecordingRequestRoutes(
@@ -299,7 +302,7 @@ export async function buildApp(
   registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active(), groupingCorrections);
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
-  registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress);
+  registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress, db);
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config, reconcileProgress);
   registerQueueRoutes(app, queueStore, config);

@@ -21,7 +21,8 @@ it('shares the saved listener address with a pairing link and QR code', async ()
     }
   });
 
-  render(<OwnerSetup />);
+  window.history.replaceState(null, '', '/setup#library');
+  render(<OwnerSetup/>);
   const address = 'http://audiostream.local:5058/';
   await userEvent.type(await screen.findByRole('textbox', { name: 'Listener URL' }), address);
   await userEvent.click(screen.getByRole('button', { name: 'Save listener URL' }));
@@ -62,7 +63,8 @@ it('lets the owner retry, link and dismiss queued requests', async () => {
     }
   });
   const user = userEvent.setup();
-  render(<OwnerSetup />);
+  window.history.replaceState(null, '', '/setup#queue');
+  render(<OwnerSetup/>);
   await user.click(await screen.findByRole('button', { name: 'View requests' }));
   await user.click(await screen.findByRole('button', { name: 'Retry now for An audiobook' }));
   expect(await screen.findByText('No confident match ready to acquire. The request is still open.')).toBeInTheDocument();
@@ -100,7 +102,8 @@ it('lets the owner name a profile, reorder and disable rules, and set it active'
     }
   });
   const user = userEvent.setup();
-  render(<OwnerSetup />);
+  window.history.replaceState(null, '', '/setup#profiles');
+  render(<OwnerSetup/>);
   await user.click(await screen.findByRole('button', { name: 'New profile' }));
   const name = screen.getByRole('textbox', { name: 'Profile name' });
   await user.clear(name);
@@ -141,7 +144,8 @@ it('describes Hardcover audiobook search and lets the owner enable it with a sec
     }
   });
 
-  render(<OwnerSetup />);
+  window.history.replaceState(null, '', '/setup#sources');
+  render(<OwnerSetup/>);
   const user = userEvent.setup();
   const capability = await screen.findByText(/Adds editions with verified audiobook format to search/);
   expect(capability).toHaveTextContent('imports require a configured acquisition service');
@@ -177,7 +181,8 @@ it('explains the discovery requirement beside the secret Google Books API key', 
     }
   });
 
-  render(<OwnerSetup />);
+  window.history.replaceState(null, '', '/setup#sources');
+  render(<OwnerSetup/>);
   const user = userEvent.setup();
   const key = await screen.findByLabelText('Google Books API key');
   expect(key).toHaveAccessibleDescription(/Audiobook discovery requires another source/);
@@ -218,7 +223,8 @@ it('lets the owner compare titles and combine or separate recordings', async () 
   });
 
   const user = userEvent.setup();
-  render(<OwnerSetup />);
+  window.history.replaceState(null, '', '/setup#grouping');
+  render(<OwnerSetup/>);
   await user.type(await screen.findByRole('textbox', { name: 'Book title' }), 'North River');
   await user.type(screen.getByRole('textbox', { name: 'Compare with another title' }), 'Northern River');
   await user.click(screen.getByRole('button', { name: 'Search books' }));

@@ -1,4 +1,4 @@
-import { qualityRuleIds, type QualityProfiles } from '@audiostream/shared';
+import { rankedAudioFormats, qualityRuleIds, type QualityProfiles } from '@audiostream/shared';
 import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
 import type { QualityProfileStore } from '../db/quality-profile-store.js';
 
@@ -16,6 +16,9 @@ const body = {
           id: { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,80}$' },
           name: { type: 'string', minLength: 1, maxLength: 80 },
           preferInstantPlayback: { type: 'boolean' },
+          preferUnabridged: { type: 'boolean' },
+          formatPriorities: { type: 'object', additionalProperties: false,
+            properties: Object.fromEntries(rankedAudioFormats.map(format => [format, {type:'integer', minimum:1, maximum:50}])) },
           rules: {
             type: 'array', minItems: qualityRuleIds.length, maxItems: qualityRuleIds.length,
             items: {
@@ -39,11 +42,18 @@ export function registerQualityProfileRoutes(
   preHandler: preHandlerHookHandler,
 ): void {
   const url = '/api/owner/quality-profiles';
+  app.get('/api/owner/assigned-profiles', {preHandler}, async () => store.assignments());
+  app.put<{Params:{id:string}; Body:{profileId:string}}>('/api/owner/assigned-profiles/:id', {preHandler}, async (request,reply) => {
+    const profile = store.read().profiles.find(item => item.id === request.body?.profileId);
+    if (!profile) return reply.code(400).send({error:'Choose a saved profile.'});
+    if (!store.reassign(request.params.id,profile)) return reply.code(404).send({error:'Recording not found.'});
+    return {ok:true};
+  });
   app.get(url, { preHandler }, async () => store.read());
   app.put<{ Body: QualityProfiles }>(url, { preHandler, schema: { body } }, async (request, reply) => {
     const activeProfileId = request.body.activeProfileId;
-    const profiles = request.body.profiles.map(({ id, name, preferInstantPlayback, rules }) => ({
-      id, name: name.trim(), preferInstantPlayback,
+    const profiles = request.body.profiles.map(({ id, name, preferInstantPlayback, rules, preferUnabridged, formatPriorities }) => ({
+      id, name: name.trim(), preferInstantPlayback, preferUnabridged, formatPriorities,
       rules: rules.map(({ id, enabled }) => ({ id, enabled })),
     }));
     const ids = new Set(profiles.map(({ id }) => id));

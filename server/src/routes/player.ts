@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -71,9 +72,16 @@ export function registerPlayerRoutes(
   abs: AbsClient,
   config: AppConfig,
   savedStore: SavedStore | undefined,
-  reconcile: ReconcilePlaybackProgress
+  reconcile: ReconcilePlaybackProgress,
+  db: DatabaseSync
 ): void {
   const requireAuth = makeAuthGuard(config);
+
+  function recordListening(user: string, session: string, item: string, changedAt: number, seconds: number) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
+    db.prepare(`INSERT OR IGNORE INTO listening_events(user_id,session_id,item_id,changed_at,seconds,received_at)
+      VALUES(?,?,?,?,?,?)`).run(user, session, item, changedAt, seconds, Date.now());
+  }
 
   app.post<{ Params: { itemId: string }; Body: { supportedMimeTypes?: string[]; deferReadyAcknowledgement?: boolean } }>(
     '/api/player/:itemId/play',
@@ -143,7 +151,9 @@ export function registerPlayerRoutes(
           if (!libraryItemId || !Number.isSafeInteger(changedAt) || changedAt <= 0) {
             return reply.code(400).send({ error: 'Invalid playback change' });
           }
-          return { ok: true, ...await reconcile(session, libraryItemId, changedAt, { currentTime }, write) };
+          const result = await reconcile(session, libraryItemId, changedAt, { currentTime }, write);
+          if (result.applied) recordListening(session.user.id, request.params.sessionId, libraryItemId, changedAt, timeListened);
+          return { ok: true, ...result };
         }
         await write();
         return { ok: true };
@@ -181,6 +191,7 @@ export function registerPlayerRoutes(
           }
           finalized = true;
         });
+        if (result.applied) recordListening(session.user.id, sessionId, libraryItemId, changedAt, timeListened);
         if (!finalized) await abs.closeSession(session.absToken, sessionId);
         return { ok: true, ...result };
       } catch (err) {

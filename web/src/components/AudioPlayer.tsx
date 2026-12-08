@@ -1,3 +1,4 @@
+import { ReportProblem } from './Reports';
 import type HlsClient from 'hls.js';
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import {
@@ -1822,6 +1823,8 @@ export function AudioPlayer({
                 </PlayerSheet>
               )}
 
+
+          <ReportProblem key={session.libraryItemId} title={session.title} recording={session.libraryItemId} position={globalTime} />
               {playbackError && <p role="alert" className="text-sm text-[var(--text-secondary)]">{playbackError}</p>}
               {needsTapToPlay && (
                 <p role="status" className="mb-2 text-center text-xs text-[var(--text-secondary)]">Tap Play to start listening.</p>

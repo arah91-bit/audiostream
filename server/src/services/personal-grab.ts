@@ -1,3 +1,5 @@
+import { collectReleaseResults } from './collect-release-results.js';
+import { indexerPriorities } from '../db/indexer-priorities.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
@@ -66,7 +68,7 @@ export class PersonalGrab {
     private readonly settings: () => Settings,
     private readonly routes: PersonalDownloadRoute[],
     private readonly pollIntervalMs = 2500,
-    private readonly qualityProfile?: () => QualityProfile,
+    private readonly qualityProfile?: (id: string) => QualityProfile,
   ) {
     for (const route of routes) {
       this.publishers.set(route.protocol, new StagedAudioPublisher(route.config, settings, pollIntervalMs));
@@ -145,17 +147,18 @@ export class PersonalGrab {
     const query = [recording.metadata.title, ...recording.metadata.authors].join(' ');
     const routes = this.configuredRoutes(settings).filter(({ protocol }) => !stored.protocol || stored.protocol === protocol);
 
-    const searches = !stored.protocol ? await Promise.allSettled(routes.map(async (route) => {
+    const searches = !stored.protocol ? routes.map(async (route) => {
       const releases = await source.search(route.protocol, query);
       return releases.filter((release) => matchesLocalRelease(release.title, recording))
         .map((release) => ({ route, release }));
-    })) : [];
-    const choices = searches.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
-    const profile = this.qualityProfile?.();
-    const [preferred] = choices.sort((a, b) => profile
-      ? compareQuality(labeledReleaseQuality(a.release.title), labeledReleaseQuality(b.release.title), profile) : 0);
+    }) : [];
+    const priorities = indexerPriorities(this.db, 'personal');
+    const { choices, failed } = await collectReleaseResults(searches);
+    const profile = this.qualityProfile?.(id);
+    const [preferred] = choices.sort((a, b) => (profile
+      ? compareQuality(labeledReleaseQuality(a.release.title), labeledReleaseQuality(b.release.title), profile) : 0) || priorities(a.release.indexerId) - priorities(b.release.indexerId));
     if (routes.length && !stored.protocol && !preferred) {
-      if (searches.some((result) => result.status === 'rejected')) throw new Error('Personal release search failed.');
+      if (failed) throw new Error('Personal release search failed.');
       throw new NoCompatiblePersonalRelease();
     }
 

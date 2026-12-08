@@ -1,6 +1,8 @@
+import { rankedAudioFormats } from '@audiostream/shared';
 import type { CatalogBook, Edition, QualityProfile, QualityRuleId } from '@audiostream/shared';
 
 export interface RecordingQuality {
+  isUnabridged?: boolean;
   isGraphicAudio?: boolean;
   releaseDate?: string | null;
   bitrateKbps?: number | null;
@@ -21,6 +23,18 @@ const scores: Record<QualityRuleId, (recording: RecordingQuality) => number> = {
 };
 
 export function compareQuality(a: RecordingQuality, b: RecordingQuality, profile: QualityProfile): number {
+  if (profile.preferUnabridged && Boolean(a.isUnabridged) !== Boolean(b.isUnabridged)) {
+    return a.isUnabridged ? -1 : 1;
+  }
+  if (profile.formatPriorities) {
+    const priority = (recording: RecordingQuality) => {
+      const label = recording.audioFormat?.toLowerCase().trim().replace(/^\./, '');
+      const format = rankedAudioFormats.find(value => value === label) ?? 'unknown';
+      return profile.formatPriorities?.[format] ?? 25;
+    };
+    const difference = priority(a) - priority(b);
+    if (difference) return difference;
+  }
   for (const rule of profile.rules) {
     if (!rule.enabled) continue;
     const difference = scores[rule.id](b) - scores[rule.id](a);
@@ -33,8 +47,8 @@ export function compareQuality(a: RecordingQuality, b: RecordingQuality, profile
 /** Rank published release labels only after the recording match is established. */
 export function labeledReleaseQuality(title: string): RecordingQuality {
   const bitrate = /\b(\d{2,4})\s*(?:kbps|kbit(?:\/s)?)\b/i.exec(title);
-  const format = /\b(m4b|mp3|m4a|flac|aac|opus)\b/i.exec(title);
-  return { bitrateKbps: bitrate ? Number(bitrate[1]) : null, audioFormat: format?.[1] };
+  const format = /\b(m4b|mp3|m4a|flac|aac|opus|ogg|wav)\b/i.exec(title);
+  return { isUnabridged: /\bunabridged\b/i.test(title), bitrateKbps: bitrate ? Number(bitrate[1]) : null, audioFormat: format?.[1] };
 }
 
 export function missingEditionPart(edition: Edition): string | null {

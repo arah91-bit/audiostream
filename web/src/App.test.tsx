@@ -2065,7 +2065,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     await user.tab({ shift: true });
     expect(close).toHaveFocus();
     await user.tab({ shift: true });
-    expect(within(dialog).getByRole('button', { name: 'Narrator: Michael Kramer' })).toHaveFocus();
+    expect(within(dialog).getByRole('button', { name: 'Report a problem' })).toHaveFocus();
     await user.tab();
     expect(close).toHaveFocus();
 

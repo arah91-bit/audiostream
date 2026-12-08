@@ -1,3 +1,4 @@
+import { ReportProblem } from './Reports';
 import { CatalogAttribution } from './CatalogAttribution';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
@@ -829,6 +830,8 @@ export function BookDetailModal({
               </div>
             )}
           </dl>
+          <ReportProblem key={book.id} title={book.title} recording={selected.id ?? selected.libraryItemId ?? selected.primaryAsin ?? book.id} />
+
         </div>
       </div>
     </dialog>

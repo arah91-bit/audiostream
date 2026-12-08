@@ -76,9 +76,31 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+interface OwnerGrab {
+  id: string; title: string; status: string; message: string | null; updated: number;
+}
+
 export const api = {
+  submitReport: (body: {title: string; recording: string; position?: number; message: string}) =>
+    jsonFetch('/api/reports', { method: 'POST', body: JSON.stringify(body) }),
+  ownerReports: (signal?: AbortSignal) => jsonFetch<{
+    id: number; title: string; recording: string; position: number | null; message: string; version: string; created_at: number;
+  }[]>('/api/owner/reports', {signal}),
+  resolveReport: (id: number) => jsonFetch('/api/owner/reports/' + id, {method: 'PATCH'}),
+  indexerPriorities: (signal?: AbortSignal) => jsonFetch<{ route: string; id: number; priority: number }[]>('/api/owner/indexer-priorities', { signal }),
+  saveIndexerPriority: (route: string, id: number, priority: number) => jsonFetch('/api/owner/indexer-priorities', {
+    method: 'PUT', body: JSON.stringify({ route, id, priority }),
+  }),
+  ownerActivity: (signal: AbortSignal) =>
+    jsonFetch<{ stats: { listeners: number; books: number; seconds: number }; grabs: OwnerGrab[]; history: OwnerGrab[] }>('/api/owner/activity', { signal }),
   version: (signal: AbortSignal) =>
     jsonFetch<{ version: string }>('/api/version', { signal }),
+  assignedProfiles: (signal?: AbortSignal) => jsonFetch<{
+    id:string; title:string; assignedAt:number; profile:QualityProfiles['profiles'][number];
+  }[]>('/api/owner/assigned-profiles', {signal}),
+  assignProfile: (id:string, profileId:string) => jsonFetch('/api/owner/assigned-profiles/' + encodeURIComponent(id), {
+    method:'PUT', body: JSON.stringify({profileId}),
+  }),
   ownerQualityProfiles: (signal: AbortSignal) =>
     jsonFetch<QualityProfiles>('/api/owner/quality-profiles', { signal }),
   updateOwnerQualityProfiles: (profiles: QualityProfiles) =>

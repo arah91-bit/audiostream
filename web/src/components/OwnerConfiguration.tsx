@@ -1,3 +1,6 @@
+import { Reports } from './Reports';
+import { IndexerPriorities } from './IndexerPriorities';
+import { OwnerActivity } from './OwnerActivity';
 import { GoogleBooksConfiguration } from './GoogleBooksConfiguration';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ConfigurationView } from '@audiostream/shared';
@@ -22,7 +25,23 @@ const serviceNames: Record<string, string> = {
   sabnzbd: 'SABnzbd',
 };
 
+const sections = {
+  overview: 'Overview', queue: 'Queue', history: 'History', library: 'Library & pairing',
+  reports: 'Needs review', sources: 'Sources', profiles: 'Profiles', grouping: 'Book grouping', installation: 'Installation & notifications',
+};
+type Section = keyof typeof sections;
+function selectedSection(): Section {
+  const key = window.location.hash.slice(1);
+  return Object.hasOwn(sections, key) ? key as Section : 'overview';
+}
+
 export function OwnerConfiguration() {
+  const [section, setSection] = useState(selectedSection);
+  useEffect(() => {
+    const navigate = () => setSection(selectedSection());
+    window.addEventListener('hashchange', navigate);
+    return () => window.removeEventListener('hashchange', navigate);
+  }, []);
   const [configuration, setConfiguration] = useState<ConfigurationView | null>(null);
   const [draft, setDraft] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -72,7 +91,19 @@ export function OwnerConfiguration() {
   const candidateChecks = Object.entries(configuration?.candidateConnections ?? {});
 
   return (
-    <div className="mt-6 space-y-6">
+    <div className="mt-6 grid gap-8 md:grid-cols-[13rem_minmax(0,1fr)]">
+      <nav aria-label="Dashboard sections">
+        <select aria-label="Dashboard section" className="w-full rounded border bg-[var(--bg-surface)] p-3 md:hidden" value={section}
+          onChange={event => { window.location.hash = event.target.value; }}>
+          {Object.entries(sections).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+        <div className="sticky top-4 hidden space-y-1 md:block">
+          {Object.entries(sections).map(([key, label]) => <a key={key} href={`#${key}`}
+            aria-current={section === key ? 'page' : undefined}
+            className="block rounded px-3 py-2 aria-[current=page]:bg-[var(--bg-surface)] aria-[current=page]:font-bold">{label}</a>)}
+        </div>
+      </nav>
+      <div className="min-w-0 space-y-6">
       {refreshError && <p role="alert">AudioStream could not load the current configuration. Retrying…</p>}
       {!configuration && !refreshError && <p role="status">Loading configuration…</p>}
       {diagnostic && (
@@ -95,6 +126,9 @@ export function OwnerConfiguration() {
           )}
         </div>
       )}
+      {configuration && (section === 'overview' || section === 'queue' || section === 'history') && <OwnerActivity section={section} />}
+      {configuration && section === 'reports' && <Reports />}
+      <div hidden={section !== 'library'} className="space-y-6">
       {configuration && (
         <section aria-labelledby="listener-access" className="space-y-5">
           <h2 id="listener-access" className="listening-title text-2xl">Listener access</h2>
@@ -154,6 +188,9 @@ export function OwnerConfiguration() {
         </section>
       )}
       {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      </div>
+      <div hidden={section !== 'sources'} className="space-y-6">
+      {configuration && section === 'sources' && <IndexerPriorities />}
       {configuration && <SpokarrConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <PersonalTorrentConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <AudiobookDbConfiguration configuration={configuration} onSaved={setConfiguration} />}
@@ -162,11 +199,20 @@ export function OwnerConfiguration() {
       {configuration && <HardcoverConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <LibrivoxConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <SabnzbdConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      </div>
+      <div hidden={section !== 'installation'} className="space-y-6">
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
+      </div>
+      <div hidden={section !== 'profiles'} className="space-y-6">
       {configuration && <QualityProfileConfiguration />}
+      </div>
+      <div hidden={section !== 'queue'} className="space-y-6">
       {configuration && <OwnerRecordingRequests />}
+      </div>
+      <div hidden={section !== 'grouping'} className="space-y-6">
       {configuration && <OwnerBookGrouping />}
-      {configuration && (
+      </div>
+      {configuration && section === 'overview' && (
         <footer className="space-y-3 border-t border-[var(--border-subtle)] pt-5">
           <p id="setup-readiness" role="status" className="text-sm text-[var(--text-secondary)]">
             {configuration.ready ? 'Setup ready' : 'Verify Audiobookshelf and Spokarr to continue.'}
@@ -182,6 +228,7 @@ export function OwnerConfiguration() {
           </button>
         </footer>
       )}
+      </div>
     </div>
   );
 }

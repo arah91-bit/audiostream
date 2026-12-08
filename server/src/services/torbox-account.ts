@@ -1,3 +1,4 @@
+import { indexerPriorities } from '../db/indexer-priorities.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
@@ -118,7 +119,7 @@ export class TorboxAccount {
     private readonly db: DatabaseSync,
     private readonly publisher: StagedAudioPublisher,
     private readonly settings: () => Readonly<Record<string, string>>,
-    private readonly qualityProfile?: () => QualityProfile,
+    private readonly qualityProfile?: (id: string) => QualityProfile,
   ) {}
 
   isConfigured(): boolean {
@@ -170,7 +171,7 @@ export class TorboxAccount {
       const files = orderedFiles(entry, edition);
       return files ? [{ entry, files }] : [];
     });
-    const profile = this.qualityProfile?.();
+    const profile = this.qualityProfile?.(id);
     const quality = ({ entry, files }: typeof matching[number]) => ({
       ...labeledReleaseQuality(entry.name),
       audioFormat: files.every((file) => file.extension === '.m4b') ? 'm4b' : null,
@@ -258,7 +259,7 @@ export class TorboxPublic {
     private readonly publisher: StagedAudioPublisher,
     private readonly settings: () => Readonly<Record<string, string>>,
     private readonly pollIntervalMs = 2500,
-    private readonly qualityProfile?: () => QualityProfile,
+    private readonly qualityProfile?: (id: string) => QualityProfile,
   ) {}
 
   isConfigured(): boolean {
@@ -297,10 +298,11 @@ export class TorboxPublic {
     if (!query || query.length > 512) return 'unavailable';
     const { releases, hasRejectedRows } = await new PublicProwlarr(this.settings(), this.stop.signal).search(query);
     const matching = new Map(releases.filter((row) => matches(row.title, book, edition)).map((row) => [row.hash, row]));
-    const profile = this.qualityProfile?.();
+    const profile = this.qualityProfile?.(id);
+    const priorities = indexerPriorities(this.db, 'public');
     const choices = [...matching.values()];
-    const compare = (a: PublicRelease, b: PublicRelease) => profile
-      ? compareQuality(labeledReleaseQuality(a.title), labeledReleaseQuality(b.title), profile) : 0;
+    const compare = (a: PublicRelease, b: PublicRelease) => (profile
+      ? compareQuality(labeledReleaseQuality(a.title), labeledReleaseQuality(b.title), profile) : 0) || priorities(a.indexerId) - priorities(b.indexerId);
     const [release, runnerUp] = choices.sort(compare);
     if (scope !== this.scope() || (runnerUp && compare(release, runnerUp) === 0)) return 'unavailable';
     if (!release) return hasRejectedRows ? 'unavailable' : 'missing';

@@ -190,7 +190,8 @@ export class GrabOrchestrator {
     private readonly loadVerifiedAsinRecording?: (title: string, asins: string[]) => Promise<DiscoveryCandidate | null>,
     private readonly db?: DatabaseSync,
     private readonly canAcquireSpokarr?: () => boolean,
-    private readonly qualityProfile?: () => QualityProfile,
+    private readonly qualityProfile?: (id: string) => QualityProfile,
+    private readonly assignProfile?: (id: string, title: string, routes: string[]) => void,
   ) {}
 
   close(): void {
@@ -610,7 +611,7 @@ export class GrabOrchestrator {
     if (publicScope !== publicClient?.scope() || accountScope !== account?.scope()) return 'unavailable';
     const publicQuality = lookup === 'matched' ? publicClient!.releaseQuality(publicId) : null;
     const accountQuality = accountMatched ? account!.releaseQuality(accountId) : null;
-    const profile = this.qualityProfile?.();
+    const profile = this.qualityProfile?.(accountId);
     const comparable = profile && publicQuality && accountQuality && {
       ...profile,
       rules: profile.rules.filter(({ id }) =>
@@ -750,6 +751,8 @@ export class GrabOrchestrator {
     verified: DiscoveryCandidate | null,
     options: PersonalGrabOptions,
   ): Promise<GrabJob | null> {
+    const profileId = personalGrabId({asins, source});
+    this.assignProfile?.(profileId, title, [profileId, torboxGrabId(asins, source), torboxGrabId(asins, source, true)]);
     if (source?.provider === 'librivox') {
       return this.canAcquireLibrivox() ? this.startLibrivoxGrab(source, title, options) : null;
     }

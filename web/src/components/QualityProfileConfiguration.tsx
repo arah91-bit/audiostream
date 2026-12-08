@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { qualityRuleIds, type QualityProfile, type QualityProfiles, type QualityRuleId } from '@audiostream/shared';
+import { rankedAudioFormats, qualityRuleIds, type QualityProfile, type QualityProfiles, type QualityRuleId } from '@audiostream/shared';
 import { api } from '../api';
 
 const ruleNames: Record<QualityRuleId, string> = {
@@ -56,6 +56,24 @@ export function QualityProfileConfiguration() {
     setNotice('');
   }
 
+  const [assignments, setAssignments] = useState<Awaited<ReturnType<typeof api.assignedProfiles>>>();
+  async function showAssignments() {
+    try { setAssignments(await api.assignedProfiles()); }
+    catch { setError('Could not load assigned profiles.'); }
+  }
+
+  function duplicate() {
+    if (!draft || !selected) return;
+    const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
+    const names = new Set(draft.profiles.map(profile => profile.name.toLowerCase()));
+    let number = 1;
+    let name: string;
+    do { name = selected.name.slice(0, 64) + ' copy ' + number++; } while (names.has(name.toLowerCase()));
+    setDraft({ ...draft, profiles: [...draft.profiles, { ...selected, id, name }] });
+    setEditingId(id);
+    setNotice('');
+  }
+
   function moveRule(index: number, direction: -1 | 1) {
     if (!selected) return;
     const rules = [...selected.rules];
@@ -103,6 +121,11 @@ export function QualityProfileConfiguration() {
                 </select>
               </label>
               <button type="button" className={`${fieldClass} self-end`} disabled={draft.profiles.length >= 50} onClick={addProfile}>New profile</button>
+              <button type="button" className={fieldClass} disabled={draft.profiles.length >= 50} onClick={duplicate}>Duplicate profile</button>
+              <button type="button" className={fieldClass} disabled={editingId === draft.activeProfileId} onClick={() => {
+                setDraft({ ...draft, profiles: draft.profiles.filter(profile => profile.id !== editingId) });
+                setEditingId(draft.activeProfileId); setNotice('');
+              }}>Remove inactive profile</button>
             </div>
             <label className="grid max-w-sm gap-1 text-sm">
               Profile name
@@ -114,6 +137,20 @@ export function QualityProfileConfiguration() {
                 onChange={(event) => editProfile({ preferInstantPlayback: event.currentTarget.checked })} />
               Prefer instant playback
             </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={Boolean(selected.preferUnabridged)}
+                onChange={event => editProfile({ preferUnabridged: event.target.checked })} />
+              Prefer unabridged narration
+            </label>
+            <details><summary>Audio format priorities</summary>
+              <p className="my-2 text-sm">Lower numbers rank first. Equal numbers use the ordered rules below.</p>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{rankedAudioFormats.map(format =>
+                <label className="grid text-sm" key={format}>{format.toUpperCase()}
+                  <input className={fieldClass} type="number" required min={1} max={50}
+                    value={selected.formatPriorities?.[format] ?? 25}
+                    onChange={event => editProfile({ formatPriorities: { ...selected.formatPriorities, [format]: event.target.valueAsNumber || 0 } })} />
+                </label>)}</div>
+            </details>
             <div className="space-y-2">
               <h3 className="text-sm font-semibold">Rules in priority order</h3>
               <ol className="max-w-lg space-y-1">
@@ -142,6 +179,17 @@ export function QualityProfileConfiguration() {
           </fieldset>
         </form>
       )}
+      <button type="button" className={fieldClass} onClick={() => void showAssignments()}>View recording assignments</button>
+      {assignments?.length === 0 && <p>No recordings have an assigned profile yet.</p>}
+      {assignments?.map(item => <details key={item.id}>
+        <summary>{item.title} · {item.profile.name} · {new Date(item.assignedAt).toLocaleDateString()}</summary>
+        <pre className="overflow-auto">{JSON.stringify(item.profile, null, 2)}</pre>
+        <button className={fieldClass} disabled={!selected || saving} onClick={async () => {
+          if (!selected || !window.confirm('Apply the saved version of ' + selected.name + ' to ' + item.title + '?')) return;
+          try { await api.assignProfile(item.id, selected.id); await showAssignments(); }
+          catch { setError('Could not apply the saved profile. Save your profile edits first.'); }
+        }}>Apply saved {selected?.name} profile</button>
+      </details>)}
       {notice && <p role="status" className="text-sm">{notice}</p>}
       {error && <p role="alert" className="break-words text-sm">{error}</p>}
     </section>

@@ -17,7 +17,12 @@ export type CatalogRecordingSource =
 export const qualityRuleIds = ['graphicAudio', 'newest', 'bitrate', 'm4b'] as const;
 export type QualityRuleId = (typeof qualityRuleIds)[number];
 
+export const rankedAudioFormats = ['m4b','mp3','m4a','flac','ogg','opus','aac','wav','unknown'] as const;
+export type RankedAudioFormat = typeof rankedAudioFormats[number];
+
 export interface QualityProfile {
+  formatPriorities?: Partial<Record<RankedAudioFormat, number>>;
+  preferUnabridged?: boolean;
   id: string;
   name: string;
   preferInstantPlayback: boolean;

@@ -19,6 +19,29 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec('PRAGMA foreign_keys = ON;');
 
   db.exec(`
+    CREATE TABLE IF NOT EXISTS listening_events (
+      user_id TEXT NOT NULL, session_id TEXT NOT NULL, changed_at INTEGER NOT NULL,
+      item_id TEXT NOT NULL, seconds REAL NOT NULL, received_at INTEGER NOT NULL,
+      PRIMARY KEY(user_id,session_id,changed_at)
+    );
+    CREATE INDEX IF NOT EXISTS listening_events_received ON listening_events(received_at);
+    CREATE TABLE IF NOT EXISTS acquisition_history (
+      id TEXT NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL, message TEXT, updated INTEGER NOT NULL,
+      PRIMARY KEY(id,status)
+    );
+
+    CREATE TABLE IF NOT EXISTS listener_reports (
+      id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL, recording TEXT NOT NULL,
+      position REAL, message TEXT NOT NULL, version TEXT NOT NULL, created_at INTEGER NOT NULL,
+      resolved_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS indexer_priorities (
+      route TEXT NOT NULL CHECK(route IN ('public','personal')),
+      indexer_id INTEGER NOT NULL CHECK(indexer_id > 0),
+      priority INTEGER NOT NULL CHECK(priority BETWEEN 1 AND 50),
+      PRIMARY KEY(route,indexer_id)
+    );
+
     CREATE TABLE IF NOT EXISTS playback_changes (
       user_id TEXT NOT NULL,
       item_id TEXT NOT NULL,
@@ -199,5 +222,17 @@ export function openDatabase(dbPath: string): DatabaseSync {
   `);
 
   migrateCatalogIdentities(db);
+  const terminal = "json_extract(grab_job_json, '$.status') IN ('ready','failed')";
+  const select = `SELECT grab_job_id,json_extract(grab_job_json,'$.status'),
+    COALESCE(json_extract(grab_job_json,'$.title'),''),json_extract(grab_job_json,'$.message'),updated_at
+    FROM saved_books WHERE grab_job_id IS NOT NULL AND json_valid(grab_job_json) AND ${terminal}
+    AND NOT EXISTS (SELECT 1 FROM acquisition_history h WHERE h.id=saved_books.grab_job_id
+      AND h.status=json_extract(saved_books.grab_job_json,'$.status'))`;
+  db.exec(`INSERT OR IGNORE INTO acquisition_history ${select}`);
+  for (const operation of ['INSERT', 'UPDATE OF grab_job_json']) {
+    const trigger = operation.startsWith('UPDATE') ? 'update' : 'insert';
+    db.exec(`CREATE TRIGGER IF NOT EXISTS history_on_${trigger} AFTER ${operation} ON saved_books
+      BEGIN INSERT OR IGNORE INTO acquisition_history ${select} AND user_id=NEW.user_id AND book_id=NEW.book_id; END`);
+  }
   return db;
 }
