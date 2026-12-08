@@ -204,7 +204,7 @@ export class StagedAudioPublisher {
         const file = `${String(number).padStart(6, '0')}${source.extension}`;
         update({ status: 'downloading', progress: Math.floor(100 * index / recording.files.length),
           message: `Downloading audio file ${number} of ${recording.files.length}…` });
-        const { duration, chapters, credits, tagged, tags } = await this.transfer(source, draft, file, number, recording.verifyNarrators ? recording.metadata.narrators : undefined);
+        const { duration, chapters, credits, tagged, tags } = await this.transfer(source, draft, file, number, recording.verifyNarrators ? recording.metadata.narrators : undefined, recording.metadata.authors);
         const disc = /^(\d+)\s*[-/]\s*(\d+)$/.exec(tags.title ?? '');
         const album = (tags.album ?? '').replace(/^\[[^\]]+\]\s*/, '');
         numberedAlbum &&= normalizeKey(album) === normalizeKey(recording.metadata.title) &&
@@ -271,7 +271,7 @@ export class StagedAudioPublisher {
     });
   }
 
-  private async transfer(source: StagedAudioFile, draft: string, file: string, number: number, narrators?: string[]) {
+  private async transfer(source: StagedAudioFile, draft: string, file: string, number: number, narrators: string[] | undefined, authors: string[]) {
     const signal = AbortSignal.any([this.stop.signal, AbortSignal.timeout(30 * 60_000)]);
     if (!Number.isSafeInteger(source.bytes) || source.bytes <= 0 || source.bytes > 8 * 1024 ** 3) {
       throw new Error('Invalid audio file size.');
@@ -297,7 +297,7 @@ export class StagedAudioPublisher {
     const probe = ['-v', 'error', '-protocol_whitelist', 'file', '-of', 'json'];
     const demuxer = demuxers[source.extension];
     const { stdout } = await run('ffprobe', [
-      ...probe, '-f', demuxer, '-show_chapters', '-show_entries', 'format=duration:format_tags=album,title,narrator,performer,composer,artist,comment:stream=index:stream_disposition=attached_pic', input,
+      ...probe, '-f', demuxer, '-show_chapters', '-show_entries', 'format=duration:format_tags=album,title,narrator,performer,composer,artist,album_artist,comment:stream=index:stream_disposition=attached_pic', input,
     ], { signal });
     const media = JSON.parse(stdout) as {
       format: { duration: string; tags?: Record<string, string> };
@@ -307,7 +307,9 @@ export class StagedAudioPublisher {
     const tags = Object.fromEntries(Object.entries(media.format.tags ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
     const split = (value?: string) => (value ?? '').split(/[;,]/).map(name => name.trim()).filter(Boolean);
     const explicit = tags.narrator || tags.performer || /(?:^|\n)(?:narrated|read) by:\s*([^\r\n]+)/i.exec(tags.comment ?? '')?.[1];
-    const tagged = explicit ? split(explicit) : [...split(tags.composer), ...split(tags.artist)];
+    const writerNames = new Set(authors.map(normalizeKey));
+    const tagged = explicit ? split(explicit) : [...split(tags.composer), ...split(tags.album_artist), ...split(tags.artist)]
+      .filter(name => !writerNames.has(normalizeKey(name)));
     const embedded = tagged.map(normalizeKey);
     const credits = explicit ? split(explicit) : (narrators ?? []).filter(name => embedded.includes(normalizeKey(name)));
     const artwork = media.streams?.find(stream => stream.disposition?.attached_pic === 1);
