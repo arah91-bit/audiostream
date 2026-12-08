@@ -231,6 +231,27 @@ describe('GrabJob recovery', () => {
     expect((await app.inject({ url: '/api/owner/recording-requests', headers: bobHeaders })).statusCode).toBe(401);
   });
 
+  it('clears only the requesting listener’s history and shows an explicitly requested title again', async () => {
+    const { app } = await setup('downloading');
+    const bobHeaders = { cookie: SESSION_COOKIE_NAME + '=' + sealSession({
+      absToken: 'bob-token', user: { id: 'bob-id', username: 'bob', type: 'user' },
+    }, config.sessionSecret) };
+    const submit = (listener: typeof headers) => app.inject({
+      method: 'POST', url: '/api/recording-requests', headers: listener, payload: { title, author: 'Elizabeth Moon' },
+    });
+    const id = (await submit(headers)).json().request.id;
+    expect((await submit(bobHeaders)).json().request.id).toBe(id);
+    const clear = { method: 'POST' as const, url: '/api/saved/recording-requests/clear', payload: { requestIds: [id] } };
+    expect((await app.inject(clear)).statusCode).toBe(401);
+    expect((await app.inject({ ...clear, headers })).statusCode).toBe(200);
+    const entry = async (listener: typeof headers) => (await app.inject({ url: '/api/saved', headers: listener })).json().items[0].recordingRequest;
+    expect((await entry(headers)).hidden).toBe(true);
+    expect((await entry(bobHeaders)).hidden).toBeUndefined();
+    expect((await app.inject({ url: '/api/owner/recording-requests', headers: ownerHeaders })).json().requests[0].id).toBe(id);
+    await submit(headers);
+    expect((await entry(headers)).hidden).toBeUndefined();
+  });
+
   it('links an existing request while verifying the item for each requester on Saved refresh', async () => {
     const { app, library } = await setup('downloading');
     const bobHeaders = { cookie: SESSION_COOKIE_NAME + '=' + sealSession({

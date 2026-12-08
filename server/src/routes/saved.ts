@@ -23,6 +23,16 @@ export function registerSavedRoutes(
     return { items: await recordingRequests.refreshSaved(userId, request.session!.absToken, orchestrator) };
   });
 
+  app.post<{ Body: { requestIds: string[] } }>('/api/saved/recording-requests/clear', {
+    preHandler: requireAuth,
+    schema: { body: { type: 'object', required: ['requestIds'], properties: {
+      requestIds: { type: 'array', items: { type: 'string', maxLength: 128 } },
+    } } },
+  }, async (request) => {
+    store.hideRecordingRequests(request.session!.user.id, request.body.requestIds);
+    return { ok: true };
+  });
+
   app.post<{ Body: { book?: unknown } }>(
     '/api/saved',
     { preHandler: requireAuth },

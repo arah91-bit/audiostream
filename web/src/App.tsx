@@ -2271,6 +2271,12 @@ function ListenerApp({
             onSelectBook={setSelectedBook}
             onPlayLibraryItem={(id, preferDownload) => void playLibraryItem(id, null, { preferDownload })}
             onToggleSave={(b) => void handleToggleSave(b)}
+            onClearRecordingRequests={async (ids) => {
+              await api.clearRecordingRequests(ids);
+              const cleared = new Set(ids);
+              setSavedItems(items => items.map(item => item.recordingRequest && cleared.has(item.recordingRequest.id)
+                ? { ...item, recordingRequest: { ...item.recordingRequest, hidden: true } } : item));
+            }}
             onDismissGrab={(item, job) => void handleDismissSavedGrab(item, job)}
             onSelectQueueItem={handleSelectQueueItem}
             onReorderQueue={(next) => void handleReorderQueue(next)}

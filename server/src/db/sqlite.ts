@@ -224,6 +224,9 @@ export function openDatabase(dbPath: string): DatabaseSync {
     );
   `);
 
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('saved_recording_requests') WHERE name='hidden'").get()) {
+    db.exec('ALTER TABLE saved_recording_requests ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+  }
   if (!db.prepare("SELECT 1 FROM pragma_table_info('personal_grabs') WHERE name='verify_narrators'").get()) {
     db.exec('ALTER TABLE personal_grabs ADD COLUMN verify_narrators INTEGER NOT NULL DEFAULT 0');
   }

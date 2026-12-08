@@ -388,6 +388,8 @@ export class RecordingRequests {
       const book = missingBook(request.id, input);
       bookId = previous ? String(previous.book_id) : book.id;
       if (!previous) this.savePlaceholder(userId, book, request.id, now);
+      else this.db.prepare('UPDATE saved_recording_requests SET hidden=0 WHERE user_id=? AND book_id=?')
+        .run(userId, bookId);
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -488,7 +490,8 @@ export class RecordingRequests {
     this.db.prepare(
       `INSERT INTO saved_recording_requests (user_id, book_id, request_id)
        VALUES (?, ?, ?)
-       ON CONFLICT(user_id, book_id) DO UPDATE SET request_id = excluded.request_id`
+       ON CONFLICT(user_id, book_id) DO UPDATE SET request_id = excluded.request_id,
+         hidden = CASE WHEN request_id = excluded.request_id THEN hidden ELSE 0 END`
     ).run(userId, bookId, requestId);
   }
 

@@ -14,6 +14,7 @@ interface SavedBookRow {
   saved_at: number;
   updated_at: number;
   bookmark_updated_at: number | null;
+  hidden: number | null;
   request_id: string | null;
   performance: string | null;
   delivery_status: RecordingRequestDelivery | null;
@@ -32,6 +33,7 @@ function rowToSavedBook(row: SavedBookRow): SavedBook {
     ...(row.request_id && row.delivery_status ? {
       recordingRequest: {
         id: row.request_id,
+        ...(row.hidden && { hidden: true }),
         performance: row.performance ?? '',
         deliveryStatus: row.delivery_status,
       },
@@ -43,7 +45,7 @@ function rowToSavedBook(row: SavedBookRow): SavedBook {
 }
 
 const savedBookSelection = `
-  SELECT saved_books.*, bookmark_updated_at, request_id, performance, delivery_status
+  SELECT saved_books.*, bookmark_updated_at, request_id, hidden, performance, delivery_status
   FROM saved_books
   LEFT JOIN saved_bookmark_actions USING (user_id, book_id)
   LEFT JOIN saved_recording_requests USING (user_id, book_id)
@@ -64,6 +66,12 @@ export class SavedStore {
     );
     const rows = stmt.all(userId) as unknown as SavedBookRow[];
     return rows.map(rowToSavedBook);
+  }
+
+  hideRecordingRequests(userId: string, requestIds: string[]): void {
+    this.db.prepare(`UPDATE saved_recording_requests SET hidden = 1
+      WHERE user_id = ? AND request_id IN (SELECT value FROM json_each(?))`)
+      .run(userId, JSON.stringify(requestIds));
   }
 
   get(userId: string, bookId: string): SavedBook | null {

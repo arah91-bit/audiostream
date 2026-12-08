@@ -29,6 +29,7 @@ interface SavedViewProps {
   onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
   onPlayLibraryItem: (itemId: string, preferDownload?: boolean) => void;
   onToggleSave: (book: CatalogBook) => void;
+  onClearRecordingRequests?: (ids: string[]) => Promise<void>;
   onDismissGrab: (item: SavedBook, job: GrabJob) => void;
   onSelectQueueItem?: (item: PlayQueueItem, launcher: HTMLButtonElement) => void;
   onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
@@ -92,12 +93,15 @@ export function SavedView({
   onPlayLibraryItem,
   onToggleSave,
   onDismissGrab,
+  onClearRecordingRequests,
   onSelectQueueItem,
   onReorderQueue,
   onRemoveFromQueue,
   onClearQueue,
   onRemoveDownload,
 }: SavedViewProps) {
+  const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState('');
   const [shellReady, setShellReady] = useState(false);
 
   useEffect(() => {
@@ -128,8 +132,8 @@ export function SavedView({
   }, []);
 
   const grabItems = items.filter((item) => item.unstartedGrab !== null);
-  const requestedItems = items.filter((item) => item.recordingRequest && !item.unstartedGrab);
-  const bookmarkedItems = items.filter((item) => item.isBookmarked && (!item.recordingRequest || item.unstartedGrab));
+  const requestedItems = items.filter((item) => item.recordingRequest && !item.recordingRequest.hidden && !item.unstartedGrab);
+  const bookmarkedItems = items.filter((item) => item.isBookmarked && (!item.recordingRequest || item.recordingRequest.hidden || item.unstartedGrab));
 
   return (
     <div className="space-y-8">
@@ -234,9 +238,23 @@ export function SavedView({
 
       {requestedItems.length > 0 && (
         <section className="space-y-3" aria-label="Recording requests">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            Recording requests
-          </h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)]">Recording requests</h2>
+            {onClearRecordingRequests && <button type="button" disabled={clearing} aria-label="Clear recording requests"
+              className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs font-semibold"
+              onClick={async () => {
+                setClearing(true);
+                setClearError('');
+                try {
+                  await onClearRecordingRequests(requestedItems.flatMap(item => item.recordingRequest?.id ?? []));
+                } catch {
+                  setClearError('Could not clear recording requests. Please try again.');
+                } finally {
+                  setClearing(false);
+                }
+              }}>{clearing ? 'Clearing…' : 'Clear'}</button>}
+          </div>
+          {clearError && <p role="alert">{clearError}</p>}
           <ul className="space-y-2.5">
             {requestedItems.map(({ id, book, recordingRequest }) => (
               <li key={id} className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">

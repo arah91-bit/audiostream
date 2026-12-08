@@ -444,6 +444,7 @@ export interface SavedBook {
   isBookmarked: boolean;
   unstartedGrab: GrabJob | null;
   recordingRequest?: Pick<RecordingRequest, 'id' | 'performance' | 'deliveryStatus'> & {
+    hidden?: boolean;
     status?: 'open' | 'closed' | 'fulfilled' | 'unavailable';
   };
   bookmarkUpdatedAt?: number;

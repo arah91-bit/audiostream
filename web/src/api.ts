@@ -236,6 +236,8 @@ export const api = {
       `/api/saved/${encodeURIComponent(bookId)}/imports/${encodeURIComponent(jobId)}/ready-notice`,
       { method: 'POST', body: JSON.stringify({ started }), keepalive: started },
     ),
+  clearRecordingRequests: (requestIds: string[]) =>
+    jsonFetch<{ ok: true }>('/api/saved/recording-requests/clear', { method: 'POST', body: JSON.stringify({ requestIds }) }),
   dismissSavedGrab: (bookId: string, jobId: string) =>
     jsonFetch<{ ok: boolean }>(
       `/api/saved/${encodeURIComponent(bookId)}/imports/${encodeURIComponent(jobId)}`,
