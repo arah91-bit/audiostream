@@ -1,3 +1,4 @@
+import { withLibraryStorage } from './library-storage.js';
 import { AcquisitionError, RecordingMismatch } from '../lib/acquisition-error.js';
 import { collectReleaseResults } from './collect-release-results.js';
 import { searchSelection, indexerPriorities } from '../db/indexer-priorities.js';
@@ -164,7 +165,7 @@ export class PersonalGrab {
     const key = `${id}:${scope}`;
     const existing = this.pending.get(key);
     if (existing) return existing;
-    const operation = this.tryReleases(id, scope, update).finally(() => this.pending.delete(key));
+    const operation = withLibraryStorage(this.stop.signal, update, () => this.tryReleases(id, scope, update)).finally(() => this.pending.delete(key));
     this.pending.set(key, operation);
     return operation;
   }

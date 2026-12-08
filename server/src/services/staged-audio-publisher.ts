@@ -1,3 +1,4 @@
+import { withLibraryStorage } from './library-storage.js';
 import { matchesThroughFinalChapter } from '../clients/audnexus.js';
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { normalizeKey } from './grouping.js';
@@ -97,7 +98,7 @@ export class StagedAudioPublisher {
   acquire(key: string, plan: () => Promise<StagedRecording>, update: Update): Promise<string> {
     const existing = this.pending.get(key);
     if (existing) return existing;
-    const operation = this.publish(key, plan, update).finally(() => this.pending.delete(key));
+    const operation = withLibraryStorage(this.stop.signal, update, () => this.publish(key, plan, update)).finally(() => this.pending.delete(key));
     this.pending.set(key, operation);
     return operation;
   }

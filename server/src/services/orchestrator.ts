@@ -21,6 +21,9 @@ import { isPersonalGrab, NoCompatiblePersonalRelease, personalGrabId, type Perso
 const isTorboxGrab = (job: GrabJob) => /^grab-torbox-(?:public-)?[a-f0-9]{64}$/.test(job.id);
 const isPublicTorboxGrab = (id: string) => id.startsWith('grab-torbox-public-');
 
+const wrongBookMessage = 'The downloader selected a different book. No matching copy was imported.';
+class WrongBook extends RecordingMismatch {}
+
 const LEGACY_GRAB_TIMEOUT_MESSAGE =
   'This download is taking longer than expected. It will finish in the background.';
 
@@ -451,6 +454,34 @@ export class GrabOrchestrator {
       if (item && current()) this.db!.prepare('UPDATE personal_grab_fallbacks SET alternate_route=NULL, alternate_scope=NULL WHERE job_id=? AND scope=?').run(job.id, scope);
       return item;
     };
+    const trySpokarr = async (alternateScope: string, resume: boolean) => {
+      try {
+        return await this.runAlternateSpokarr(entry, 'spokarr', alternateScope, update, current, resume);
+      } catch (error) {
+        if (!(error instanceof WrongBook) || !fallback || !current()) throw error;
+        entry.running = true;
+        update({ status: 'searching', progress: 0, message: 'Wrong book returned. Checking other sources…' });
+        try {
+          const local = await this.personal!.run(job.id, scope, update);
+          this.db!.prepare('UPDATE personal_grab_fallbacks SET alternate_route=NULL, alternate_scope=NULL WHERE job_id=? AND scope=?').run(job.id, scope);
+          return local;
+        } catch (localError) {
+          if (!(localError instanceof NoCompatiblePersonalRelease || localError instanceof RecordingMismatch)) throw localError;
+        }
+        const published = await tryPublishedWork();
+        if (published) return published;
+        if (fallback.cloud_allowed) {
+          const other = await this.prepareTorboxRoute(JSON.parse(fallback.recording), job.asins, job.source);
+          if (other && other !== 'unavailable' && current()) {
+            this.db!.prepare('UPDATE personal_grab_fallbacks SET alternate_route=?, alternate_scope=? WHERE job_id=? AND scope=?')
+              .run(isPublicTorboxGrab(other.id) ? 'public' : 'account', other.scope, job.id, scope);
+            return other.client.acquire(other.id, update);
+          }
+          if (other === 'unavailable') throw new AcquisitionError('The downloader returned a different book and the alternative search could not finish.');
+        }
+        throw new AcquisitionError('The downloader returned a different book. Other enabled sources found no compatible copy.');
+      }
+    };
     if (fallback?.alternate_scope) {
       const recovered = await this.personal?.recoverCompleted(job.id, scope, update);
       if (recovered && current()) {
@@ -480,6 +511,7 @@ export class GrabOrchestrator {
             }
           }
         }
+        if (fallback.alternate_route === 'spokarr') return trySpokarr(fallback.alternate_scope, resumeRemote);
         return this.runAlternateSpokarr(entry, fallback.alternate_route, fallback.alternate_scope, update, current, resumeRemote);
       }
       const alternateId = torboxGrabId(job.asins, job.source, fallback.alternate_route === 'public');
@@ -540,7 +572,7 @@ export class GrabOrchestrator {
           throw new AcquisitionError('No available source could supply this audiobook.');
         }
         select('spokarr', spokarrScope);
-        return this.runAlternateSpokarr(entry, 'spokarr', spokarrScope, update, current, false);
+        return trySpokarr(spokarrScope, false);
       }
       if (!this.manual?.prepare(job.id, spokarrScope, candidate)) throw error;
       select('manual', spokarrScope);
@@ -574,6 +606,7 @@ export class GrabOrchestrator {
       fallbackAuthors: entry.authors, absToken: entry.absToken,
     });
     if (!current() || this.manual?.scope() !== scope) return null;
+    if (snapshot?.job.message === wrongBookMessage) throw new WrongBook(wrongBookMessage);
     if (snapshot && snapshot.job.status !== 'failed') {
       entry.tracking = snapshot.tracking;
       entry.authors = snapshot.authors;
@@ -1127,7 +1160,7 @@ export class GrabOrchestrator {
       const listed = normalizeKey(releaseWork[1]);
       const expected = normalizeKey(title);
       if (expected && listed !== expected && !listed.startsWith(expected) && !expected.startsWith(listed)) {
-        return snapshot('failed', 0, 'The downloader selected a different book. No matching copy was imported.');
+        return snapshot('failed', 0, wrongBookMessage);
       }
     }
 
@@ -1314,6 +1347,7 @@ export class GrabOrchestrator {
           entry.authors = snapshot.authors;
           entry.tracking = snapshot.tracking;
           if (snapshot.job.status === 'failed') {
+            if (entry.personalScope && snapshot.job.message === wrongBookMessage) throw new WrongBook(wrongBookMessage);
             await this.reportFailure(entry, snapshot.job);
             return;
           }
@@ -1329,6 +1363,7 @@ export class GrabOrchestrator {
       }
     } catch (cause) {
       if (this.closed) return;
+      if (cause instanceof WrongBook) throw cause;
       // The remote submission can finish after the client loses its response.
       // Reconcile the exact recording before marking an accepted request failed.
       if (submitRequests && !(cause instanceof SpokarrHttpError && [401, 403].includes(cause.status))) {

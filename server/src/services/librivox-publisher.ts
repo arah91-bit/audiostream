@@ -1,3 +1,4 @@
+import { withLibraryStorage } from './library-storage.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
@@ -93,7 +94,7 @@ export class LibrivoxPublisher {
   }
 
   acquire(recordingId: string, update: Update): Promise<string> {
-    const operation = this.publish(recordingId, update);
+    const operation = withLibraryStorage(this.stop.signal, update, () => this.publish(recordingId, update));
     this.pending.add(operation);
     const remove = () => this.pending.delete(operation);
     void operation.then(remove, (error: unknown) => {
@@ -105,6 +106,10 @@ export class LibrivoxPublisher {
 
   async acquireWork(id: string, candidate: DiscoveryCandidate, update: Update): Promise<string | null> {
     if (!this.isConfigured()) return null;
+    return withLibraryStorage(this.stop.signal, update, () => this.publishWork(id, candidate, update));
+  }
+
+  private async publishWork(id: string, candidate: DiscoveryCandidate, update: Update) {
     const signal = this.stop.signal;
     if (await this.readPublication(this.publicationName(id), id)) return this.publish(id, update);
     const settings = this.settings();
