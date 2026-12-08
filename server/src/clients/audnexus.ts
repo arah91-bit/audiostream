@@ -146,6 +146,22 @@ export async function matchesThroughFinalChapter(settings: Readonly<Record<strin
     /^opening credits$/i.test(data.chapters[0]?.title ?? '');
   if (!mergedIntro && data.chapters.length !== chapters.length + 1) return false;
   const credits = data.chapters.at(-1);
+  // Disc and digital editions can differ by a longer passage in one chapter.
+  // Require both credit boundaries and a matching duration for every other chapter.
+  if (mergedIntro && chapters.length >= 10 && /^(?:end|closing) credits$/i.test(credits?.title ?? '') &&
+      seconds > data.runtimeLengthMs / 1000 && seconds <= data.runtimeLengthMs / 1000 * 1.01) {
+    let longer = 0;
+    const complete = chapters.every(({ start, end }, index) => {
+      const expected = data.chapters[index + 1];
+      const first = index === 0 ? 0 : expected.startOffsetMs;
+      const last = index === chapters.length - 1 ? data.runtimeLengthMs : expected.startOffsetMs + expected.lengthMs;
+      const delta = (end - start) - (last - first) / 1000;
+      if (delta > 15) longer++;
+      return Number.isFinite(delta) && last > first && delta >= -15 && delta <= 300 &&
+        Math.abs(start - (index ? chapters[index - 1].end : 0)) <= 1;
+    });
+    if (complete && longer === 1 && Math.abs(chapters.at(-1)!.end - seconds) <= 1) return true;
+  }
   if (!credits || !/^(?:end|closing) credits$/i.test(credits.title) || !Number.isFinite(credits.startOffsetMs) ||
       seconds * 1000 < credits.startOffsetMs || seconds * 1000 > data.runtimeLengthMs) return false;
   return chapters.every((chapter, index) => {

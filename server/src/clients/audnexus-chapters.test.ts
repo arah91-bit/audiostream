@@ -29,3 +29,19 @@ it('supports opening credits folded into the first story chapter', async () => {
     asin, 425, [{ start: 0, end: 200 }, { start: 200, end: 300 }, { start: 300, end: 425 }],
     new AbortController().signal)).toBe(true);
 });
+
+it('accepts one longer chapter only with a complete matching sequence and a bounded total runtime', async () => {
+  const asin = 'B012345678';
+  const labels = ['Opening Credits', ...Array.from({length: 10}, (_, i) => 'Chapter ' + (i + 1)), 'End Credits'];
+  vi.stubGlobal('fetch', async () => Response.json({ asin, isAccurate: true, runtimeLengthMs: 12000000,
+    chapters: labels.map((title, i) => ({title, lengthMs: 1000000, startOffsetMs: i * 1000000})) }));
+  const verify = (durations: number[]) => {
+    let time = 0;
+    const chapters = durations.map(duration => { const start = time; time += duration; return { start, end: time }; });
+    return matchesThroughFinalChapter({ audnexusEnabled: 'true', audnexusUrl: 'https://catalog.test' },
+      asin, time, chapters, new AbortController().signal);
+  };
+  expect(await verify([2000,1000,1090,1000,1000,1000,1000,1000,1000,2000])).toBe(true);
+  expect(await verify([2000,1000,1090,960,1000,1000,1000,1000,1000,2000])).toBe(false);
+  expect(await verify([2000,1000,1090,1000,1000,1000,1000,1000,1000,2040])).toBe(false);
+});
