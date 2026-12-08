@@ -1,3 +1,4 @@
+import { editionCover } from '../clients/edition-cover.js';
 import { AcquisitionError } from '../lib/acquisition-error.js';
 import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
@@ -206,6 +207,11 @@ export class StagedAudioPublisher {
         throw new AcquisitionError('The audio duration does not match the selected recording.');
       }
       update({ status: 'processing', progress: 100, message: 'Publishing the verified recording…' });
+      const coverPath = path.join(draft, 'cover.jpg');
+      if (recording.metadata.asin && !await stat(coverPath).catch(absent)) {
+        const image = await editionCover(recording.metadata.asin, signal).catch(() => null);
+        if (image) await writeFile(coverPath, image);
+      }
       await writeFile(path.join(draft, 'metadata.json'), JSON.stringify({
         ...recording.metadata, chapters: publication.chapters,
       }));
@@ -241,12 +247,25 @@ export class StagedAudioPublisher {
     const probe = ['-v', 'error', '-protocol_whitelist', 'file', '-of', 'json'];
     const demuxer = demuxers[source.extension];
     const { stdout } = await run('ffprobe', [
-      ...probe, '-f', demuxer, '-show_chapters', '-show_entries', 'format=duration', input,
+      ...probe, '-f', demuxer, '-show_chapters', '-show_entries', 'format=duration:stream=index:stream_disposition=attached_pic', input,
     ], { signal });
     const media = JSON.parse(stdout) as {
       format: { duration: string };
+      streams?: { index: number; disposition?: {attached_pic?: number} }[];
       chapters?: { start_time: string; end_time: string; tags?: { title?: string } }[];
     };
+    const artwork = media.streams?.find(stream => stream.disposition?.attached_pic === 1);
+    if (artwork && !await stat(path.join(draft, 'cover.jpg')).catch(absent)) {
+      const coverPath = path.join(draft, 'cover.jpg');
+      try {
+        await run('ffmpeg', ['-nostdin', '-v', 'error', '-protocol_whitelist', 'file', '-f', demuxer,
+          '-i', input, '-map', '0:' + artwork.index, '-frames:v', '1', '-vf',
+          'scale=1000:1000:force_original_aspect_ratio=decrease', coverPath], {signal});
+      } catch {
+        await unlink(coverPath).catch(absent);
+        signal.throwIfAborted();
+      }
+    }
     await run('ffmpeg', [
       '-nostdin', '-v', 'error', '-xerror', '-protocol_whitelist', 'file', '-f', demuxer, '-i', input,
       '-map', '0:a:0', '-c', 'copy', '-map_chapters', '-1', '-map_metadata', '-1',

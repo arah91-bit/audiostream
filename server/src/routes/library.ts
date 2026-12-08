@@ -1,6 +1,6 @@
 import { groupDiscoveryBooks } from '../services/discovery-grouping.js';
 import { normalizeKey } from '../services/grouping.js';
-import { audibleSeriesBooks } from '../clients/audible-series.js';
+import { audibleAuthorBooks, audibleSeriesBooks } from '../clients/audible-series.js';
 import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import {
@@ -59,6 +59,7 @@ export function registerLibraryRoutes(
     return profile ? items.map((book) => rankBookEditions(book, profile)) : items;
   };
   const spokarrSearchCache = new TtlCache<SpokarrBook[]>();
+  const authorCache = new TtlCache<SpokarrBook[]>(300000);
   const seriesCache = new TtlCache<SpokarrBook[]>(300000);
   const librarySearchCache = new TtlCache<AbsRawItem[]>();
 
@@ -136,18 +137,21 @@ export function registerLibraryRoutes(
       }
 
       const token = request.session!.absToken;
-      const [absRaw, spokarrRaw, progressMap] = await Promise.all([
-        abs.searchLibrary(token, author).catch(() => []),
-        spokarr.search(author, 100).catch(() => []),
+      const [absRaw, spokarrRaw, publicBooks, additional, progressMap] = await Promise.all([
+        abs.searchLibrary(token, author, true).catch(() => null),
+        spokarr.search(author, 100).catch(() => null),
+        authorCache.getOrLoad(author, () => audibleAuthorBooks(author)).catch(() => null),
+        searchOptionalCatalogs(optionalCatalogs, author),
         abs.getMeProgress(token).catch(() => new Map()),
       ]);
-
-      const filtered = filterAuthorCatalogInputs(author, spokarrRaw, absRaw);
-      const items = mergeAndAnnotateCatalog(
-        filtered.spokarr,
-        filtered.abs,
-        progressMap
-      );
+      const editions = new Map([...(publicBooks ?? []), ...(spokarrRaw ?? [])].map(b => [b.asin,b]));
+      const filtered = filterAuthorCatalogInputs(author, [...editions.values()], absRaw ?? []);
+      const base = mergeAndAnnotateCatalog(filtered.spokarr, filtered.abs, progressMap);
+      const extras = additional.filter(({book}) => book.authors.some(a => normalizeKey(a) === normalizeKey(author)));
+      const items = extras.length ? groupDiscoveryBooks([...base.map(book => ({book})), ...extras], groupingCorrections) : base;
+      if (!items.length && publicBooks === null && spokarrRaw === null) {
+        return reply.code(503).send({error:'Author catalog temporarily unavailable'});
+      }
       return { author, items: rank(items) };
     }
   );

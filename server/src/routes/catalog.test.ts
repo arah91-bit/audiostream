@@ -200,6 +200,8 @@ describe('author and series catalog routes (app.inject)', () => {
   });
 
   it('GET /api/authors/:name requires auth and aggregates owned + unowned books with inLibrary and completion status', async () => {
+    const catalog = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({products: []}));
+    onTestFinished(() => catalog.mockRestore());
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
 

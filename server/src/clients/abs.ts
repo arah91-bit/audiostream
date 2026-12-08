@@ -351,7 +351,7 @@ export class AbsClient {
     };
   }
 
-  async searchLibrary(token: string, query: string): Promise<AbsRawItem[]> {
+  async searchLibrary(token: string, query: string, includeAuthorItems = false): Promise<AbsRawItem[]> {
     const res = await fetch(
       `${this.baseUrl}/api/libraries/${this.libraryId}/search?q=${encodeURIComponent(query)}&limit=25`,
       { headers: this.headers(token) }
@@ -359,8 +359,19 @@ export class AbsClient {
     if (!res.ok) return [];
     const data = (await res.json()) as {
       book?: { libraryItem: AbsRawItem }[];
+      authors?: { id: string; name: string }[];
     };
-    return (data.book ?? []).map((b) => b.libraryItem).filter(Boolean);
+    const books = (data.book ?? []).map(b => b.libraryItem).filter(Boolean);
+    if (!includeAuthorItems) return books;
+    const authors = (data.authors ?? []).filter(a => normalizeKey(a.name) === normalizeKey(query));
+    const groups = await Promise.all(authors.map(async author => {
+      const response = await fetch(this.baseUrl + '/api/authors/' + encodeURIComponent(author.id) + '?include=items',
+        { headers: this.headers(token) });
+      if (!response.ok) return [];
+      const { libraryItems = [] } = await response.json() as {libraryItems?: AbsRawItem[]};
+      return libraryItems;
+    }));
+    return [...new Map([...books, ...groups.flat()].map(book => [book.id, book])).values()];
   }
 
   /**
