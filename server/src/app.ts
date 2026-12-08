@@ -43,6 +43,7 @@ import { registerOwnerRoutes } from './routes/owner.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBookmarkRoutes } from './routes/bookmarks.js';
 import { registerBrowseRoutes } from './routes/browse.js';
+import { bilingualTitle } from './clients/open-library.js';
 import { languageAlternatives } from './services/language-alternatives.js';
 import { registerJobRoutes } from './routes/jobs.js';
 import { registerLibraryRoutes } from './routes/library.js';
@@ -308,7 +309,7 @@ export async function buildApp(
     new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections, () => configuration.snapshot().seriesMetadataSources);
   registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active(), groupingCorrections);
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, hardcover,
-    (original, id, ready) => languageAlternatives(original, qualityProfiles.forRoute(id), searchRecordings, ready));
+    (original, id, ready) => languageAlternatives(original, qualityProfiles.forRoute(id), searchRecordings, ready, bilingualTitle));
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
   registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress, db);
   registerPreferencesRoutes(app, preferencesStore, config);

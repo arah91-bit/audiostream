@@ -5,7 +5,8 @@ import { narrationLanguage } from './narration-language.js';
 import { compareQuality, missingEditionPart } from './quality-ranking.js';
 
 export async function languageAlternatives(original: DiscoveryCandidate, profile: QualityProfile,
-  search: (title: string) => Promise<DiscoveryCandidate[]>, alreadyReady: (edition: Edition) => boolean) {
+  search: (title: string) => Promise<DiscoveryCandidate[]>, alreadyReady: (edition: Edition) => boolean,
+  translatedTitle?: (title: string, authors: string[]) => Promise<string | null>) {
   const { book } = original;
   const authorKey = (names: string[]) => names.map(normalizeKey).sort().join('|');
   if (!book.authors.length) return [];
@@ -23,7 +24,7 @@ export async function languageAlternatives(original: DiscoveryCandidate, profile
   const titles = new Set([title, ...(linked ? [normalizeKey(linked.title)] : [])]);
   const candidates = linked && normalizeKey(linked.title) !== title ? first.concat(await search(linked.title)) : first;
   const originalWork = book.defaultEdition.sources?.find(isWorkRecording);
-  return candidates.filter(row => {
+  const eligible = (rows: DiscoveryCandidate[]) => rows.filter(row => {
     const authors = authorKey(row.book.authors);
     if (authors !== authorKey(book.authors) && (!linked || authors !== authorKey(linked.authors))) return false;
     if (!titles.has(normalizeKey(row.book.title))) return false;
@@ -42,4 +43,10 @@ export async function languageAlternatives(original: DiscoveryCandidate, profile
       Number(!!b.book.defaultEdition.minutes) - Number(!!a.book.defaultEdition.minutes) ||
       compareQuality(a.book.defaultEdition, b.book.defaultEdition, profile);
   });
+  const matches = eligible(candidates);
+  if (matches.length || linked || !translatedTitle) return matches;
+  const alias = await translatedTitle(book.title, book.authors).catch(() => null);
+  if (!alias) return [];
+  titles.add(normalizeKey(alias));
+  return eligible(await search(alias));
 }
