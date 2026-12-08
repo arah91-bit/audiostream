@@ -152,7 +152,9 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       });
     });
 
-  it('recovers from Spokarr 409 already_requested and streams terminal ready state over SSE', async () => {
+  it.each(['conflict', 'in-flight'])('reconciles an accepted Spokarr request after %s and streams ready', async (scenario) => {
+    let submitted = false;
+    let inspected = false;
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
 
@@ -165,11 +167,18 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
         });
       }
       if (url.endsWith('/api/requests') && init?.method === 'POST') {
+        submitted = true;
+        if (scenario === 'in-flight') throw new Error('Submission timed out');
         return new Response(JSON.stringify({ error: 'already_requested' }), {
           status: 409,
         });
       }
       if (url.endsWith('/api/book/B0GTRMZS3D')) {
+        if (scenario === 'in-flight' && submitted && !inspected) {
+          inspected = true;
+          return Response.json({ asin: 'B0GTRMZS3D', title: 'A Conspiracy of Charming Monsters',
+            request: { id: 'req-holly', asin: 'B0GTRMZS3D' } });
+        }
         return new Response(
           JSON.stringify({
             asin: 'B0GTRMZS3D',

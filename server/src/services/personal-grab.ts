@@ -211,8 +211,8 @@ export class PersonalGrab {
     const candidate = this.db.prepare("SELECT json_extract(recording, '$.book.subtitle') AS subtitle FROM personal_grab_fallbacks WHERE job_id = ? AND scope = ?").get(id, scope);
     const subtitle = typeof candidate?.subtitle === 'string' ? candidate.subtitle : undefined;
     const rejected = new Set<string>(JSON.parse(stored.rejected_releases));
-    const query = recording.metadata.authors.length > 1 && subtitle
-      ? [recording.metadata.title, subtitle].join(' ')
+    const query = recording.metadata.authors.length > 1
+      ? [recording.metadata.title, subtitle].filter(Boolean).join(' ')
       : [releaseSearchTitle(recording.metadata.title), ...recording.metadata.authors].join(' ');
     const routes = this.configuredRoutes(settings).filter(({ protocol }) => !stored.protocol || stored.protocol === protocol);
 

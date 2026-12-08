@@ -177,7 +177,14 @@ export async function buildApp(
     hardcover,
     librivox,
   ];
-  const alternateRecordings = (title: string) => searchOptionalCatalogs(optionalCatalogs, title);
+  const searchRecordings = async (title: string) => {
+    const [spokarrItems, additional] = await Promise.all([
+      spokarr.search(title, 50).catch(() => []),
+      searchOptionalCatalogs(optionalCatalogs, title),
+    ]);
+    return [...spokarrDiscoveryCandidates(spokarrItems), ...additional];
+  };
+
   const personal = new PersonalGrab(db, absSettings, [
     ...(config.personalTorrentImport ? [{
       protocol: 'torrent' as const, config: config.personalTorrentImport, fields: personalTorrentConnection.fields,
@@ -187,7 +194,7 @@ export async function buildApp(
       protocol: 'usenet' as const, config: config.sabnzbdImport, fields: sabnzbdConnection.fields,
       create: createSabnzbdAdapter,
     }] : []),
-  ], options.grabPollIntervalMs, id => qualityProfiles.forRoute(id), alternateRecordings);
+  ], options.grabPollIntervalMs, id => qualityProfiles.forRoute(id), searchRecordings);
   const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs);
   const multipart = config.multipart;
   const publisher = multipart && new MultipartPublisher(
@@ -203,11 +210,11 @@ export async function buildApp(
     (error) => app.log.warn({ err: error }, 'LibriVox publication failed'),
   );
   const torbox = config.torboxImport && new TorboxAccount(
-    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs, alternateRecordings), absSettings,
+    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs, searchRecordings), absSettings,
     id => qualityProfiles.forRoute(id),
   );
   const publicTorbox = config.torboxImport && new TorboxPublic(
-    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs, alternateRecordings), absSettings,
+    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs, searchRecordings), absSettings,
     options.grabPollIntervalMs, id => qualityProfiles.forRoute(id),
   );
   const orchestrator = new GrabOrchestrator(
@@ -289,13 +296,6 @@ export async function buildApp(
   registerOwnerRoutes(app, ownerAccess, requireOwner, db, absSettings);
   registerGroupingCorrectionRoutes(app, requireOwner, groupingCorrections, abs, spokarr, optionalCatalogs,
     () => configuration.snapshot().absApiKey ?? '');
-  const searchRecordings = async (title: string) => {
-    const [spokarrItems, additional] = await Promise.all([
-      spokarr.search(title, 50).catch(() => []),
-      searchOptionalCatalogs(optionalCatalogs, title),
-    ]);
-    return [...spokarrDiscoveryCandidates(spokarrItems), ...additional];
-  };
   registerRecordingRequestRoutes(
     app, recordingRequests, config, requireOwner, orchestrator,
     searchRecordings,

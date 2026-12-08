@@ -20,3 +20,12 @@ it('requires a matching subtitle and multiple known credits for a partial anthol
   expect(matchesUncreditedListing(hit, book, 'Another subtitle')).toBe(false);
   expect(matchesUncreditedListing(hit.replace('Author Three', 'Other Writer'), book, 'Stories')).toBe(false);
 });
+
+it('matches an omitted definite article and a long anthology with abbreviated credits', () => {
+  expect(matchesUncreditedListing('Demon of Unrest: A Saga by Erik Larson [ENG / M4B]',
+    recording('The Demon of Unrest', ['Erik Larson']), 'A Saga')).toBe(true);
+  const authors = ['A One', 'B Two', 'C Three', 'D Four', 'E Five', 'F Six'];
+  const book = recording('An Anthology', authors);
+  expect(matchesUncreditedListing('An Anthology by B Two, C Three, D Four, E Five, F Six [ENG / MP3]', book)).toBe(true);
+  expect(matchesUncreditedListing('An Anthology by A One, D Four [ENG / MP3]', book)).toBe(false);
+});

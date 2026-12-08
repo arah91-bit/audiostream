@@ -231,19 +231,22 @@ export class StagedAudioPublisher {
         const candidates = recording.verifyNarrators && this.alternateRecordings
           ? await this.alternateRecordings(metadata.title) : [];
         const spoken = languageCode(metadata.language);
-        const alternate = candidates.filter(({ book }) => normalizeKey(book.title) === normalizeKey(metadata.title) &&
+        const alternates = candidates.filter(({ book }) => normalizeKey(book.title) === normalizeKey(metadata.title) &&
           metadata.authors.every(author => book.authors.some(name => normalizeKey(author) === normalizeKey(name))))
-          .flatMap(({ book }) => book.editions).find(edition =>
-            !!edition.minutes && matchesCatalogRuntime(offset, edition.minutes) && edition.narrators.length > 0 &&
-            edition.narrators.every(name => taggedCredits.has(normalizeKey(name))) &&
+          .flatMap(({ book }) => book.editions).filter(edition =>
+            !!edition.minutes && matchesCatalogRuntime(offset, edition.minutes) &&
             edition.isGraphicAudio === Boolean(recording.graphicAudio) &&
             (!spoken || !edition.language || languageCode(edition.language) === spoken) &&
             !(recording.abridged === false && !edition.isUnabridged &&
               (edition.abridgmentKnown || offset < (recording.minutes ?? 0) * 60)));
-        if (!alternate) throw new RecordingMismatch('The audio duration does not match an identified recording of this book.');
-        metadata.narrators = alternate.narrators;
-        metadata.asin = alternate.asins.length === 1 ? alternate.asins[0] : undefined;
-        metadata.publisher = alternate.publisher;
+        const credited = alternates.find(edition => edition.narrators.length > 0 &&
+          edition.narrators.every(name => taggedCredits.has(normalizeKey(name))));
+        if (!alternates.length) throw new RecordingMismatch('The audio duration does not match an identified recording of this book.');
+        // A verified same-work release can omit cast tags. Runtime establishes a
+        // compatible performance but cannot establish a specific narrator or ASIN.
+        metadata.narrators = credited?.narrators ?? [...observedNarrators];
+        metadata.asin = credited?.asins.length === 1 ? credited.asins[0] : undefined;
+        metadata.publisher = credited?.publisher;
       } else if (recording.verifyNarrators) {
         const names = [...observedNarrators];
         const normalized = names.map(normalizeKey);

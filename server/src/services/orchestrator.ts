@@ -1136,7 +1136,9 @@ export class GrabOrchestrator {
       }
     }
 
-    const state = req?.status ?? bookInfo.status?.state;
+    // During an auto-approved source search Spokarr exposes the request before assigning its status.
+    const state = req?.status ?? bookInfo.status?.state ??
+      (req?.id && req.asin?.toUpperCase() === primaryAsin ? 'searching' : undefined);
     if (!state) return null;
 
     const title = bookInfo.title?.trim() || fallbackTitle;
@@ -1170,9 +1172,10 @@ export class GrabOrchestrator {
     const releaseWork = /^(.+?) by (.+?) \[(?:ENG|English) \/ /i.exec(req?.release?.title ?? '');
     if (releaseWork) {
       const listed = releaseWork[1].trim();
-      const titles = [title, bookInfo.subtitle && title + ' ' + bookInfo.subtitle].filter(Boolean).map(t => normalizeKey(t!));
+      const releaseTitleKey = (value: string) => normalizeKey(value.replace(/^the\s+/i, ''));
+      const titles = [title, bookInfo.subtitle && title + ' ' + bookInfo.subtitle].filter(Boolean).map(t => releaseTitleKey(t!));
       const titleMatches = [listed, listed.split(/:\s+/)[0], listed.split(/\s+[-–—]\s+/).at(-1)!]
-        .some(part => titles.includes(normalizeKey(part)));
+        .some(part => titles.includes(releaseTitleKey(part)));
       const authorKey = (name: string) => normalizeKey(name.replace(/^(sir|dame)\s+/i, ''));
       const credited = releaseWork[2].split(/,\s*|\s+(?:&|and)\s+/i).map(authorKey);
       if (!titleMatches || (authors.length && !authors.some(author => credited.includes(authorKey(author))))) {

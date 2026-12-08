@@ -82,14 +82,16 @@ export function matchesUncreditedListing(name: string, recording: LocalRecording
   const match = /^(.+?) by (.+?) \[ENG \/ (?:MP3|M4B|FLAC)\](?: \[VIP\])?$/i.exec(name);
   if (!match || recording.graphicAudio || recording.abridged === true ||
       (recording.metadata.language && !/^(?:english|en|eng)$/i.test(recording.metadata.language))) return false;
-  const titleKey = (value: string) => words(value.replace(/&/g, ' and ')).replace(/ /g, '');
+  const titleKey = (value: string) => words(value.replace(/^the\s+/i, '').replace(/&/g, ' and ')).replace(/ /g, '');
   const title = titleKey(match[1].split(/\s+[-–—]\s+/).at(-1)!);
   const authorKey = (name: string) => words(name).replace(/^(sir|dame) /, '');
   const authors = match[2].split(/,\s*/).map(authorKey);
   const full = titleKey(match[1]);
   const expected = recording.metadata.authors.map(authorKey);
   const exactSubtitle = !!subtitle && full === titleKey(recording.metadata.title + ' ' + subtitle);
+  const listedAuthors = new Set(authors);
+  const recognizableCast = exactSubtitle ? listedAuthors.size >= 2 : listedAuthors.size >= 5;
   return (title === titleKey(releaseSearchTitle(recording.metadata.title)) || full === titleKey(recording.metadata.title) ||
       exactSubtitle) && authors.every(author => expected.includes(author)) &&
-    (expected.every(author => authors.includes(author)) || (exactSubtitle && new Set(authors).size >= 2));
+    (expected.every(author => authors.includes(author)) || recognizableCast);
 }
