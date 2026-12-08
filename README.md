@@ -1,10 +1,18 @@
 # AudioStream
 
-**See a book you want? Click and play.**
+AudioStream lets you find, save, and play audiobooks from a browser or phone. Audiobookshelf holds your library and remembers where you stopped.
 
-Search beyond your Audiobookshelf library. When you find a book you want, click **Import & Play**. AudioStream uses your Spokarr setup to get the book into Audiobookshelf and starts playback as soon as it’s ready, without leaving AudioStream. The goal here is that on demand see -> click -> play feeling you already have with things in your audiobookshelf library expanded to everything.  
+## Get started
 
-On my setup, new books typically started playing **20–30 seconds after the click** across a handful of titles. The wait depends on how quickly your setup finds, downloads, and imports the book. Regardless of lag there are load animations letting users know stuff is happening and its still one click.
+- **Joining someone’s server?** Open the listener link from your server owner and sign in with your Audiobookshelf account. [Find and play your first audiobook](https://github.com/arah91-bit/audiostream/wiki/Find-and-play-your-first-audiobook).
+- **Setting up a server?** Start with [Install with Docker](docs/self-hosting/README.md). Have your Audiobookshelf address handy. The guide also covers connecting Spokarr for on-demand imports.
+- **Using a phone?** Open the listener link in your browser, or [download a mobile app](#download-the-mobile-apps) and connect it to the same AudioStream server.
+
+## What’s in the unified discovery preview?
+
+On a server running the preview, search by title to find recordings in your library and any catalogs your owner has enabled. Choose the narrator or edition you want, then save it, play a library copy, or import an available recording. If the discovery feed is empty, Browse can show a **Your library** shelf from Audiobookshelf.
+
+The published Docker release is **v0.1.1**. The unified discovery changes are available to test in [pull request #100](https://github.com/arah91-bit/audiostream/pull/100). The [preview walkthrough](https://github.com/arah91-bit/audiostream/wiki/Find-and-play-your-first-audiobook) explains which actions you’ll see.
 
 ## From Browse to Now Playing
 
