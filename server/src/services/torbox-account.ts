@@ -1,10 +1,10 @@
-import { AcquisitionError } from '../lib/acquisition-error.js';
+import { AcquisitionError, RecordingMismatch } from '../lib/acquisition-error.js';
 import { searchSelection, indexerPriorities } from '../db/indexer-priorities.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CatalogBook, Edition, GrabJob, QualityProfile } from '@audiostream/shared';
-import { PublicProwlarr, type PublicRelease } from '../clients/public-prowlarr.js';
+import { firstPassSeeders, PublicProwlarr, type PublicRelease } from '../clients/public-prowlarr.js';
 import { TorboxClient, TorrentAlreadyQueued } from '../clients/torbox.js';
 import { releaseLanguageAllowed, compareQuality, labeledReleaseQuality } from './quality-ranking.js';
 import { audioExtension, type AudioExtension, type StagedAudioPublisher, type StagedRecording } from './staged-audio-publisher.js';
@@ -70,14 +70,15 @@ function words(value: string): string {
   return value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-function matches(name: string, book: CatalogBook, edition: Edition): boolean {
+function matches(name: string, book: Pick<CatalogBook, 'authors' | 'subtitle'>, edition: Edition): boolean {
   const stripped = name.replace(/\.(?:mp3|m4[ab]|flac)$/i, '');
   const fields = stripped.split(/\s+[-–—|]\s+|[()[\]]/).map(words).filter(Boolean);
   const title = words(edition.title);
   if (!title || !book.authors?.length || !edition.narrators?.length) return false;
   const authors = book.authors.map(words);
   const titleWithAuthor = `${title} by ${authors[0]}`;
-  const titleMatches = fields[0] === title || fields[0] === titleWithAuthor ||
+  const fullTitle = book.subtitle ? words(edition.title + ' ' + book.subtitle) : title;
+  const titleMatches = fields[0] === fullTitle || fields[0] === title || fields[0] === titleWithAuthor ||
     (fields[0] === authors[0] && fields[1] === title);
   const credits = fields.map((field) => field.replace(/^(?:by|read by|narrated by) /, ''));
   if (!titleMatches || authors.some((author, index) =>
@@ -98,7 +99,9 @@ function orderedFiles(entry: AccountTorrent, edition: Edition): AccountFile[] | 
     return { file, number: partPattern.exec(name), name: words(name.slice(0, -file.extension.length)) };
   });
   if (files.some((entry) => partial.test(entry.name))) return null;
-  const partCount = Math.max(1, edition.partCount);
+  const numberedTracks = edition.partCount === 1 && edition.minutes && files.length > 1 &&
+    files.every(item => item.number && words(item.name.replace(partPattern, '')) === words(edition.title));
+  const partCount = numberedTracks ? files.length : Math.max(1, edition.partCount);
   if (partCount > 1) {
     if (files.length !== partCount) return null;
     const ordered = files.sort((a, b) => Number(a.number?.[1]) - Number(b.number?.[1]));
@@ -262,6 +265,8 @@ interface PublicPlan {
   torrentId?: number;
   queued?: boolean;
   verifyNarrators?: boolean;
+  subtitle?: string | null;
+  rejectedHashes?: string[];
 }
 
 export type PublicTorboxLookup = 'matched' | 'missing' | 'unavailable';
@@ -312,33 +317,50 @@ export class TorboxPublic {
     return operation;
   }
 
-  private async find(id: string, scope: string, book: CatalogBook, edition: Edition): Promise<PublicTorboxLookup> {
+  private async find(id: string, scope: string, book: Pick<CatalogBook, 'authors' | 'subtitle'>, edition: Edition, previous?: PublicPlan): Promise<PublicTorboxLookup> {
     const query = [edition.title, ...book.authors].join(' ').trim();
     if (!query || query.length > 512) return 'unavailable';
     const permitted = searchSelection(this.db,'public');
     if (!permitted(0)) return 'missing';
-    const { releases, hasRejectedRows } = await new PublicProwlarr(this.settings(), this.stop.signal).search(query, permitted);
+    const result = await new PublicProwlarr(this.settings(), this.stop.signal).search(query, permitted);
     const profile = this.qualityProfile?.(id);
+    const rejectedHashes = previous ? [...(previous.rejectedHashes ?? []), previous.release.hash] : [];
+    const releases = result.releases.filter(row => !rejectedHashes.includes(row.hash));
     const credited = releases.filter(row => matches(row.title, book, edition) && releaseLanguageAllowed(profile,row.title,edition.title,edition.language));
     // A title-and-author-only listing can be verified from the audio before publication.
-    const matching = credited.length ? credited : releases.filter(row => {
+    const provisional = releases.filter(row => {
       const fields = row.title.split(/\s+[-–—|]\s+/).map(words);
-      return fields.length === 2 && fields[0] === words(edition.title) && book.authors.length === 1 &&
-        fields[1] === words(book.authors[0]) && !partial.test(fields[0]) && !edition.isGraphicAudio &&
+      const titles = [words(edition.title)];
+      if (book.subtitle) titles.push(words(edition.title + ' ' + book.subtitle));
+      const authors = book.authors.map(words).join(' ');
+      const year = edition.releaseDate?.match(/^\d{4}/)?.[0];
+      return fields.length === 2 && titles.includes(fields[0]) && !!authors &&
+        (fields[1] === authors || (year && fields[1] === authors + ' ' + year)) &&
+        !partial.test(fields[0]) && !edition.isGraphicAudio &&
         releaseLanguageAllowed(profile, row.title, edition.title, edition.language);
     });
+    const matching = [...credited, ...provisional];
     const priorities = indexerPriorities(this.db, 'public');
-    const compare = (a: PublicRelease, b: PublicRelease) => (profile
-      ? compareQuality(labeledReleaseQuality(a.title), labeledReleaseQuality(b.title), profile) : 0) || priorities(a.indexerId) - priorities(b.indexerId);
+    const compare = (a: PublicRelease, b: PublicRelease) =>
+      Number((b.seeders ?? 0) >= firstPassSeeders) - Number((a.seeders ?? 0) >= firstPassSeeders) ||
+      Number(credited.includes(b)) - Number(credited.includes(a)) || (profile
+      ? compareQuality(labeledReleaseQuality(a.title), labeledReleaseQuality(b.title), profile) : 0) || priorities(a.indexerId) - priorities(b.indexerId) || (b.seeders ?? 0) - (a.seeders ?? 0);
     const [release] = matching.sort(compare);
-    const runnerUp = matching.find(row => row.hash !== release.hash);
+    const runnerUp = matching.find(row => row.hash !== release.hash &&
+      !(row.indexerId === release.indexerId && credited.includes(row) && credited.includes(release) &&
+        words(row.title) === words(release.title)));
     if (scope !== this.scope() || (runnerUp && compare(release, runnerUp) === 0)) return 'unavailable';
-    if (!release) return hasRejectedRows ? 'unavailable' : 'missing';
+    if (!release) return result.hasRejectedRows ? 'unavailable' : 'missing';
     const plan: PublicPlan = {
-      release, edition, verifyNarrators: !credited.length,
+      release, edition, rejectedHashes, subtitle: book.subtitle, verifyNarrators: !credited.includes(release),
       metadata: { title: edition.title, authors: book.authors, narrators: edition.narrators,
         publisher: edition.publisher, asin: edition.asins.length === 1 ? edition.asins[0] : undefined },
     };
+    if (previous) {
+      const replaced = this.db.prepare(`UPDATE torbox_public_grabs SET plan = ? WHERE job_id = ? AND scope = ?
+        AND json_extract(plan, '$.release.hash') = ?`).run(JSON.stringify(plan), id, scope, previous.release.hash);
+      return replaced.changes ? 'matched' : 'unavailable';
+    }
     this.db.prepare('INSERT OR IGNORE INTO torbox_public_grabs (job_id, scope, plan) VALUES (?, ?, ?)')
       .run(id, scope, JSON.stringify(plan));
     return 'matched';
@@ -347,6 +369,10 @@ export class TorboxPublic {
   releaseQuality(id: string) {
     const plan = this.stored(id);
     return plan ? labeledReleaseQuality(plan.release.title) : null;
+  }
+
+  firstPassEligible(id: string): boolean {
+    return (this.stored(id)?.release.seeders ?? 0) >= firstPassSeeders;
   }
 
   recheckPublicRelease(id: string): Promise<void> {
@@ -399,7 +425,22 @@ export class TorboxPublic {
     return added.torrent_id;
   }
 
-  acquire(id: string, update: (patch: Partial<GrabJob>) => void): Promise<string> {
+  async acquire(id: string, update: (patch: Partial<GrabJob>) => void): Promise<string> {
+    const scope = this.scope();
+    for (;;) {
+      const plan = this.stored(id);
+      try {
+        return await this.acquireSelected(id, update);
+      } catch (error) {
+        if (!(error instanceof RecordingMismatch) || !plan || scope !== this.scope()) throw error;
+        const book = { authors: plan.metadata.authors, subtitle: plan.subtitle ?? null };
+        if (await this.find(id, scope, book, plan.edition, plan) !== 'matched') throw error;
+        update({ status: 'searching', progress: 0, message: 'Checking another release of the selected recording…' });
+      }
+    }
+  }
+
+  private acquireSelected(id: string, update: (patch: Partial<GrabJob>) => void): Promise<string> {
     const token = this.settings().torboxApiKey;
     const scope = this.scope();
     let waitingForTorrent = true;
@@ -414,7 +455,10 @@ export class TorboxPublic {
       if (torrentId === null) {
         this.db.prepare('UPDATE torbox_public_grabs SET plan = ? WHERE job_id = ? AND scope = ?')
           .run(JSON.stringify({ ...plan, queued: true }), id, scope);
-        update({ status: 'downloading', progress: 0, message: 'Queued at TorBox. Waiting for a download slot…' });
+        const firstPass = (release.seeders ?? 0) >= firstPassSeeders;
+        update({ status: firstPass ? 'downloading' : 'searching', progress: 0,
+          message: firstPass ? 'Queued at TorBox. Waiting for a download slot…'
+            : 'Fallback queued at TorBox. Waiting for a slot to verify and import the recording…' });
         let missing = 0;
         let lookupFailures = 0;
         while (torrentId === null) {
@@ -461,7 +505,7 @@ export class TorboxPublic {
         if (raw.download_finished === true) {
           const entry = torrent(raw);
           const files = entry && orderedFiles(entry, edition);
-          if (!files) throw new AcquisitionError('The public torrent did not provide a complete audiobook.');
+          if (!files) throw new RecordingMismatch('The public torrent did not provide a complete audiobook.');
           waitingForTorrent = false;
           const recording: StagedRecording = {
             verifyNarrators: plan.verifyNarrators,

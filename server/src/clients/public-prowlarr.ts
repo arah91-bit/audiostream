@@ -48,7 +48,10 @@ export function validatePublicProwlarr(settings: Settings): void {
   }
 }
 
+export const firstPassSeeders = 10;
+
 export interface PublicRelease {
+  seeders?: number;
   title: string;
   hash: string;
   indexerId: number;
@@ -109,17 +112,22 @@ export class PublicProwlarr {
     for (const id of allowed) params.append('indexerIds', String(id));
     const raw = await this.request(`api/v1/search?${params}`, 90_000);
     if (!Array.isArray(raw)) throw new Error('Public Prowlarr returned invalid releases.');
-    const releases = raw.filter(isObject).flatMap((row) => {
-      if (typeof row.indexerId !== 'number' || !allowed.includes(row.indexerId) || row.protocol !== 'torrent' ||
+    let hasRejectedRows = false;
+    const releases = raw.flatMap((row) => {
+      if (!isObject(row) || typeof row.indexerId !== 'number' || !allowed.includes(row.indexerId) || row.protocol !== 'torrent' ||
           (row.privacy !== undefined && row.privacy !== 'public') ||
           (row.private !== undefined && row.private !== false) ||
-          (row.isPrivate !== undefined && row.isPrivate !== false) ||
-          !Array.isArray(row.categories) || !row.categories.some((category) => isObject(category) &&
+          (row.isPrivate !== undefined && row.isPrivate !== false)) {
+        hasRejectedRows = true;
+        return [];
+      }
+      if (!Array.isArray(row.categories) || !row.categories.some((category) => isObject(category) &&
             category.id === audiobookCategory) || typeof row.title !== 'string' || row.title.length > 512 ||
           typeof row.infoHash !== 'string' || !/^[a-f0-9]{40}$/i.test(row.infoHash)) return [];
-      return [{ title: row.title, hash: row.infoHash.toLowerCase(), indexerId: row.indexerId }];
+      const seeders = typeof row.seeders === 'number' && Number.isSafeInteger(row.seeders) && row.seeders >= 0 ? row.seeders : undefined;
+      return [{ seeders, title: row.title, hash: row.infoHash.toLowerCase(), indexerId: row.indexerId }];
     });
-    return { releases, hasRejectedRows: releases.length !== raw.length };
+    return { releases, hasRejectedRows };
   }
 }
 

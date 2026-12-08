@@ -1,5 +1,5 @@
 import { editionCover } from '../clients/edition-cover.js';
-import { AcquisitionError } from '../lib/acquisition-error.js';
+import { AcquisitionError, RecordingMismatch } from '../lib/acquisition-error.js';
 import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import { lstat, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
@@ -205,7 +205,7 @@ export class StagedAudioPublisher {
         offset += duration;
       }
       if (recording.minutes !== null && !matchesCatalogRuntime(offset, recording.minutes)) {
-        throw new AcquisitionError('The audio duration does not match the selected recording.');
+        throw new RecordingMismatch('The audio duration does not match the selected recording.');
       }
       update({ status: 'processing', progress: 100, message: 'Publishing the verified recording…' });
       const coverPath = path.join(draft, 'cover.jpg');
@@ -259,7 +259,7 @@ export class StagedAudioPublisher {
       const normalize = (value: string) => value.normalize('NFKC').trim().toLowerCase();
       const credits = Object.values(media.format.tags ?? {}).flatMap(value => value.split(/[;,]/).map(normalize));
       if (!narrators.length || !narrators.every(name => credits.includes(normalize(name)))) {
-        throw new AcquisitionError('The release omits the narrator and its audio credits do not confirm the selected recording.');
+        throw new RecordingMismatch('The release omits the narrator and its audio credits do not confirm the selected recording.');
       }
     }
     const artwork = media.streams?.find(stream => stream.disposition?.attached_pic === 1);

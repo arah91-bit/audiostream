@@ -28,13 +28,17 @@ export function spokarrSettings(url: string, username: string, password: string)
   ];
 }
 
+// Health checks poll the same installation repeatedly. Keep its authenticated
+// session and login cooldown until the configured endpoint or credentials change.
+const healthClient = new SpokarrClient('', '', '', 5000);
+
 export const spokarrConnection: InstallationConnection = {
   name: 'spokarr',
   fields: ['spokarrUrl', 'spokarrAdminUser', 'spokarrAdminPass'],
   async check({ spokarrUrl, spokarrAdminUser, spokarrAdminPass }) {
     try {
-      const client = new SpokarrClient(spokarrUrl, spokarrAdminUser, spokarrAdminPass, 5000);
-      if (!Array.isArray(await client.getRequests())) {
+      healthClient.setConnection(spokarrUrl, spokarrAdminUser, spokarrAdminPass);
+      if (!Array.isArray(await healthClient.getRequests())) {
         throw new Error('Unexpected Spokarr response');
       }
     } catch (error) {

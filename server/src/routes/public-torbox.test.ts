@@ -12,7 +12,8 @@ it.each([
   { cached: true, betterAccount: false, label: 'cached public copy' },
   { cached: false, betterAccount: false, label: 'uncached public copy' },
   { cached: false, betterAccount: true, label: 'higher-bitrate account copy' },
-])('selects and safely publishes the $label on Play', async ({ cached, betterAccount }) => {
+  { cached: true, betterAccount: true, weakPublic: true, label: 'complete account copy ahead of low-seed public torrents' },
+])('selects and safely publishes the $label on Play', async ({ cached, betterAccount, weakPublic = false }) => {
   const root = await mkdtemp(join(tmpdir(), 'audiostream-public-torbox-'));
   const stagingDirectory = join(root, 'stage');
   const targetDirectory = join(root, 'library');
@@ -38,7 +39,7 @@ it.each([
   };
   const release = {
     title: 'Public Domain Book - Jane Writer - Alex Reader - Unabridged [192 kbps]',
-    indexerId: 4, protocol: 'torrent', categories: [{ id: 3030 }],
+    seeders: weakPublic ? 9 : 10, indexerId: 4, protocol: 'torrent', categories: [{ id: 3030 }],
     infoHash: '1234567890abcdef1234567890abcdef12345678',
     downloadUrl: 'http://public.test/download?apikey=public-key',
     magnetUrl: 'magnet:?xt=urn:btih:1234567890abcdef1234567890abcdef12345678&tr=https://tracker.test/private-key',
@@ -51,7 +52,7 @@ it.each([
   let accountAvailable = false;
   let metadataAvailable = true;
   const accountCopy = {
-    id: 64, name: release.title.replace('192 kbps', '320 kbps'), download_finished: true,
+    id: 64, name: release.title.replace('192 kbps', weakPublic ? '64 kbps' : '320 kbps'), download_finished: true,
     files: [{ id: 1, size: audio.length, name: 'Book.mp3' }],
   };
   let remoteCalls = 0;
@@ -85,7 +86,7 @@ it.each([
       return Response.json(scopes.flatMap((indexerId) => [
         { ...release, indexerId, protocol: responseProtocol, privacy: responsePrivacy },
         { ...release, indexerId, protocol: responseProtocol, privacy: responsePrivacy,
-          title: release.title.replace('192 kbps', '64 kbps'),
+          seeders: 9, title: release.title.replace('192 kbps', '384 kbps'),
           infoHash: '1111111111111111111111111111111111111111' },
       ]));
     }

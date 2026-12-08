@@ -89,6 +89,7 @@ export class SpokarrHttpError extends Error {
 
 class SpokarrSession {
   private sessionCookie: string | null = null;
+  private retryLoginAt = 0;
   private loginPromise: Promise<void> | null = null;
 
   constructor(
@@ -105,6 +106,7 @@ class SpokarrSession {
   private async ensureSession(signal: AbortSignal): Promise<void> {
     if (this.sessionCookie) return;
     if (this.loginPromise) return this.loginPromise;
+    if (Date.now() < this.retryLoginAt) throw new SpokarrHttpError(429, 'Spokarr service login is rate limited.');
 
     this.loginPromise = (async () => {
       if (!this.baseUrl || !this.adminUser || !this.adminPass) {
@@ -122,6 +124,12 @@ class SpokarrSession {
       });
       void res.body?.cancel().catch(() => {});
       if (!res.ok) {
+        if (res.status === 429) {
+          const value = res.headers.get('retry-after');
+          const seconds = value && /^\d+$/.test(value) ? Number(value) : NaN;
+          const deadline = Number.isFinite(seconds) ? Date.now() + seconds * 1000 : Date.parse(value ?? '');
+          this.retryLoginAt = deadline > Date.now() ? deadline : Date.now() + 10 * 60_000;
+        }
         throw new SpokarrHttpError(res.status, `Spokarr service login failed (${res.status})`);
       }
       const setCookie = res.headers.getSetCookie?.() ?? [];

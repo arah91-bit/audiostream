@@ -26,7 +26,7 @@ export function verifiedLocalRecording(candidate: DiscoveryCandidate): LocalReco
   const { book } = candidate;
   const edition = book.defaultEdition;
   const title = edition.title.trim();
-  if (!title || title.length > 500 || book.authors.length !== 1 || !words(book.authors[0]) ||
+  if (!title || title.length > 500 || !book.authors.length || book.authors.some(name => !words(name)) ||
       !edition.narrators.length || edition.narrators.some((name) => !words(name)) ||
       edition.partCount !== 1 || !edition.minutes || !Number.isFinite(edition.minutes)) return null;
   const language = candidate.language?.trim().toLowerCase() || null;
@@ -58,7 +58,8 @@ export function matchesLocalRelease(releaseTitle: string, recording: LocalRecord
     const credit = field.split(reader)[0].trim();
     return credit === `${title} by ${author}` || credit === `${title} ${author}` || credit === `${author} ${title}`;
   }) || (fields.includes(title) && (fields.includes(author) || fields.includes(`by ${author}`)));
-  if (!titleAuthor || !fields.some((field) =>
+  const otherAuthorsMatch = metadata.authors.slice(1).every(name => fields.includes(words(name)) || fields.includes('by ' + words(name)));
+  if (!otherAuthorsMatch || !titleAuthor || !fields.some((field) =>
     field.split(reader).at(-1)?.replace(/\band\b/g, '').replace(/ +/g, ' ').trim() === narrators)) return false;
 
   const rest = name.replace(title, '').replace(author, '').replace(narrators, '');

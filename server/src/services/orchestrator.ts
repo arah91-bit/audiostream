@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { LibrivoxPublisher } from './librivox-publisher.js';
 import type { CatalogBook, Edition, GrabJob, PlaybackSession, QualityProfile, SavedBook } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
-import type { SpokarrBook, SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
+import { SpokarrHttpError, type SpokarrBook, type SpokarrClient, type SpokarrRequest } from '../clients/spokarr.js';
 import { extractPartInfo, normalizeKey, stripReleaseNoise } from './grouping.js';
 import type { MultipartPublisher, MultipartSource } from './multipart-publisher.js';
 import type { DiscoveryCandidate } from './discovery-grouping.js';
@@ -483,7 +483,12 @@ export class GrabOrchestrator {
       if (!spokarrScope || !this.sourceEnabled('spokarr') || !this.canAcquireSpokarr?.()) throw error;
       if (job.asins.length === 1) {
         const [asin] = job.asins;
-        const spokarrBook = await this.spokarr.getBook(asin).catch(() => null);
+        const spokarrBook = await this.spokarr.getBook(asin).catch((cause: unknown) => {
+          if (cause instanceof SpokarrHttpError && cause.status === 429) {
+            throw new AcquisitionError('No compatible release was found on the other sources. Spokarr sign-in is rate limited. Retry after the provider cooldown.');
+          }
+          return null;
+        });
         if (!current() || this.manual?.scope() !== spokarrScope || spokarrBook?.asin?.toUpperCase() !== asin ||
             partSequenceProblem([spokarrBook])) throw error;
         select('spokarr', spokarrScope);
@@ -648,7 +653,7 @@ export class GrabOrchestrator {
         (id === 'm4b' && Boolean(publicQuality.audioFormat && accountQuality.audioFormat))),
     };
     const preferAccount = comparable && compareQuality(accountQuality!, publicQuality!, comparable) < 0;
-    const choosePublic = lookup === 'matched' && !preferAccount;
+    const choosePublic = lookup === 'matched' && (!accountMatched || (publicClient!.firstPassEligible(publicId) && !preferAccount));
     const id = choosePublic ? publicId : accountId;
     const scope = choosePublic ? publicScope : accountScope;
     const client = choosePublic ? publicClient : account;
