@@ -29,6 +29,27 @@ export function catalogBookId(title: string, primaryAuthor: string): string {
   return `${normalizeKey(primaryAuthor)}::${normalizeKey(title)}`;
 }
 
+export function editionId(asin?: string | null, libraryItemId?: string | null): string | undefined {
+  const normalizedAsin = asin?.trim().toUpperCase();
+  if (normalizedAsin) return `edition::asin::${normalizedAsin}`;
+  if (libraryItemId) return `edition::abs::${libraryItemId}`;
+}
+
+export function withEditionIds(book: CatalogBook): CatalogBook {
+  const addId = (edition: Edition): Edition => {
+    if (!edition || edition.id) return edition;
+    const asin = book.id.startsWith('abs::') ? null : edition.asins?.[0];
+    const id = editionId(asin, edition.libraryItemId);
+    return id ? { ...edition, id } : edition;
+  };
+
+  return {
+    ...book,
+    defaultEdition: addId(book.defaultEdition),
+    editions: book.editions.map(addId),
+  };
+}
+
 function legacyNormalizeKey(text: string): string {
   return text.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
 }
@@ -148,7 +169,7 @@ export function groupCatalogBooks(
       const part = extractPartInfo(item.title);
       const bucketKey =
         isGA && part
-          ? `ga-split::${part.totalParts}::${normalizeKey(item.publisher ?? 'ga')}`
+          ? `ga-split::${part.totalParts}::${normalizeKey(item.publisher ?? 'ga')}::${item.region?.toLowerCase() ?? 'us'}`
           : `single::${item.asin}`;
       const bucket = editionBuckets.get(bucketKey) ?? [];
       bucket.push(item);
@@ -170,19 +191,26 @@ export function groupCatalogBooks(
 
       const absIdFromSpokarr =
         first.status?.state === 'available' ? first.status.absId : null;
-      const absId =
+      // Multipart catalog status can refer to a separate import of just one part.
+      const absId = isMultipart ? null :
         absIdFromSpokarr ??
         absByAsin.get(first.asin.trim().toUpperCase()) ??
         absByKey.get(partMatchKey(groupKey, part)) ??
         null;
 
-      const totalMinutes = parts.reduce(
+      const orderedParts = isMultipart
+        ? parts.filter((entry, index) =>
+            index === 0 || extractPartInfo(entry.title)?.partNumber !== extractPartInfo(parts[index - 1].title)?.partNumber)
+        : parts;
+
+      const totalMinutes = orderedParts.reduce(
         (sum, p) => sum + (p.minutes ?? 0),
         0
       );
 
       editions.push({
-        asins: parts.map((p) => p.asin),
+        id: editionId(first.asin),
+        asins: orderedParts.map((p) => p.asin),
         primaryAsin: first.asin,
         title: stripReleaseNoise(first.title) || first.title,
         narrators: first.narrators ?? [],
@@ -190,6 +218,9 @@ export function groupCatalogBooks(
         isUnabridged: first.abridged !== true,
         isUsaRegion: isUsaBook(first),
         releaseDate: first.release ?? null,
+        bitrateKbps: first.bitrateKbps ?? null,
+        audioFormat: first.audioFormat ?? null,
+        ...(isMultipart ? { partNumbers: orderedParts.map((entry) => extractPartInfo(entry.title)!.partNumber) } : {}),
         minutes: totalMinutes > 0 ? totalMinutes : null,
         partCount: isMultipart ? part.totalParts : parts.length,
         coverUrl: first.cover ?? first.coverSmall ?? null,
@@ -200,7 +231,8 @@ export function groupCatalogBooks(
 
     if (editions.length === 0) continue;
 
-    editions.sort(compareEditions);
+    editions.sort((a, b) =>
+      Number(a.asins.length < a.partCount) - Number(b.asins.length < b.partCount) || compareEditions(a, b));
     const defaultEdition = editions[0];
     const rep = rawItems[0];
     const matchedLibraryId =

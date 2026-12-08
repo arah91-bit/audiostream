@@ -94,9 +94,9 @@ describe('grouping', () => {
 
   it.each([
     { availableParts: [2], libraryItemId: null },
-    { availableParts: [1], libraryItemId: 'abs-part-1' },
-    { availableParts: [2, 1], libraryItemId: 'abs-part-1' },
-  ])('uses Part 1 for catalog availability with parts $availableParts available', ({ availableParts, libraryItemId }) => {
+    { availableParts: [1], libraryItemId: null },
+    { availableParts: [2, 1], libraryItemId: null },
+  ])('keeps catalog edition unowned with separate parts $availableParts available', ({ availableParts, libraryItemId }) => {
     const books = graphicAudioParts.map((book, index): SpokarrBook => {
       const part = 2 - index;
       return availableParts.includes(part)
@@ -112,9 +112,9 @@ describe('grouping', () => {
 
   it.each([
     { libraryParts: [2], libraryItemId: null },
-    { libraryParts: [1], libraryItemId: 'abs-part-1' },
-    { libraryParts: [2, 1], libraryItemId: 'abs-part-1' },
-  ])('matches Part 1 in Audiobookshelf with parts $libraryParts present', ({ libraryParts, libraryItemId }) => {
+    { libraryParts: [1], libraryItemId: null },
+    { libraryParts: [2, 1], libraryItemId: null },
+  ])('keeps catalog edition unowned with Audiobookshelf parts $libraryParts present', ({ libraryParts, libraryItemId }) => {
     const candidates = libraryParts.map((part) => ({
       id: `abs-part-${part}`,
       title: `Fourth Wing (Part ${part} of 2)`,
@@ -127,13 +127,13 @@ describe('grouping', () => {
     expect(book.inLibrary).toBe(Boolean(libraryItemId));
   });
 
-  it('matches Part 1 by ASIN when Audiobookshelf omits the part number', () => {
+  it('keeps catalog edition unowned when Audiobookshelf omits the part number from Part 1', () => {
     const [book] = groupCatalogBooks(graphicAudioParts, [
       { id: 'abs-other-edition', title: 'Fourth Wing', authorName: 'Rebecca Yarros' },
       { id: 'abs-part-1', title: 'Fourth Wing', authorName: 'Rebecca Yarros', asin: 'B000GA0001' },
     ]);
 
-    expect(book.defaultEdition.libraryItemId).toBe('abs-part-1');
+    expect(book.defaultEdition.libraryItemId).toBeNull();
   });
 
   it('does not offer a multipart edition when Part 1 metadata is missing', () => {

@@ -43,6 +43,13 @@ export function openDatabase(dbPath: string): DatabaseSync {
       updated_at INTEGER NOT NULL DEFAULT 0
     );
 
+    CREATE TABLE IF NOT EXISTS discovery_grouping_corrections (
+      left_key TEXT NOT NULL,
+      right_key TEXT NOT NULL,
+      operation TEXT NOT NULL CHECK (operation IN ('combine', 'separate')),
+      PRIMARY KEY (left_key, right_key)
+    );
+
     CREATE TABLE IF NOT EXISTS saved_books (
       user_id TEXT NOT NULL,
       book_id TEXT NOT NULL,
@@ -74,6 +81,96 @@ export function openDatabase(dbPath: string): DatabaseSync {
       book_id TEXT NOT NULL,
       job_id TEXT NOT NULL,
       PRIMARY KEY (user_id, book_id, job_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS ready_notice_receipts (
+      user_id TEXT NOT NULL,
+      job_id TEXT NOT NULL,
+      PRIMARY KEY (user_id, job_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS torbox_account_grabs (
+      job_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      plan TEXT NOT NULL,
+      PRIMARY KEY (job_id, scope)
+    );
+
+    CREATE TABLE IF NOT EXISTS torbox_public_grabs (
+      job_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      plan TEXT NOT NULL,
+      PRIMARY KEY (job_id, scope)
+    );
+
+    CREATE TABLE IF NOT EXISTS torbox_recording_routes (
+      recording_id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL,
+      scope TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS spokarr_manual_grabs (
+      job_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      recording TEXT NOT NULL,
+      request_key TEXT NOT NULL,
+      release_fingerprint TEXT,
+      request_id TEXT,
+      remote_id TEXT,
+      PRIMARY KEY (job_id, scope),
+      UNIQUE (scope, request_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS personal_grabs (
+      job_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      recording TEXT NOT NULL,
+      protocol TEXT,
+      route_scope TEXT,
+      release TEXT,
+      payload TEXT,
+      remote_id TEXT,
+      PRIMARY KEY (job_id, scope)
+    );
+
+    CREATE TABLE IF NOT EXISTS personal_grab_fallbacks (
+      job_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      recording TEXT NOT NULL,
+      cloud_allowed INTEGER NOT NULL DEFAULT 0,
+      alternate_route TEXT,
+      alternate_scope TEXT,
+      PRIMARY KEY (job_id, scope)
+    );
+
+    CREATE TABLE IF NOT EXISTS recording_requests (
+      id TEXT PRIMARY KEY,
+      recording_key TEXT NOT NULL UNIQUE,
+      metadata_key TEXT,
+      query TEXT NOT NULL,
+      title TEXT NOT NULL,
+      author TEXT NOT NULL,
+      performance TEXT NOT NULL,
+      delivery_status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS saved_recording_requests (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      request_id TEXT NOT NULL REFERENCES recording_requests(id),
+      PRIMARY KEY (user_id, book_id),
+      FOREIGN KEY (user_id, book_id) REFERENCES saved_books(user_id, book_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS recording_request_resolutions (
+      request_id TEXT PRIMARY KEY REFERENCES recording_requests(id),
+      library_item_id TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS recording_request_retry_targets (
+      request_id TEXT PRIMARY KEY REFERENCES recording_requests(id),
+      library_item_id TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS delivered_grab_failure_alerts (

@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import type { CatalogBook, Edition } from '@audiostream/shared';
+import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
+import type { AudiobookDbClient } from '../clients/audiobookdb.js';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import type { RecordingRequests } from '../services/recording-requests.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 function fallbackCatalogBook(title: string, asins: string[]): CatalogBook {
@@ -40,7 +43,8 @@ function bindSavedGrabUpdates(
   savedStore: SavedStore,
   userId: string,
   targetBook: CatalogBook,
-  jobId: string
+  jobId: string,
+  absToken: string,
 ): void {
   let finished = false;
   let unsubscribe: (() => void) | null = null;
@@ -60,7 +64,7 @@ function bindSavedGrabUpdates(
       finished = true;
       unsubscribe?.();
     }
-  });
+  }, absToken);
   if (finished) {
     unsubscribe();
   }
@@ -70,49 +74,97 @@ export function registerJobRoutes(
   app: FastifyInstance,
   orchestrator: GrabOrchestrator,
   config: AppConfig,
-  savedStore?: SavedStore
+  savedStore: SavedStore,
+  recordingRequests: RecordingRequests,
+  audiobookDb: AudiobookDbClient,
 ): void {
   const requireAuth = makeAuthGuard(config);
 
-  app.post<{ Body: { title?: string; asins?: string[]; book?: CatalogBook } }>(
+  app.post<{ Body: { title?: string; asins?: string[]; book?: CatalogBook; source?: GrabJob['source']; play?: boolean } }>(
     '/api/jobs/grab',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const title = (request.body?.title ?? 'Audiobook').trim();
-      const asins = (request.body?.asins ?? []).filter((a) =>
-        /^[A-Z0-9]{10}$/i.test(a)
-      );
-      if (asins.length === 0) {
+      const rawTitle = request.body?.title;
+      if (typeof rawTitle !== 'string' || !rawTitle.trim() || rawTitle.length > 500) {
+        return reply.code(400).send({ error: 'A valid title is required' });
+      }
+      const title = rawTitle.trim();
+      const submittedAsins = request.body?.asins === undefined ? [] : request.body.asins;
+      if (!Array.isArray(submittedAsins)) return reply.code(400).send({ error: 'Valid ASINs are required' });
+      if (submittedAsins.some((asin) => typeof asin !== 'string' || !/^[A-Z0-9]{10}$/i.test(asin))) {
         return reply.code(400).send({ error: 'Valid ASINs are required' });
       }
-      const rawBook = request.body?.book;
-      const targetBook =
-        rawBook && typeof rawBook.id === 'string' && rawBook.id.trim()
-          ? rawBook
-          : fallbackCatalogBook(title, asins);
-
-      const job = await orchestrator.startGrab(
-        title,
-        asins,
-        request.session!.user.username,
-        {
-          absToken: request.session!.absToken,
-          authors: targetBook.authors,
-        }
-      );
-
-      if (savedStore) {
-        const userId = request.session!.user.id;
-        savedStore.startGrab(userId, targetBook, job);
-        bindSavedGrabUpdates(
-          orchestrator,
-          savedStore,
-          userId,
-          targetBook,
-          job.id
-        );
+      const asins = submittedAsins.map((asin) => asin.toUpperCase());
+      if (new Set(asins).size !== asins.length) return reply.code(400).send({ error: 'Select each ASIN only once' });
+      let source = request.body?.source;
+      const validSource = source && (source.provider === 'librivox'
+        ? typeof source.recordingId === 'string' && /^\d{1,16}$/.test(source.recordingId)
+        : source.provider === 'audiobookdb' && typeof source.workId === 'string' &&
+          /^[A-Za-z0-9_-]{1,64}$/.test(source.workId) && typeof source.recordingId === 'string' &&
+          /^[A-Za-z0-9_-]{1,64}$/.test(source.recordingId));
+      if (source !== undefined && (!validSource || submittedAsins.length)) {
+        return reply.code(400).send({ error: 'Select one valid catalog recording' });
+      }
+      if (source?.provider === 'audiobookdb') {
+        source = { provider: source.provider, workId: source.workId, recordingId: source.recordingId };
+      } else if (source?.provider === 'librivox') {
+        source = { provider: source.provider, recordingId: source.recordingId };
+      }
+      if (!source && asins.length === 0) {
+        return reply.code(400).send({ error: 'Valid ASINs are required' });
+      }
+      const play = request.body?.play;
+      if (play !== undefined && typeof play !== 'boolean') {
+        return reply.code(400).send({ error: 'Play must be a boolean' });
+      }
+      if (play === false) {
+        return reply.code(409).send({ error: 'Acquisition starts when the recording is played' });
       }
 
+      const external = source?.provider === 'audiobookdb' ? source : undefined;
+      const identity = { asins, source };
+      const localRecordingKnown = orchestrator.hasPersonalRecording(identity);
+      const needsAsinEvidence = source === undefined && !localRecordingKnown &&
+        (orchestrator.canAcquirePersonal(identity) || orchestrator.canAcquirePublicTorbox() ||
+          orchestrator.canAcquireTorbox());
+      const verified = external && !localRecordingKnown
+        ? (await audiobookDb.search(title).catch(() => [])).find(({ book }) =>
+          book.defaultEdition.sources?.some((entry) => entry.provider === 'audiobookdb' &&
+            entry.workId === external.workId && entry.recordingId === external.recordingId)) ?? null
+        : needsAsinEvidence ? await orchestrator.verifyAsinRecording(title, asins) : null;
+
+      const sourceId = source?.provider === 'librivox' ? `librivox::${source.recordingId}`
+        : external ? `audiobookdb::${external.workId}::${external.recordingId}` : undefined;
+      const fallback = fallbackCatalogBook(title, sourceId ? [sourceId] : asins);
+      if (source) {
+        fallback.defaultEdition = { ...fallback.defaultEdition, id: sourceId, asins: [], sources: [source], partCount: 1 };
+        fallback.editions = [fallback.defaultEdition];
+      }
+      const targetBook = verified?.book ?? fallback;
+      // Preserve the listener's existing Saved card. Acquisition and recording
+      // request identity always come from the validated selection and server evidence.
+      const savedId = request.body?.book?.id;
+      const savedBook = typeof savedId === 'string' && savedId.trim() && savedId.length <= 500
+        ? { ...targetBook, id: savedId } : targetBook;
+      const userId = request.session!.user.id;
+      const absToken = request.session!.absToken;
+      let job = await orchestrator.startRecording(title, asins, source, verified, {
+        absToken,
+        onStart: (started) => recordingRequests.startGrab(userId, savedBook, started),
+      });
+      if (!job) {
+        const key = createHash('sha256').update(JSON.stringify(source ?? asins)).digest('hex');
+        job = {
+          id: `grab-unavailable-${key}`, title: targetBook.title, asins, source,
+          status: 'failed', progress: 0, libraryItemId: null,
+          message: external && !verified ? 'The selected recording could not be verified.' : 'Acquisition is unavailable.',
+        };
+        recordingRequests.startGrab(userId, savedBook, job);
+        job = await recordingRequests.captureFailure(job);
+        savedStore.updateGrab(userId, savedBook, job);
+      } else {
+        bindSavedGrabUpdates(orchestrator, savedStore, userId, savedBook, job.id, absToken);
+      }
       return { job };
     }
   );
@@ -122,24 +174,17 @@ export function registerJobRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       const userId = request.session!.user.id;
-      const savedEntry = savedStore?.getByJobId(userId, request.params.id);
+      const savedEntry = savedStore.getByJobId(userId, request.params.id);
+      if (!savedEntry) return reply.code(404).send({ error: 'Job not found' });
       const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
         absToken: request.session!.absToken,
-        fallbackGrab: savedEntry?.unstartedGrab ?? null,
-        authors: savedEntry?.book.authors ?? [],
+        fallbackGrab: savedEntry.unstartedGrab,
+        authors: savedEntry.book.authors,
       });
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
       }
-      if (savedStore && savedEntry) {
-        bindSavedGrabUpdates(
-          orchestrator,
-          savedStore,
-          userId,
-          savedEntry.book,
-          job.id
-        );
-      }
+      savedStore.updateGrab(userId, savedEntry.book, job);
       return { job };
     }
   );
@@ -149,25 +194,16 @@ export function registerJobRoutes(
     { preHandler: requireAuth },
     async (request, reply) => {
       const userId = request.session!.user.id;
-      const savedEntry = savedStore?.getByJobId(userId, request.params.id);
+      const savedEntry = savedStore.getByJobId(userId, request.params.id);
+      if (!savedEntry) return reply.code(404).send({ error: 'Job not found' });
       const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
         absToken: request.session!.absToken,
-        fallbackGrab: savedEntry?.unstartedGrab ?? null,
-        authors: savedEntry?.book.authors ?? [],
+        fallbackGrab: savedEntry.unstartedGrab,
+        authors: savedEntry.book.authors,
       });
       if (!job) {
         return reply.code(404).send({ error: 'Job not found' });
       }
-      if (savedStore && savedEntry) {
-        bindSavedGrabUpdates(
-          orchestrator,
-          savedStore,
-          userId,
-          savedEntry.book,
-          job.id
-        );
-      }
-
       reply.hijack();
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -180,6 +216,14 @@ export function registerJobRoutes(
         reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
       };
 
+      if (job.status === 'ready' || job.status === 'failed' || !orchestrator.getJob(job.id)) {
+        savedStore.updateGrab(userId, savedEntry.book, job);
+        send(job);
+        reply.raw.end();
+        return;
+      }
+
+      bindSavedGrabUpdates(orchestrator, savedStore, userId, savedEntry.book, job.id, request.session!.absToken);
       let closed = false;
       let heartbeat: ReturnType<typeof setInterval> | null = null;
       let unsubscribe: (() => void) | null = null;
@@ -201,7 +245,7 @@ export function registerJobRoutes(
           cleanup();
           reply.raw.end();
         }
-      });
+      }, request.session!.absToken);
 
       if (closed) {
         unsubscribe();

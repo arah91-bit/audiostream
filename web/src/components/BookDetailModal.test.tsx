@@ -105,6 +105,14 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
       screen.getByText(/Narrated by Michael Kramer, Kate Reading/i)
     ).toBeInTheDocument();
 
+    await user.click(screen.getByRole('button', { name: /^Save$/i }));
+    expect(onToggleSave).toHaveBeenLastCalledWith({
+      ...book,
+      defaultEdition: book.editions[1],
+      libraryItemId: null,
+      progress: undefined,
+    });
+
     // Unowned action is Import & Play
     await user.click(screen.getByRole('button', { name: /Import & Play/i }));
     expect(onGrabEdition).toHaveBeenCalledWith(

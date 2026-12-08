@@ -15,7 +15,7 @@
    productRefGroup = A11111111111111111111105;
    projectDirPath = "";
    projectRoot = "";
-   targets = (A11111111111111111111102);
+   targets = (A11111111111111111111102, A11111111111111111111111);
   };
   A11111111111111111111102 = {
    isa = PBXNativeTarget;
@@ -31,7 +31,7 @@
   };
   A11111111111111111111103 = {
    isa = PBXGroup;
-   children = (A11111111111111111111104, A11111111111111111111105);
+   children = (A11111111111111111111104, A11111111111111111111115, A11111111111111111111105);
    sourceTree = "<group>";
   };
   A11111111111111111111104 = {
@@ -42,7 +42,7 @@
   };
   A11111111111111111111105 = {
    isa = PBXGroup;
-   children = (A1111111111111111111110A);
+   children = (A1111111111111111111110A, A11111111111111111111112);
    name = Products;
    sourceTree = "<group>";
   };
@@ -127,6 +127,66 @@
    isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
    membershipExceptions = (Info.plist);
    target = A11111111111111111111102;
+  };
+  A11111111111111111111111 = {
+   isa = PBXNativeTarget;
+   buildConfigurationList = A11111111111111111111113;
+   buildPhases = (A11111111111111111111114);
+   dependencies = (A11111111111111111111118);
+   fileSystemSynchronizedGroups = (A11111111111111111111115);
+   name = ListenerAcceptance;
+   productName = ListenerAcceptance;
+   productReference = A11111111111111111111112;
+   productType = "com.apple.product-type.bundle.ui-testing";
+  };
+  A11111111111111111111112 = {
+   isa = PBXFileReference;
+   explicitFileType = wrapper.cfbundle;
+   includeInIndex = 0;
+   path = ListenerAcceptance.xctest;
+   sourceTree = BUILT_PRODUCTS_DIR;
+  };
+  A11111111111111111111113 = {
+   isa = XCConfigurationList;
+   buildConfigurations = (A11111111111111111111116);
+   defaultConfigurationIsVisible = 0;
+   defaultConfigurationName = Debug;
+  };
+  A11111111111111111111114 = {
+   isa = PBXSourcesBuildPhase;
+   buildActionMask = 2147483647;
+   files = ();
+   runOnlyForDeploymentPostprocessing = 0;
+  };
+  A11111111111111111111115 = {
+   isa = PBXFileSystemSynchronizedRootGroup;
+   path = ListenerAcceptance;
+   sourceTree = "<group>";
+  };
+  A11111111111111111111116 = {
+   isa = XCBuildConfiguration;
+   name = Debug;
+   buildSettings = {
+    GENERATE_INFOPLIST_FILE = YES;
+    IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+    PRODUCT_BUNDLE_IDENTIFIER = app.audiostream.listener.acceptance;
+    PRODUCT_NAME = "$(TARGET_NAME)";
+    SWIFT_VERSION = 5.0;
+    TARGETED_DEVICE_FAMILY = 1;
+    TEST_TARGET_NAME = AudioStream;
+   };
+  };
+  A11111111111111111111117 = {
+   isa = PBXContainerItemProxy;
+   containerPortal = A11111111111111111111101;
+   proxyType = 1;
+   remoteGlobalIDString = A11111111111111111111102;
+   remoteInfo = AudioStream;
+  };
+  A11111111111111111111118 = {
+   isa = PBXTargetDependency;
+   target = A11111111111111111111102;
+   targetProxy = A11111111111111111111117;
   };
  };
  rootObject = A11111111111111111111101;

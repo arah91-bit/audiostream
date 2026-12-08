@@ -1,14 +1,25 @@
+import { GoogleBooksConfiguration } from './GoogleBooksConfiguration';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ConfigurationView } from '@audiostream/shared';
 import { api } from '../api';
+import { AudnexusConfiguration } from './AudnexusConfiguration';
+import { HardcoverConfiguration } from './HardcoverConfiguration';
+import { AudiobookDbConfiguration } from './AudiobookDbConfiguration';
 import { AudiobookshelfConfiguration } from './AudiobookshelfConfiguration';
+import { OwnerBookGrouping } from './OwnerBookGrouping';
+import { OwnerRecordingRequests } from './OwnerRecordingRequests';
 import { InstallationSecrets } from './InstallationSecrets';
+import { LibrivoxConfiguration } from './LibrivoxConfiguration';
+import { QualityProfileConfiguration } from './QualityProfileConfiguration';
 import { SpokarrConfiguration } from './SpokarrConfiguration';
+import { SabnzbdConfiguration } from './SabnzbdConfiguration';
+import { PersonalTorrentConfiguration } from './PersonalTorrentConfiguration';
 
 const serviceNames: Record<string, string> = {
   audiobookshelf: 'Audiobookshelf',
   spokarr: 'Spokarr',
   pushbullet: 'Pushbullet',
+  sabnzbd: 'SABnzbd',
 };
 
 export function OwnerConfiguration() {
@@ -144,7 +155,17 @@ export function OwnerConfiguration() {
       )}
       {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <SpokarrConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <PersonalTorrentConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <AudiobookDbConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <AudnexusConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <GoogleBooksConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <HardcoverConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <LibrivoxConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <SabnzbdConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <QualityProfileConfiguration />}
+      {configuration && <OwnerRecordingRequests />}
+      {configuration && <OwnerBookGrouping />}
       {configuration && (
         <footer className="space-y-3 border-t border-[var(--border-subtle)] pt-5">
           <p id="setup-readiness" role="status" className="text-sm text-[var(--text-secondary)]">

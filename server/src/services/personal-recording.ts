@@ -1,0 +1,72 @@
+import type { DiscoveryCandidate } from './discovery-grouping.js';
+
+const partialRelease = /\b(?:part|pt|disc|cd)\s*(?:\d+|[ivxlcdm]+)\b|\b(?:sampler|excerpt|preview|omnibus|anthology|collection|box set|boxed set)\b/i;
+const additionalVolume = /\b(?:volume|vol|book)s?\s+(?:\d+|[ivxlcdm]+)\b/i;
+const languages = /\b(?:english|german|french|italian|spanish|japanese|dutch|russian|mandarin|portuguese|polish|swedish)\b/g;
+
+export interface LocalRecording {
+  minutes: number;
+  year: string;
+  abridged: boolean | null;
+  graphicAudio: boolean;
+  metadata: {
+    title: string;
+    authors: string[];
+    narrators: string[];
+    language: string | null;
+    asin?: string;
+  };
+}
+
+function words(value: string): string {
+  return value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+export function verifiedLocalRecording(candidate: DiscoveryCandidate): LocalRecording | null {
+  const { book } = candidate;
+  const edition = book.defaultEdition;
+  const title = edition.title.trim();
+  if (!title || title.length > 500 || book.authors.length !== 1 || !words(book.authors[0]) ||
+      !edition.narrators.length || edition.narrators.some((name) => !words(name)) ||
+      edition.partCount !== 1 || !edition.minutes || !Number.isFinite(edition.minutes)) return null;
+  const language = candidate.language?.trim().toLowerCase() || null;
+  const langCode = language?.match(/^[a-z]{2,3}(?=-|$)/)?.[0];
+  const languageName = langCode && new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' }).of(langCode);
+  return {
+    minutes: edition.minutes,
+    year: /^\d{4}/.exec(edition.releaseDate ?? '')?.[0] ?? '',
+    abridged: edition.abridgmentKnown || edition.isUnabridged ? !edition.isUnabridged : null,
+    graphicAudio: edition.isGraphicAudio,
+    metadata: {
+      title, authors: book.authors, narrators: edition.narrators,
+      language: languageName || language,
+      ...(edition.asins.length === 1 && { asin: edition.asins[0] }),
+    },
+  };
+}
+
+export function matchesLocalRelease(releaseTitle: string, recording: LocalRecording): boolean {
+  const { metadata, year, abridged, graphicAudio } = recording;
+  const title = words(metadata.title);
+  const author = words(metadata.authors[0]);
+  const narrators = metadata.narrators.map(words).join(' ');
+  const name = words(releaseTitle);
+  const fields = releaseTitle.split(/\s+[-–—|]\s+|[()[\]]/).map(words)
+    .map((field) => field.replace(/\s+(?:m4b|m4a|mp3|flac)$/, '')).filter(Boolean);
+  const reader = /(?:^| )(?:"?(?:narrated|read) by|gelesen von|gesprochen von|lu par|letto da|narrado por) /;
+  const titleAuthor = fields.some((field) => {
+    const credit = field.split(reader)[0].trim();
+    return credit === `${title} by ${author}` || credit === `${title} ${author}` || credit === `${author} ${title}`;
+  }) || (fields.includes(title) && (fields.includes(author) || fields.includes(`by ${author}`)));
+  if (!titleAuthor || !fields.some((field) =>
+    field.split(reader).at(-1)?.replace(/\band\b/g, '').replace(/ +/g, ' ').trim() === narrators)) return false;
+
+  const rest = name.replace(title, '').replace(author, '').replace(narrators, '');
+  if (partialRelease.test(rest) || additionalVolume.test(rest) ||
+      /\b(?:graphic ?audio|full cast)\b/.test(rest) !== graphicAudio ||
+      (graphicAudio && !/\bgraphic ?audio\b/.test(rest))) return false;
+  if (year && (rest.match(/\b(?:19|20)\d{2}\b/g) ?? []).some((entry) => entry !== year)) return false;
+  if (metadata.language && (rest.match(languages) ?? []).some((entry) => entry !== words(metadata.language!))) return false;
+  const isAbridged = /\b(?:abridged|gekuerzt|gekurzt)\b/.test(rest);
+  return abridged === true ? isAbridged : !isAbridged && (abridged === false || /\bunabridged\b/.test(rest));
+}

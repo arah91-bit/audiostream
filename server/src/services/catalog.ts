@@ -5,15 +5,118 @@ import {
 } from '@audiostream/shared';
 import {
   normalizeAbsMetadata,
+  type AbsClient,
   type AbsRawItem,
   type AbsUserProgress,
 } from '../clients/abs.js';
+import type { GroupingCorrectionStore } from '../db/grouping-correction-store.js';
 import type { SpokarrBook } from '../clients/spokarr.js';
 import {
+  catalogBookId,
+  editionId,
+  extractPartInfo,
   groupCatalogBooks,
   normalizeKey,
   type AbsMatchCandidate,
 } from './grouping.js';
+
+import {
+  discoveryDisplayTitle,
+  discoveryPartitionKey,
+  groupDiscoveryBooks,
+  type DiscoveryCandidate,
+} from './discovery-grouping.js';
+
+export interface OptionalCatalog {
+  search(query: string): Promise<DiscoveryCandidate[]>;
+}
+
+export async function searchOptionalCatalogs(
+  catalogs: readonly OptionalCatalog[],
+  query: string,
+  onError?: (err: unknown) => void,
+): Promise<DiscoveryCandidate[]> {
+  const results = await Promise.all(catalogs.map((catalog) => catalog.search(query).catch((err) => {
+    onError?.(err);
+    return [];
+  })));
+  return results.flat();
+}
+
+export async function searchDiscoveryLibrary(
+  abs: Pick<AbsClient, 'searchLibrary' | 'getLibraryItems'>,
+  token: string,
+  query: string,
+): Promise<AbsRawItem[]> {
+  const items = await abs.searchLibrary(token, query).catch((err) => ({ err }));
+  const key = normalizeKey(query);
+  const matchesTitle = ({ media }: AbsRawItem) => normalizeKey(
+    [media?.metadata?.title, media?.metadata?.subtitle].filter(Boolean).join(' '),
+  ).includes(key);
+  if (!Array.isArray(items)) {
+    if (!abs.getLibraryItems) throw items.err;
+    return key ? (await abs.getLibraryItems(token)).filter(matchesTitle) : [];
+  }
+  // Audiobookshelf search can miss punctuation and subtitle variants.
+  const fallback = key && !items.some(matchesTitle)
+    ? (await abs.getLibraryItems?.(token).catch(() => []) ?? []).filter(matchesTitle)
+    : [];
+  return dedupeAbsItems([...items, ...fallback]);
+}
+
+export function libraryDiscoveryCandidates(items: AbsRawItem[]): DiscoveryCandidate[] {
+  return items.map((item) => ({
+    book: buildUnmatchedAbsCatalogBook(item),
+    language: item.media?.metadata?.language,
+  }));
+}
+
+export function spokarrDiscoveryCandidates(items: SpokarrBook[]): DiscoveryCandidate[] {
+  const batches = new Map<string, SpokarrBook[]>();
+  for (const item of items) {
+    const title = discoveryDisplayTitle(item.title, item.subtitle);
+    const workKey = catalogBookId(title, item.authors?.[0] ?? '');
+    const series = item.series?.map(({ title, seq }) => ({ title, seq: seq ?? null }));
+    const partition = discoveryPartitionKey(item.title, item.subtitle, item.language, series);
+    const key = `${workKey}::${partition}`;
+    const batch = batches.get(key) ?? [];
+    // A catalog status cannot establish access to an Audiobookshelf item.
+    if (!batch.some(({ asin }) => asin.trim().toUpperCase() === item.asin.trim().toUpperCase())) {
+      batch.push({ ...item, status: undefined });
+    }
+    batches.set(key, batch);
+  }
+  return [...batches.values()].flatMap((batch) => {
+    const { title: sourceTitle, subtitle, language } = batch[0];
+    return groupCatalogBooks(batch).map((book) => ({
+      book: { ...book, title: discoveryDisplayTitle(sourceTitle, subtitle) },
+      language,
+      sourceTitle,
+    }));
+  });
+}
+
+export function mergeDiscoverySearch(
+  absItems: AbsRawItem[],
+  spokarrItems: SpokarrBook[],
+  additional: DiscoveryCandidate[] = [],
+  corrections?: GroupingCorrectionStore,
+): CatalogBook[] {
+  return groupDiscoveryBooks(discoverySearchCandidates(absItems, spokarrItems, additional), corrections)
+    .map((book) => ({ ...book, progress: book.progress ?? null }));
+}
+
+export function discoverySearchCandidates(
+  absItems: AbsRawItem[],
+  spokarrItems: SpokarrBook[],
+  additional: DiscoveryCandidate[],
+): DiscoveryCandidate[] {
+  return [
+    ...libraryDiscoveryCandidates(absItems),
+    ...spokarrDiscoveryCandidates(spokarrItems),
+    ...additional,
+  ];
+}
 
 export function dedupeAbsItems(items: AbsRawItem[]): AbsRawItem[] {
   const seen = new Set<string>();
@@ -45,6 +148,11 @@ export function toAbsMatchCandidates(items: AbsRawItem[]): AbsMatchCandidate[] {
 
 export function buildUnmatchedAbsCatalogBook(item: AbsRawItem): CatalogBook {
   const norm = normalizeAbsMetadata(item.media?.metadata);
+  const isGraphicAudio = /graphic\s*audio|dramatiz/i.test(
+    `${norm.title} ${norm.narratorName ?? ''} ${norm.publisher ?? ''}`,
+  );
+  const part = isGraphicAudio ? extractPartInfo(norm.title) : null;
+  const libraryItemId = part && part.totalParts > 1 ? null : item.id;
   const minutes = item.media?.duration
     ? Math.round(item.media.duration / 60)
     : null;
@@ -60,24 +168,24 @@ export function buildUnmatchedAbsCatalogBook(item: AbsRawItem): CatalogBook {
     publisher: norm.publisher,
     genres: norm.genres,
     rating: null,
-    inLibrary: true,
-    libraryItemId: item.id,
+    inLibrary: Boolean(libraryItemId),
+    libraryItemId,
     defaultEdition: {
+      id: editionId(null, item.id),
       asins: norm.asin ? [norm.asin] : [],
       primaryAsin: norm.asin ?? item.id,
       title: norm.title,
       narrators: norm.narrators,
-      isGraphicAudio: /graphic\s*audio|dramatiz/i.test(
-        `${norm.title} ${norm.narratorName ?? ''}`
-      ),
+      isGraphicAudio,
       isUnabridged: true,
       isUsaRegion: true,
       releaseDate: norm.releaseDate,
       minutes,
-      partCount: 1,
+      partCount: part?.totalParts ?? 1,
+      ...(part ? { partNumbers: [part.partNumber] } : {}),
       coverUrl: `/api/covers/${item.id}`,
       publisher: norm.publisher,
-      libraryItemId: item.id,
+      libraryItemId,
     },
     editions: [],
   };

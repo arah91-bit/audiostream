@@ -9,6 +9,17 @@ import { openDatabase } from '../db/sqlite.js';
 import { SavedStore } from '../db/saved-store.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
 
+function fixtureManifest(_token: string, id: string) {
+  return {
+    id, asin: 'B003ZWFO7E',
+    session: {
+      duration: 3600,
+      tracks: [{ index: 1, ino: 'track-1', startOffset: 0, duration: 3600 }],
+      chapters: [{ id: 1, start: 0, end: 3600, title: 'Chapter 1' }],
+    },
+  };
+}
+
 function makeTestConfig(): AppConfig {
   return {
     port: 0,
@@ -161,6 +172,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
         pollCount += 1;
         if (pollCount === 1) {
           return {
+            asin: 'B003ZWFO7E',
             request: {
               id: 101,
               asin: 'B003ZWFO7E',
@@ -172,6 +184,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
           };
         }
         return {
+          asin: 'B003ZWFO7E',
           request: {
             id: 101,
             asin: 'B003ZWFO7E',
@@ -186,6 +199,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     } as unknown as SpokarrClient;
 
     const absStub = {
+      getAudioManifest: vi.fn(async (token, id) => fixtureManifest(token, id)),
       startPlayback: vi.fn(
         async (_token: string, itemId: string): Promise<PlaybackSession> => ({
           sessionId: 'sess-77',
@@ -241,6 +255,48 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       expect(items[0].unstartedGrab?.libraryItemId).toBe('abs-item-77');
     });
 
+    const noticeUrl = `/api/saved/${encodeURIComponent(book.id)}/imports/${job.id}/ready-notice`;
+    const claim = (cookie: string) => app.inject({
+      method: 'POST', url: noticeUrl, headers: { cookie },
+    }).then((res) => res.json());
+    expect(await claim(authCookie(config, 'bob-id'))).toEqual({ claimed: false });
+    const claims = await Promise.all([claim(aliceCookie), claim(aliceCookie)]);
+    expect(claims.filter(({ claimed }) => claimed)).toHaveLength(1);
+    const afterClaim = await app.inject({
+      method: 'GET', url: '/api/saved', headers: { cookie: aliceCookie },
+    });
+    expect(afterClaim.json().items[0].unstartedGrab.status).toBe('ready');
+
+    const bobCookie = authCookie(config, 'bob-id');
+    const bobHeaders = { cookie: bobCookie };
+    const secondGrab = await app.inject({
+      method: 'POST', url: '/api/jobs/grab', headers: bobHeaders,
+      payload: { title: book.title, asins: book.defaultEdition.asins, book },
+    });
+    expect(secondGrab.json().job.id).toBe(job.id);
+    await vi.waitFor(async () => {
+      const saved = await app.inject({ method: 'GET', url: '/api/saved', headers: bobHeaders });
+      expect(saved.json().items[0]?.unstartedGrab?.status).toBe('ready');
+    });
+    const deferredPlay = await app.inject({
+      method: 'POST', url: '/api/player/abs-item-77/play', headers: bobHeaders,
+      payload: { deferReadyAcknowledgement: true },
+    });
+    expect(deferredPlay.statusCode).toBe(200);
+
+    const beforeAudio = await app.inject({ method: 'GET', url: '/api/saved', headers: bobHeaders });
+    expect(beforeAudio.json().items[0]?.unstartedGrab.status).toBe('ready');
+    const started = await app.inject({
+      method: 'POST', url: noticeUrl, headers: bobHeaders, payload: { started: true },
+    });
+    expect(started.json()).toEqual({ claimed: true });
+    expect(await claim(bobCookie)).toEqual({ claimed: false });
+    const staleSync = await app.inject({
+      method: 'POST', url: '/api/sync', headers: bobHeaders,
+      payload: { saved: { items: [{ ...beforeAudio.json().items[0], updatedAt: Date.now() + 1000 }] } },
+    });
+    expect(staleSync.json().saved).toEqual([]);
+
     // Starting playback on abs-item-77 clears the unstarted grab
     const playRes = await app.inject({
       method: 'POST',
@@ -270,6 +326,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
         absId: 'abs-item-88',
       })),
       getBook: vi.fn(async () => ({
+        asin: 'B003ZWFO7E',
         request: {
           id: 202,
           asin: 'B003ZWFO7E',
@@ -283,6 +340,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     } as unknown as SpokarrClient;
 
     const absStub = {
+      getAudioManifest: vi.fn(async (token, id) => fixtureManifest(token, id)),
       startPlayback: vi.fn(
         async (_token: string, itemId: string): Promise<PlaybackSession> => ({
           sessionId: 'sess-88',
@@ -541,7 +599,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       config,
       db,
       spokarr: spokarrStub,
-      abs: {} as AbsClient,
+      abs: { getAudioManifest: vi.fn(async (token, id) => ({ ...fixtureManifest(token, id), asin: 'B003C26RG4' })) } as unknown as AbsClient,
     });
     apps.push(app);
 

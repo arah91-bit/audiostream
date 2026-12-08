@@ -12,11 +12,13 @@ const buttonClass = 'min-h-11 rounded-lg border border-[var(--border-subtle)] px
 
 export function InstallationSecrets({ configuration, onSaved }: Props) {
   const [pushbulletApiKey, setPushbulletApiKey] = useState('');
+  const [torboxApiKey, setTorboxApiKey] = useState('');
   const [sessionSecret, setSessionSecret] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const pushbullet = configuration.connections?.pushbullet;
   const pushbulletConfigured = configuration.secretsConfigured.pushbulletApiKey;
+  const torboxConfigured = configuration.secretsConfigured.torboxApiKey;
   const sessionConfigured = configuration.secretsConfigured.sessionSecret;
 
   async function update(patch: Record<string, string>) {
@@ -25,6 +27,7 @@ export function InstallationSecrets({ configuration, onSaved }: Props) {
     try {
       onSaved(await api.updateOwnerConfiguration(patch));
       if ('pushbulletApiKey' in patch) setPushbulletApiKey('');
+      if ('torboxApiKey' in patch) setTorboxApiKey('');
       if ('sessionSecret' in patch) setSessionSecret('');
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'AudioStream could not save the installation secrets.');
@@ -37,6 +40,7 @@ export function InstallationSecrets({ configuration, onSaved }: Props) {
     event.preventDefault();
     const patch: Record<string, string> = {};
     if (pushbulletApiKey.trim()) patch.pushbulletApiKey = pushbulletApiKey;
+    if (torboxApiKey.trim()) patch.torboxApiKey = torboxApiKey;
     if (sessionSecret.trim()) patch.sessionSecret = sessionSecret;
     void update(patch);
   }
@@ -68,6 +72,29 @@ export function InstallationSecrets({ configuration, onSaved }: Props) {
         </div>
         <div className="space-y-2">
           <label className="block space-y-1 text-sm font-semibold">
+            <span>TorBox API key {torboxConfigured && '(configured)'}</span>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={torboxApiKey}
+              onChange={(event) => setTorboxApiKey(event.currentTarget.value)}
+              maxLength={4096}
+              disabled={saving}
+              className={inputClass}
+            />
+          </label>
+          <p className="text-sm text-[var(--text-secondary)]">
+            AudioStream checks your TorBox account when a listener presses Play. Account imports need an
+            Audiobookshelf API key and TorBox import directories on the server.
+          </p>
+          {torboxConfigured && (
+            <button type="button" disabled={saving} onClick={() => void update({ torboxApiKey: '' })} className={buttonClass}>
+              Disable TorBox acquisition
+            </button>
+          )}
+        </div>
+        <div className="space-y-2">
+          <label className="block space-y-1 text-sm font-semibold">
             <span>Listener session secret {sessionConfigured && '(configured)'}</span>
             <input
               type="password"
@@ -86,7 +113,7 @@ export function InstallationSecrets({ configuration, onSaved }: Props) {
             <p role="status" className="text-sm font-semibold">Restart AudioStream to apply the listener session secret.</p>
           )}
         </div>
-        <button type="submit" disabled={saving || (!pushbulletApiKey.trim() && !sessionSecret.trim())} className={buttonClass}>
+        <button type="submit" disabled={saving || (!pushbulletApiKey.trim() && !torboxApiKey.trim() && !sessionSecret.trim())} className={buttonClass}>
           {saving ? 'Saving…' : 'Save installation secrets'}
         </button>
         {error && <p role="alert" className="break-words text-sm">{error}</p>}

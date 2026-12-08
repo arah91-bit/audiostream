@@ -6,9 +6,11 @@ import {
   type BrowseCategoryResponse,
   type BrowseFeed,
   type CatalogBook,
+  type QualityProfile,
 } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
+import type { GroupingCorrectionStore } from '../db/grouping-correction-store.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import {
@@ -16,8 +18,15 @@ import {
   parsePaginationParams,
   TtlCache,
 } from '../lib/pagination.js';
-import { toAbsMatchCandidates } from '../services/catalog.js';
+import {
+  dedupeAbsItems,
+  filterGenreCatalogInputs,
+  mergeDiscoverySearch,
+  toAbsMatchCandidates,
+} from '../services/catalog.js';
+import { correctShelfBooks } from '../services/discovery-grouping.js';
 import { groupCatalogBooks } from '../services/grouping.js';
+import { rankBookEditions } from '../services/quality-ranking.js';
 
 export const BROWSE_CATEGORIES: BrowseCategory[] = [
   { id: 'fantasy', label: 'Fantasy', query: 'fantasy' },
@@ -36,9 +45,15 @@ export function registerBrowseRoutes(
   app: FastifyInstance,
   abs: AbsClient,
   spokarr: SpokarrClient,
-  config: AppConfig
+  config: AppConfig,
+  activeQualityProfile?: () => QualityProfile,
+  groupingCorrections?: GroupingCorrectionStore,
 ): void {
   const requireAuth = makeAuthGuard(config);
+  const rank = (items: CatalogBook[]) => {
+    const profile = activeQualityProfile?.();
+    return profile ? items.map((book) => rankBookEditions(book, profile)) : items;
+  };
   const categoryCache = new TtlCache<CatalogBook[]>();
 
   app.get('/api/browse', { preHandler: requireAuth }, async (request) => {
@@ -54,9 +69,14 @@ export function registerBrowseRoutes(
       .map((row) => ({
         id: row.id,
         title: row.title,
-        items: groupCatalogBooks(row.items, absCandidates),
+        items: rank(correctShelfBooks(groupCatalogBooks(row.items, absCandidates), groupingCorrections)),
       }))
       .filter((row) => row.items.length > 0);
+
+    if (!sections.length && absItems.length) {
+      const items = rank(mergeDiscoverySearch(absItems.slice(0, 24), [], [], groupingCorrections));
+      if (items.length) sections.push({ id: 'library', title: 'Your library', items });
+    }
 
     const feed: BrowseFeed = {
       categories: BROWSE_CATEGORIES,
@@ -93,16 +113,21 @@ export function registerBrowseRoutes(
             abs.getLibraryItems(token).catch(() => []),
           ]);
 
-          const absCandidates = toAbsMatchCandidates([
-            ...absSearchRaw,
-            ...absLibraryRaw,
-          ]);
+          const absItems = dedupeAbsItems([...absSearchRaw, ...absLibraryRaw]);
+          if (!spokarrRaw.length) {
+            const byGenre = [category.query, category.label].flatMap((genre) =>
+              filterGenreCatalogInputs(genre, [], absItems).abs
+            );
+            return mergeDiscoverySearch(dedupeAbsItems(byGenre), []);
+          }
+
+          const absCandidates = toAbsMatchCandidates(absItems);
 
           return groupCatalogBooks(spokarrRaw, absCandidates);
         }
       );
 
-      const sortedItems = sortCatalogBooks(allItems, sort);
+      const sortedItems = sortCatalogBooks(rank(correctShelfBooks(allItems, groupingCorrections)), sort);
       const page = paginateItems(sortedItems, pagination);
       const response: BrowseCategoryResponse = {
         category,

@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { CatalogAttribution } from './CatalogAttribution';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Bookmark,
@@ -15,10 +16,13 @@ import {
 } from 'lucide-react';
 import {
   getEditionLibraryItemId,
+  grabMatchesEdition,
+  isSameEdition,
   splitGenreSegments,
   type CatalogBook,
   type Edition,
   type GrabJob,
+  type GoogleBooksMetadata,
 } from '@audiostream/shared';
 import { api, formatDuration } from '../api';
 
@@ -35,15 +39,20 @@ function formatReleaseDate(value: string): string {
   return value;
 }
 
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
+
 interface Props {
   book: CatalogBook;
+  googleBooks?: GoogleBooksMetadata;
   listenerId?: string;
   initialEdition?: Edition;
   activeGrab: GrabJob | null;
+  readyNotice?: ReactNode;
   onClose: () => void;
   launcher?: HTMLButtonElement;
   onPlayLibraryItem: (itemId: string) => void;
   onGrabEdition: (title: string, edition: Edition) => void;
+  onSelectEdition?: () => void;
   onImportAndSave?: (title: string, edition: Edition) => void;
   onSelectAuthor?: (authorName: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
@@ -67,13 +76,16 @@ interface Props {
 
 export function BookDetailModal({
   book,
+  googleBooks,
   listenerId,
   initialEdition,
   activeGrab,
+  readyNotice,
   onClose,
   launcher,
   onPlayLibraryItem,
   onGrabEdition,
+  onSelectEdition,
   onImportAndSave,
   onSelectAuthor,
   onSelectSeries,
@@ -144,9 +156,8 @@ export function BookDetailModal({
   }, [onClose]);
 
   const bookEditions = book.editions.length > 0 ? book.editions : [book.defaultEdition];
-  const initialEditionIndex = initialEdition
-    ? bookEditions.findIndex((edition) => edition.primaryAsin === initialEdition.primaryAsin)
-    : 0;
+  const initialEditionIndex = bookEditions.findIndex((edition) =>
+    isSameEdition(edition, initialEdition ?? book.defaultEdition));
   const editions = initialEdition && initialEditionIndex === -1
     ? [initialEdition, ...bookEditions]
     : bookEditions;
@@ -160,24 +171,26 @@ export function BookDetailModal({
   const selected = editions[selectedIdx] ?? book.defaultEdition;
 
   const resolvedItemId = getEditionLibraryItemId(book, selected);
+  const canImport = selected.asins.length > 0 ||
+    Boolean(selected.sources?.length);
 
   const isGrabbingThis =
     !resolvedItemId &&
     activeGrab !== null &&
-    activeGrab.asins[0] === selected.primaryAsin &&
+    grabMatchesEdition(activeGrab, selected) &&
     activeGrab.status !== 'failed' &&
     activeGrab.status !== 'ready';
 
   const isFailedThis =
     !resolvedItemId &&
     activeGrab !== null &&
-    activeGrab.asins[0] === selected.primaryAsin &&
+    grabMatchesEdition(activeGrab, selected) &&
     activeGrab.status === 'failed';
 
   function handlePlayClick() {
     if (resolvedItemId) {
       onPlayLibraryItem(resolvedItemId);
-    } else {
+    } else if (canImport) {
       onGrabEdition(book.title, selected);
     }
   }
@@ -238,6 +251,11 @@ export function BookDetailModal({
         </div>
 
         <div className="px-5 sm:px-6 pb-6">
+          {readyNotice && (
+            <div className="mb-4 rounded-xl border border-[var(--border-subtle)] px-2 text-sm font-medium">
+              {readyNotice}
+            </div>
+          )}
           <div className="flex gap-4 items-start">
             <img
               src={selected.coverUrl ?? book.coverUrl ?? '/icon.svg'}
@@ -250,7 +268,7 @@ export function BookDetailModal({
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-medium text-emerald-500">
                     <CheckCircle2 className="w-3 h-3" /> In Library
                   </span>
-                ) : (
+                ) : canImport && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent)]/30 px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)]">
                     <Sparkles className="w-3 h-3" /> On Demand
                   </span>
@@ -314,6 +332,7 @@ export function BookDetailModal({
                   Narrated by {selected.narrators.join(', ')}
                 </p>
               )}
+              <CatalogAttribution editions={[book.defaultEdition, ...book.editions]} />
               {selected.minutes && (
                 <p className="text-xs text-[var(--text-muted)] mt-0.5">
                   {formatDuration(selected.minutes * 60)}
@@ -349,7 +368,7 @@ export function BookDetailModal({
                   />
                 </div>
               </div>
-            ) : (
+            ) : resolvedItemId || canImport ? (
               <button
                 type="button"
                 onClick={handlePlayClick}
@@ -358,13 +377,15 @@ export function BookDetailModal({
                 <Play className="w-5 h-5 fill-current" />
                 {resolvedItemId ? 'Play' : 'Import & Play'}
               </button>
+            ) : (
+              <p className="text-sm text-[var(--text-secondary)]">Import is unavailable for this recording.</p>
             )}
 
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => onAddToQueue?.(book, selected)}
-                disabled={!onAddToQueue}
+                disabled={!onAddToQueue || (!resolvedItemId && !canImport)}
                 className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer ${
                   isInQueue
                     ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)]'
@@ -376,7 +397,12 @@ export function BookDetailModal({
               </button>
               <button
                 type="button"
-                onClick={() => onToggleSave?.(book)}
+                onClick={() => onToggleSave?.(isSameEdition(selected, book.defaultEdition) ? book : {
+                  ...book,
+                  defaultEdition: selected,
+                  libraryItemId: resolvedItemId,
+                  progress: undefined,
+                })}
                 disabled={!onToggleSave}
                 className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer ${
                   isSaved
@@ -393,7 +419,7 @@ export function BookDetailModal({
                 <button
                   type="button"
                   onClick={() => onImportAndSave?.(book.title, selected)}
-                  disabled={!onImportAndSave || isGrabbingThis}
+                  disabled={!onImportAndSave || !canImport || isGrabbingThis}
                   className="flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40"
                 >
                   <Download className="w-4 h-4" />
@@ -502,9 +528,12 @@ export function BookDetailModal({
               <div className="space-y-2">
                 {editions.map((ed, idx) => (
                   <button
-                    key={ed.primaryAsin}
+                    key={ed.id ?? ed.primaryAsin}
                     type="button"
-                    onClick={() => setSelectedIdx(idx)}
+                    onClick={() => {
+                      if (idx !== selectedIdx) onSelectEdition?.();
+                      setSelectedIdx(idx);
+                    }}
                     className={`w-full text-left rounded-xl p-3 border transition cursor-pointer ${
                       idx === selectedIdx
                         ? 'bg-[var(--accent-soft)] border-[var(--accent)]/60 text-[var(--text-primary)]'
@@ -513,11 +542,16 @@ export function BookDetailModal({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium truncate">
-                        {ed.isGraphicAudio
-                          ? 'GraphicAudio (Dramatized)'
-                          : ed.isUnabridged
-                            ? 'Unabridged'
-                            : 'Abridged'}
+                        {ed.sources?.some((source) => source.provider === 'librivox' || source.provider === 'hardcover')
+                          ? ed.title
+                          : ed.isGraphicAudio
+                            ? 'GraphicAudio (Dramatized)'
+                            : ed.isUnabridged
+                              ? 'Unabridged'
+                              : ed.abridgmentKnown === false ? 'Recording' : 'Abridged'}
+                        {ed.language && /^[a-z]{2}$/.test(ed.language)
+                          ? ` · ${languageNames.of(ed.language)}`
+                          : ''}
                         {ed.partCount > 1 ? ` · ${ed.partCount} Parts` : ''}
                       </span>
                       {ed.minutes && (
@@ -546,6 +580,26 @@ export function BookDetailModal({
                 className="text-sm text-[var(--text-secondary)] leading-relaxed space-y-2"
                 dangerouslySetInnerHTML={{ __html: book.summary }}
               />
+            </div>
+          )}
+
+          {googleBooks && (
+            <div className="mt-6 space-y-2 text-sm text-[var(--text-secondary)]">
+              {!book.summary && googleBooks.description && (
+                <>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">Synopsis</h3>
+                  <p className="whitespace-pre-line leading-relaxed">{googleBooks.description}</p>
+                </>
+              )}
+              <a
+                className="flex w-fit flex-wrap items-center gap-2 font-semibold text-[var(--accent)] underline"
+                href={`https://books.google.com/books/about/?id=${encodeURIComponent(googleBooks.volumeId)}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <img src="https://books.google.com/googlebooks/images/poweredby.png" alt="Powered by Google" />
+                View book on Google Books
+              </a>
             </div>
           )}
 

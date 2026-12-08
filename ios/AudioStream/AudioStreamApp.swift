@@ -12,12 +12,8 @@ struct AudioStreamApp: App {
                 .preferredColorScheme(.dark)
                 .onOpenURL { model.propose($0.absoluteString) }
                 .task { await model.restore() }
-                .onChange(of: phase) { _, value in
-                    if value == .active {
-                        model.listener?.player.refresh()
-                    } else {
-                        model.listener?.player.checkpointPosition()
-                    }
+                .onChange(of: phase == .active && !model.showPicker && !model.showLogin, initial: true) { _, active in
+                    model.listenerForeground = active
                 }
         }
     }
@@ -34,6 +30,9 @@ final class ListenerModel: ObservableObject {
     @Published var showPicker = false
     @Published var showLogin = false
     @Published var scanner = false
+    var listenerForeground = false {
+        didSet { listener?.setForeground(listenerForeground) }
+    }
 
     private var client: ServerClient?
     private var signingIn: ServerClient?
@@ -123,7 +122,7 @@ final class ListenerModel: ObservableObject {
             try SessionVault.save(JSONSerialization.data(withJSONObject: identity), key: client.pairing.scope() + ":identity")
         }
         listener?.close()
-        listener = ListenerWebView(client: client, identity: identity, actions: [
+        listener = ListenerWebView(client: client, identity: identity, foreground: listenerForeground, actions: [
             "changeServer": { [weak self] in self?.changeServer() },
             "signIn": { [weak self] in self?.showLogin = true; self?.error = nil },
             "signOut": { [weak self] in self?.signOut() }

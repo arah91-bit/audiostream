@@ -141,6 +141,39 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     }
   });
 
+  it('keeps the listener library browsable while Spokarr is rate limited', async () => {
+    const config = makeTestConfig();
+    const rateLimited = vi.fn().mockRejectedValue(new Error('Spokarr API request failed (429)'));
+    const app = await buildApp({
+      config,
+      db: openDatabase(':memory:'),
+      abs: {
+        getLibraryItems: vi.fn().mockResolvedValue([
+          { id: 'fantasy-book', media: { metadata: { title: 'Fantasy Book', genres: ['Fantasy'] } } },
+          { id: 'history-book', media: { metadata: { title: 'History Book', genres: ['History'] } } },
+        ]),
+        searchLibrary: vi.fn().mockResolvedValue([]),
+      } as unknown as AbsClient,
+      spokarr: { discover: rateLimited, search: rateLimited } as unknown as SpokarrClient,
+    });
+    apps.push(app);
+    const headers = { cookie: authCookie(config) };
+    const browse = await app.inject({ url: '/api/browse', headers });
+    expect(browse.json().sections).toEqual([
+      expect.objectContaining({
+        title: 'Your library',
+        items: expect.arrayContaining([
+          expect.objectContaining({ libraryItemId: 'fantasy-book', inLibrary: true }),
+          expect.objectContaining({ libraryItemId: 'history-book', inLibrary: true }),
+        ]),
+      }),
+    ]);
+    const category = await app.inject({ url: '/api/browse/categories/fantasy', headers });
+    expect(category.json().items).toEqual([
+      expect.objectContaining({ libraryItemId: 'fantasy-book', inLibrary: true }),
+    ]);
+  });
+
   it('requires authentication for browse endpoints', async () => {
     const config = makeTestConfig();
     const app = await buildApp({
@@ -478,6 +511,12 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
     apps.push(app);
 
+    const preview = await app.inject({
+      url: '/api/search?q=Dune&scope=library',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(preview.statusCode).toBe(200);
+
     const res = await app.inject({
       method: 'GET',
       url: '/api/search?q=Dune',
@@ -486,6 +525,9 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
 
     expect(res.statusCode).toBe(200);
     const { items, total } = res.json<SearchCatalogResponse>();
+    const playTargets = (books: SearchCatalogResponse['items']) =>
+      books.map(({ id, libraryItemId, defaultEdition }) => [id, libraryItemId, defaultEdition.id]);
+    expect(playTargets(items)).toEqual(playTargets(preview.json<SearchCatalogResponse>().items));
     expect(total).toBe(2);
     expect(items).toHaveLength(2);
     expect(items).toEqual(expect.arrayContaining([

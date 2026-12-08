@@ -8,14 +8,44 @@ export function isAudiobookshelfAdmin(type: string): boolean {
   return type === 'admin' || type === 'root';
 }
 
+export type CatalogRecordingSource =
+  | { provider: 'audiobookdb'; workId: string; recordingId: string }
+  | { provider: 'hardcover'; workId: string; recordingId: string }
+  | { provider: 'librivox'; recordingId: string }
+  | { provider: 'audnexus'; recordingId: string };
+
+export const qualityRuleIds = ['graphicAudio', 'newest', 'bitrate', 'm4b'] as const;
+export type QualityRuleId = (typeof qualityRuleIds)[number];
+
+export interface QualityProfile {
+  id: string;
+  name: string;
+  preferInstantPlayback: boolean;
+  rules: { id: QualityRuleId; enabled: boolean }[];
+}
+
+export interface QualityProfiles {
+  activeProfileId: string;
+  profiles: QualityProfile[];
+}
+
 export interface Edition {
+  /** Stable AudioStream recording identity. Older client data may omit this field. */
+  id?: string;
+  sources?: CatalogRecordingSource[];
+  language?: string | null;
   /** Ordered ASINs (1 for standard editions, N for multi-part GraphicAudio splits). */
   asins: string[];
+  /** Known part numbers in the same order as asins. */
+  partNumbers?: number[];
+  bitrateKbps?: number | null;
+  audioFormat?: string | null;
   primaryAsin: string;
   title: string;
   narrators: string[];
   isGraphicAudio: boolean;
   isUnabridged: boolean;
+  abridgmentKnown?: boolean;
   isUsaRegion: boolean;
   releaseDate: string | null;
   minutes: number | null;
@@ -41,7 +71,7 @@ export interface CatalogBook {
   /** True if at least one edition has a playable start in Audiobookshelf. */
   inLibrary: boolean;
   libraryItemId: string | null;
-  /** Default ranked edition (GraphicAudio > Unabridged > USA > Newest). */
+  /** Edition selected for the main Play action. */
   defaultEdition: Edition;
   /** All grouped editions in ranked order. */
   editions: Edition[];
@@ -49,11 +79,41 @@ export interface CatalogBook {
   progress?: LibraryItem['progress'];
 }
 
+export interface GroupingBook {
+  id: string;
+  title: string;
+  subtitle: string | null;
+  authors: string[];
+  recordings: { keys: string[]; edition: Edition }[];
+}
+
+export interface GroupingCorrection {
+  operation: 'combine' | 'separate';
+  left: string[];
+  right: string[];
+}
+
+export function isSameEdition(a: Edition, b: Edition): boolean {
+  return a.id && b.id ? a.id === b.id : a.primaryAsin === b.primaryAsin;
+}
+
 export function getEditionLibraryItemId(book: CatalogBook, edition: Edition): string | null {
-  if (edition.isGraphicAudio && edition.partCount > 1) {
+  if (edition.libraryItemId || (edition.isGraphicAudio && edition.partCount > 1) ||
+      edition.sources?.some((source) => source.provider === 'librivox' ||
+        (source.provider === 'audiobookdb' && edition.asins.length === 0))) {
     return edition.libraryItemId;
   }
-  return edition.libraryItemId ?? book.libraryItemId;
+  return isSameEdition(edition, book.defaultEdition) ? book.libraryItemId : null;
+}
+
+export function grabMatchesEdition(job: GrabJob, edition: Edition): boolean {
+  const source = job.source;
+  return source
+    ? edition.sources?.some((candidate) => candidate.provider === source.provider &&
+        candidate.recordingId === source.recordingId &&
+        (source.provider !== 'audiobookdb' || (candidate.provider === 'audiobookdb' &&
+          candidate.workId === source.workId))) ?? false
+    : edition.primaryAsin === job.asins[0];
 }
 
 export function applyReadyGrabToBook(book: CatalogBook, job: GrabJob | null): CatalogBook {
@@ -61,7 +121,7 @@ export function applyReadyGrabToBook(book: CatalogBook, job: GrabJob | null): Ca
 
   const libraryItemId = job.libraryItemId;
   const markEditionReady = (edition: Edition): Edition =>
-    edition.primaryAsin === job.asins[0] ? { ...edition, libraryItemId } : edition;
+    grabMatchesEdition(job, edition) ? { ...edition, libraryItemId } : edition;
 
   return {
     ...book,
@@ -284,6 +344,7 @@ export type GrabJobStatus =
   | 'failed';
 
 export interface GrabJob {
+  source?: CatalogRecordingSource;
   id: string;
   title: string;
   asins: string[];
@@ -345,11 +406,30 @@ export type UserPreferencesPatch = Partial<
   >
 >;
 
+export type RecordingRequestDelivery = 'pending' | 'delivered' | 'failed' | 'unavailable';
+
+export type RecordingRequestRetry = 'fulfilled' | 'acquiring' | 'open';
+
+export interface RecordingRequestInput {
+  query: string;
+  title: string;
+  author: string;
+  performance: string;
+}
+
+export interface RecordingRequest extends RecordingRequestInput {
+  id: string;
+  deliveryStatus: RecordingRequestDelivery;
+}
+
 export interface SavedBook {
   id: string;
   book: CatalogBook;
   isBookmarked: boolean;
   unstartedGrab: GrabJob | null;
+  recordingRequest?: Pick<RecordingRequest, 'id' | 'performance' | 'deliveryStatus'> & {
+    status?: 'open' | 'closed' | 'fulfilled' | 'unavailable';
+  };
   bookmarkUpdatedAt?: number;
   savedAt: number;
   updatedAt: number;
@@ -387,7 +467,13 @@ export interface BrowseCategoryResponse {
   nextOffset?: number;
 }
 
+export interface GoogleBooksMetadata {
+  volumeId: string;
+  description: string | null;
+}
+
 export interface SearchCatalogResponse {
+  googleBooks?: Record<string, GoogleBooksMetadata>;
   items: CatalogBook[];
   total?: number;
   hasMore?: boolean;

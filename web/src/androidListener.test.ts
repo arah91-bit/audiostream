@@ -5,6 +5,7 @@ afterEach(() => {
   delete window.AudioStreamIOS;
   delete window.completeAndroidRequest;
   delete window.updateAndroidPlayback;
+  delete window.updateAndroidForeground;
   vi.restoreAllMocks();
   vi.resetModules();
 });
@@ -35,6 +36,26 @@ describe('Android listener transport', () => {
     const response = await pending;
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'Sign in to the original listener account' });
+  });
+
+  it('reports Activity backgrounding even while the Android WebView is still visible', async () => {
+    let foreground = true;
+    const { isListenerVisible, subscribeAndroidForeground } = await connectAndroid();
+    window.AudioStreamAndroid!.foreground = () => foreground;
+    const listener = vi.fn();
+    const unsubscribe = subscribeAndroidForeground(listener);
+    expect(isListenerVisible()).toBe(true);
+
+    foreground = false;
+    window.updateAndroidForeground?.(false);
+    expect(isListenerVisible()).toBe(false);
+    expect(listener).toHaveBeenLastCalledWith(false);
+
+    foreground = true;
+    window.updateAndroidForeground?.(true);
+    expect(isListenerVisible()).toBe(true);
+    expect(listener).toHaveBeenLastCalledWith(true);
+    unsubscribe();
   });
 
   it('signs out of the native listening session when the web settings request it', async () => {

@@ -40,8 +40,10 @@ export interface AbsProgressUpdate {
 }
 
 export interface AbsRawMetadata {
+  isbn?: string;
   title?: string;
   subtitle?: string | null;
+  language?: string | null;
   description?: string | null;
   authorName?: string;
   authors?: { id?: string; name?: string }[];
@@ -58,6 +60,7 @@ export interface AbsRawMetadata {
 
 export interface AbsRawItem {
   id: string;
+  path?: string;
   media?: {
     duration?: number;
     metadata?: AbsRawMetadata;
@@ -65,6 +68,11 @@ export interface AbsRawItem {
 }
 
 interface AbsExpandedBook {
+  id?: string;
+  libraryId?: string;
+  path?: string;
+  isMissing?: boolean;
+  isInvalid?: boolean;
   media?: {
     duration: number;
     metadata?: AbsRawMetadata;
@@ -359,13 +367,14 @@ export class AbsClient {
    * Triggers a fast incremental Audiobookshelf scan (without `force=1`) so
    * newly imported folders are indexed without re-reading all existing books.
    */
-  async triggerScan(token: string): Promise<boolean> {
+  async triggerScan(token: string, signal?: AbortSignal): Promise<boolean> {
     try {
       const res = await fetch(
         `${this.baseUrl}/api/libraries/${this.libraryId}/scan`,
         {
           method: 'POST',
           headers: this.headers(token),
+          signal,
         }
       );
       return res.ok;
@@ -423,12 +432,26 @@ export class AbsClient {
     return null;
   }
 
-  async getLibraryItems(token: string, pageSize = 500): Promise<AbsRawItem[]> {
+  async getLibrary(token: string, libraryId: string, signal?: AbortSignal): Promise<{
+    id: string;
+    mediaType: string;
+    folders: { path?: string; fullPath?: string }[];
+  }> {
+    const res = await fetch(`${this.baseUrl}/api/libraries/${encodeURIComponent(libraryId)}`, {
+      headers: this.headers(token),
+      signal,
+    });
+    if (!res.ok) throw new Error(`ABS library fetch failed (${res.status})`);
+    const payload = await res.json();
+    return payload.library ?? payload;
+  }
+
+  async getLibraryItems(token: string, pageSize = 500, signal?: AbortSignal): Promise<AbsRawItem[]> {
     const items: AbsRawItem[] = [];
     for (let page = 0; ; page += 1) {
       const res = await fetch(
         `${this.baseUrl}/api/libraries/${this.libraryId}/items?limit=${pageSize}&page=${page}`,
-        { headers: this.headers(token) }
+        { headers: this.headers(token), signal }
       );
       if (!res.ok) return items;
       const { results = [], total } = (await res.json()) as {
@@ -455,13 +478,20 @@ export class AbsClient {
   }
 
   async getDownloadSession(token: string, itemId: string): Promise<PlaybackSession> {
+    return (await this.getAudioManifest(token, itemId)).session;
+  }
+
+  async getAudioManifest(token: string, itemId: string, signal?: AbortSignal) {
     const itemSegment = encodeURIComponent(itemId);
     const res = await fetch(`${this.baseUrl}/api/items/${itemSegment}?expanded=1&include=progress`, {
       headers: this.headers(token),
+      signal,
     });
     if (!res.ok) throw new Error(`ABS item fetch failed (${res.status})`);
 
-    const { media, userMediaProgress } = (await res.json()) as AbsExpandedBook;
+    const item = (await res.json()) as AbsExpandedBook;
+    const { media, userMediaProgress } = item;
+    if (item.isMissing || item.isInvalid) throw new Error('Audiobookshelf item is unavailable');
     if (!media || !Array.isArray(media.chapters)) {
       throw new Error('Audiobookshelf did not provide chapter information');
     }
@@ -484,7 +514,7 @@ export class AbsClient {
       };
     });
 
-    return {
+    const session: PlaybackSession = {
       sessionId: `offline-${itemId}`,
       libraryItemId: itemId,
       title: media.metadata?.title?.trim() || 'Audiobook',
@@ -498,6 +528,10 @@ export class AbsClient {
       currentTime: userMediaProgress?.currentTime ?? 0,
       chapters: media.chapters,
       tracks,
+    };
+    return {
+      id: item.id, libraryId: item.libraryId, path: item.path, asin: norm.asin, session,
+      trackPaths: media.tracks.map((track) => track.metadata?.path),
     };
   }
 
@@ -641,7 +675,8 @@ export class AbsClient {
     itemId: string,
     ino: string,
     rangeHeader?: string,
-    ifRangeHeader?: string
+    ifRangeHeader?: string,
+    signal?: AbortSignal,
   ): Promise<Response> {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -650,8 +685,9 @@ export class AbsClient {
       headers.Range = rangeHeader;
       if (ifRangeHeader) headers['If-Range'] = ifRangeHeader;
     }
-    return fetch(`${this.baseUrl}/api/items/${itemId}/file/${ino}`, {
+    return fetch(`${this.baseUrl}/api/items/${encodeURIComponent(itemId)}/file/${encodeURIComponent(ino)}`, {
       headers,
+      signal,
     });
   }
 

@@ -10,6 +10,8 @@ import type {
   ConfigurationView,
   Edition,
   GenreCatalogResponse,
+  GroupingBook,
+  GroupingCorrection,
   GrabJob,
   HomeFeed,
   NarratorCatalogResponse,
@@ -18,6 +20,10 @@ import type {
   PlayQueueSource,
   PlayQueueState,
   PublisherCatalogResponse,
+  QualityProfiles,
+  RecordingRequest,
+  RecordingRequestInput,
+  RecordingRequestRetry,
   SavedBook,
   SearchCatalogResponse,
   SeriesCatalogResponse,
@@ -73,6 +79,13 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   version: (signal: AbortSignal) =>
     jsonFetch<{ version: string }>('/api/version', { signal }),
+  ownerQualityProfiles: (signal: AbortSignal) =>
+    jsonFetch<QualityProfiles>('/api/owner/quality-profiles', { signal }),
+  updateOwnerQualityProfiles: (profiles: QualityProfiles) =>
+    jsonFetch<QualityProfiles>('/api/owner/quality-profiles', {
+      method: 'PUT',
+      body: JSON.stringify(profiles),
+    }),
   ownerConfiguration: (signal: AbortSignal) =>
     jsonFetch<ConfigurationView>('/api/owner/configuration', { signal }),
   listOwnerAudiobookLibraries: (absUrl: string, absApiKey: string) =>
@@ -111,10 +124,16 @@ export const api = {
       `/api/browse/categories/${encodeURIComponent(categoryId)}${qs ? `?${qs}` : ''}`
     );
   },
-  search: (q: string, offset = 0, sort: CatalogSortOption = 'featured') => {
+  search: (
+    q: string,
+    offset = 0,
+    sort: CatalogSortOption = 'featured',
+    scope?: 'library'
+  ) => {
     const params = new URLSearchParams({ q });
     if (offset > 0) params.set('offset', String(offset));
     if (sort !== 'featured') params.set('sort', sort);
+    if (scope) params.set('scope', scope);
     return jsonFetch<SearchCatalogResponse>(`/api/search?${params.toString()}`);
   },
   author: (name: string) =>
@@ -137,13 +156,42 @@ export const api = {
     jsonFetch<GenreCatalogResponse>(
       `/api/genres/${encodeURIComponent(name)}`
     ),
-  startGrab: (title: string, asins: string[], book?: CatalogBook) =>
+  startGrab: (title: string, asins: string[], book?: CatalogBook, source?: GrabJob['source'], play = true) =>
     jsonFetch<{ job: GrabJob }>('/api/jobs/grab', {
       method: 'POST',
-      body: JSON.stringify({ title, asins, ...(book ? { book } : {}) }),
+      body: JSON.stringify({ title, asins, ...(!play ? { play } : {}), ...(book ? { book } : {}), ...(source ? { source } : {}) }),
     }),
   getJob: (jobId: string) =>
     jsonFetch<{ job: GrabJob }>(`/api/jobs/${encodeURIComponent(jobId)}`),
+  requestRecording: (input: RecordingRequestInput) =>
+    jsonFetch<{ request: RecordingRequest; item: SavedBook }>('/api/recording-requests', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  searchGroupingBooks: (q: string, compare: string) =>
+    jsonFetch<{ items: GroupingBook[]; libraryAvailable: boolean }>(
+      `/api/owner/grouping?${new URLSearchParams(compare ? { q, compare } : { q })}`,
+    ),
+  correctBookGrouping: (correction: GroupingCorrection) =>
+    jsonFetch<{ ok: true }>('/api/owner/grouping', {
+      method: 'POST', body: JSON.stringify(correction),
+    }),
+  ownerRecordingRequests: (signal?: AbortSignal) =>
+    jsonFetch<{ requests: RecordingRequest[] }>('/api/owner/recording-requests', { signal }),
+  searchRequestLibrary: (q: string) =>
+    jsonFetch<{ items: CatalogBook[] }>(`/api/owner/recording-requests/library?${new URLSearchParams({ q })}`),
+  retryRecordingRequest: (id: string) =>
+    jsonFetch<{ outcome: RecordingRequestRetry }>(`/api/owner/recording-requests/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
+  linkRecordingRequest: (id: string, libraryItemId: string) =>
+    jsonFetch<{ ok: true }>(`/api/owner/recording-requests/${encodeURIComponent(id)}/link`, {
+      method: 'POST', body: JSON.stringify({ libraryItemId }),
+    }),
+  dismissRecordingRequest: (id: string) =>
+    jsonFetch<{ ok: true }>(`/api/owner/recording-requests/${encodeURIComponent(id)}/dismiss`, { method: 'POST' }),
+  resendRecordingRequest: (id: string) =>
+    jsonFetch<{ request: RecordingRequest }>(`/api/owner/recording-requests/${encodeURIComponent(id)}/resend`, {
+      method: 'POST',
+    }),
   getSaved: () => jsonFetch<{ items: SavedBook[] }>('/api/saved'),
   saveBook: (book: CatalogBook) =>
     jsonFetch<{ item: SavedBook }>('/api/saved', {
@@ -155,15 +203,22 @@ export const api = {
       `/api/saved/${encodeURIComponent(bookId)}`,
       { method: 'DELETE' }
     ),
+  claimReadyNotice: (bookId: string, jobId: string, started = false) =>
+    jsonFetch<{ claimed: boolean }>(
+      `/api/saved/${encodeURIComponent(bookId)}/imports/${encodeURIComponent(jobId)}/ready-notice`,
+      { method: 'POST', body: JSON.stringify({ started }), keepalive: started },
+    ),
   dismissSavedGrab: (bookId: string, jobId: string) =>
     jsonFetch<{ ok: boolean }>(
       `/api/saved/${encodeURIComponent(bookId)}/imports/${encodeURIComponent(jobId)}`,
       { method: 'DELETE' }
     ),
-  startPlay: (itemId: string, supportedMimeTypes?: string[]) =>
+  startPlay: (itemId: string, supportedMimeTypes?: string[], deferReadyAcknowledgement = false) =>
     jsonFetch<{ session: PlaybackSession }>(`/api/player/${encodeURIComponent(itemId)}/play`, {
       method: 'POST',
-      ...(supportedMimeTypes && { body: JSON.stringify({ supportedMimeTypes }) }),
+      ...((supportedMimeTypes || deferReadyAcknowledgement) && {
+        body: JSON.stringify({ supportedMimeTypes, ...(deferReadyAcknowledgement && { deferReadyAcknowledgement }) }),
+      }),
     }),
   getDownloadSession: (itemId: string) =>
     jsonFetch<{ session: PlaybackSession }>(

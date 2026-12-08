@@ -8,6 +8,7 @@ import type { PreferencesStore } from '../db/preferences-store.js';
 import type { QueueStore } from '../db/queue-store.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import type { RecordingRequests } from '../services/recording-requests.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 /**
@@ -22,7 +23,8 @@ export function registerSyncRoutes(
     savedStore: SavedStore;
   },
   config: AppConfig,
-  orchestrator?: GrabOrchestrator
+  orchestrator: GrabOrchestrator,
+  recordingRequests: RecordingRequests
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -89,18 +91,10 @@ export function registerSyncRoutes(
         }
       }
 
-      if (orchestrator) {
-        await orchestrator.reconcileSavedItems(
-          stores.savedStore.list(userId),
-          (book, job) => stores.savedStore.updateGrab(userId, book, job),
-          request.session!.absToken
-        );
-      }
-
       return {
         preferences,
         queue,
-        saved: stores.savedStore.list(userId),
+        saved: await recordingRequests.refreshSaved(userId, request.session!.absToken, orchestrator),
         syncedAt: Date.now(),
       };
     }

@@ -1,3 +1,4 @@
+import { CatalogAttribution } from './CatalogAttribution';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -34,6 +35,15 @@ interface SavedViewProps {
   onRemoveFromQueue?: (bookId: string) => void;
   onClearQueue?: () => void;
   onRemoveDownload?: (libraryItemId: string) => void;
+}
+
+function recordingRequestLabel(request: NonNullable<SavedBook['recordingRequest']>): string {
+  switch (request.status) {
+    case 'closed': return 'Request closed';
+    case 'unavailable': return 'Recording unavailable in your library';
+    case 'fulfilled': return 'Ready to play';
+    default: return request.deliveryStatus === 'delivered' ? 'Admin notified.' : 'Saved for admin attention.';
+  }
 }
 
 function GrabStatusPill({ grab }: { grab: GrabJob }) {
@@ -118,7 +128,8 @@ export function SavedView({
   }, []);
 
   const grabItems = items.filter((item) => item.unstartedGrab !== null);
-  const bookmarkedItems = items.filter((item) => item.isBookmarked);
+  const requestedItems = items.filter((item) => item.recordingRequest && !item.unstartedGrab);
+  const bookmarkedItems = items.filter((item) => item.isBookmarked && (!item.recordingRequest || item.unstartedGrab));
 
   return (
     <div className="space-y-8">
@@ -194,6 +205,10 @@ export function SavedView({
                     </button>
                   </div>
 
+                  {grab.status === 'failed' && grab.message && (
+                    <p className="text-xs text-[var(--text-secondary)]">{grab.message}</p>
+                  )}
+
                   {inProgress && (
                     <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
                       <div
@@ -214,6 +229,38 @@ export function SavedView({
               );
             })}
           </div>
+        </section>
+      )}
+
+      {requestedItems.length > 0 && (
+        <section className="space-y-3" aria-label="Recording requests">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            Recording requests
+          </h2>
+          <ul className="space-y-2.5">
+            {requestedItems.map(({ id, book, recordingRequest }) => (
+              <li key={id} className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
+                <p className="text-sm font-semibold">{book.title}</p>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {[...book.authors, recordingRequest?.performance].filter(Boolean).join(' · ')}
+                </p>
+                <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                  {recordingRequest && recordingRequestLabel(recordingRequest)}
+                </p>
+                {recordingRequest?.status === 'fulfilled' && book.libraryItemId && (
+                  <button
+                    type="button"
+                    onClick={() => onPlayLibraryItem(book.libraryItemId!)}
+                    aria-label={`Play ${book.title}`}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-[var(--accent-contrast)]"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Play
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 
@@ -308,6 +355,7 @@ export function SavedView({
                     </p>
                   </div>
                 </button>
+                <CatalogAttribution editions={[item.book.defaultEdition, ...item.book.editions]} />
                 <button
                   type="button"
                   onClick={() => onToggleSave(item.book)}

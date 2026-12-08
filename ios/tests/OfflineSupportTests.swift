@@ -55,6 +55,7 @@ struct OfflineSupportTests {
         try await checkDownload(client, other: ServerClient(other))
         try await checkWeakValidator(client)
         await checkJournal(client, other: ServerClient(other))
+        await checkRewindAfterReconnect(client)
         try await checkListeningAfterReconnect(client)
     }
 
@@ -162,6 +163,41 @@ struct OfflineSupportTests {
         precondition(position(acknowledged) == 12)
         precondition(position(ProgressJournal(client: client, listener: "bob")) == 1)
         precondition(position(ProgressJournal(client: other, listener: "alice")) == 1)
+    }
+
+    private static func checkRewindAfterReconnect(_ client: ServerClient) async {
+        let journal = ProgressJournal(client: client, listener: "alice")
+        var rewindAt: Int64 = 0
+        client.sendProgress = { path, body in
+            precondition(path == "/api/player/session/rewind-session/sync")
+            let sent = try JSONSerialization.jsonObject(with: body!) as! [String: Any]
+            precondition(sent["currentTime"] as? Double == 10)
+            rewindAt = sent["changedAt"] as! Int64
+            throw URLError(.networkConnectionLost)
+        }
+        journal.save(item: "rewind", session: "rewind-session", position: 10, duration: 100,
+                     listened: 0, finished: false)
+        await journal.flush()?.value
+        journal.close()
+        precondition(rewindAt > 0)
+
+        let restored = ProgressJournal(client: client, listener: "alice")
+        precondition(restored.resumePosition("rewind", fallback: 85, offline: false,
+                                            changedAt: rewindAt - 1, lastUpdate: rewindAt - 1) == 10)
+        precondition(restored.resumePosition("rewind", fallback: 80, offline: false,
+                                            changedAt: rewindAt + 1, lastUpdate: rewindAt + 1) == 80)
+        client.sendProgress = { path, body in
+            precondition(path == "/api/player/session/rewind-session/sync")
+            let sent = try JSONSerialization.jsonObject(with: body!) as! [String: Any]
+            precondition(sent["currentTime"] as? Double == 10 && sent["changedAt"] as? Int64 == rewindAt)
+            let result: [String: Any] = [
+                "applied": true, "changedAt": rewindAt,
+                "position": ["currentTime": 10, "lastUpdate": rewindAt, "isFinished": false]
+            ]
+            return (try JSONSerialization.data(withJSONObject: result), 200)
+        }
+        await restored.flush()?.value
+        precondition(restored.flush() == nil)
     }
 
     private static func checkListeningAfterReconnect(_ client: ServerClient) async throws {

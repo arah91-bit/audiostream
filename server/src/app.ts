@@ -1,3 +1,6 @@
+import { GroupingCorrectionStore } from './db/grouping-correction-store.js';
+import { registerGroupingCorrectionRoutes } from './routes/grouping-corrections.js';
+import { GoogleBooksClient, googleBooksApiKeySetting } from './clients/google-books.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,8 +10,23 @@ import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { AbsClient } from './clients/abs.js';
+import { AudnexusClient, audnexusSettings } from './clients/audnexus.js';
+import { LibrivoxClient, librivoxSetting } from './clients/librivox.js';
+import { AudiobookDbClient, audiobookDbSettings, validateAudiobookDbSettings } from './clients/audiobookdb.js';
+import { HardcoverClient, hardcoverSettings, validateHardcoverSettings } from './clients/hardcover.js';
+import { sabnzbdConnection, sabnzbdSettings } from './clients/local-sabnzbd.js';
+import { personalProwlarrConnection, personalProwlarrSettings } from './clients/personal-prowlarr.js';
+import { createQBittorrentAdapter, personalTorrentConnection, personalTorrentImportConnection, personalTorrentSettings } from './clients/local-qbittorrent.js';
 import { SpokarrClient } from './clients/spokarr.js';
+import { publicProwlarrConnection, publicProwlarrSettings, validatePublicProwlarr } from './clients/public-prowlarr.js';
+import { torboxApiKeySetting } from './clients/torbox.js';
+import { PersonalGrab } from './services/personal-grab.js';
+import { createSabnzbdAdapter } from './services/sabnzbd-acquisition.js';
+import { StagedAudioPublisher } from './services/staged-audio-publisher.js';
+import { TorboxAccount, TorboxPublic } from './services/torbox-account.js';
 import { loadConfig, type AppConfig } from './config.js';
+import { QualityProfileStore } from './db/quality-profile-store.js';
+import { registerQualityProfileRoutes } from './routes/quality-profiles.js';
 import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
 import { SavedStore } from './db/saved-store.js';
@@ -29,8 +47,14 @@ import { registerPlayerRoutes } from './routes/player.js';
 import { registerPreferencesRoutes } from './routes/preferences.js';
 import { registerProgressRoutes } from './routes/progress.js';
 import { registerQueueRoutes } from './routes/queue.js';
+import { registerRecordingRequestRoutes } from './routes/recording-requests.js';
+import { RecordingRequests } from './services/recording-requests.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
+import { searchOptionalCatalogs, spokarrDiscoveryCandidates } from './services/catalog.js';
+import { SpokarrManualGrab } from './services/spokarr-manual-grab.js';
+import { LibrivoxPublisher } from './services/librivox-publisher.js';
+import { MultipartPublisher } from './services/multipart-publisher.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
 import { makePlaybackProgressReconciler } from './services/playback-progress.js';
 import { PushbulletAlerts } from './services/pushbullet.js';
@@ -67,6 +91,16 @@ export async function buildApp(
     config.dbPath,
     [
       listenerUrlSetting,
+      ...audiobookDbSettings,
+      ...audnexusSettings,
+      ...hardcoverSettings,
+      googleBooksApiKeySetting,
+      librivoxSetting,
+      ...sabnzbdSettings,
+      ...personalProwlarrSettings,
+      ...personalTorrentSettings,
+      torboxApiKeySetting,
+      ...publicProwlarrSettings,
       {
         name: 'sessionSecret',
         file: 'secrets.json',
@@ -84,8 +118,13 @@ export async function buildApp(
       ...spokarrSettings(config.spokarrUrl, config.spokarrAdminUser, config.spokarrAdminPass),
     ],
     (diagnostic) => app.log.warn(diagnostic, 'Rejected installation configuration'),
-    undefined,
-    [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection],
+    (settings) => {
+      validateAudiobookDbSettings(settings);
+      validateHardcoverSettings(settings);
+      validatePublicProwlarr(settings);
+    },
+    [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection,
+      sabnzbdConnection, publicProwlarrConnection, personalProwlarrConnection, personalTorrentConnection, personalTorrentImportConnection(config.personalTorrentImport)],
     options.initialInstallationSettings,
     (settings) => app.log.info({ settings }, 'Restart AudioStream to apply these settings'),
   );
@@ -118,22 +157,119 @@ export async function buildApp(
     });
   }
   const alerts = new PushbulletAlerts(() => configuration.snapshot().pushbulletApiKey ?? '', db);
+  const savedStore = new SavedStore(db);
+  const groupingCorrections = new GroupingCorrectionStore(db);
+  const canAcquireSpokarr = () => {
+    const { spokarrUrl, spokarrAdminUser, spokarrAdminPass } = configuration.snapshot();
+    return Boolean(options.spokarr || (spokarrUrl && spokarrAdminUser && spokarrAdminPass));
+  };
+  const qualityProfiles = new QualityProfileStore(db);
+  const personal = new PersonalGrab(db, absSettings, [
+    ...(config.personalTorrentImport ? [{
+      protocol: 'torrent' as const, config: config.personalTorrentImport, fields: personalTorrentConnection.fields,
+      create: createQBittorrentAdapter,
+    }] : []),
+    ...(config.sabnzbdImport ? [{
+      protocol: 'usenet' as const, config: config.sabnzbdImport, fields: sabnzbdConnection.fields,
+      create: createSabnzbdAdapter,
+    }] : []),
+  ], options.grabPollIntervalMs, () => qualityProfiles.active());
+  const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs);
+  const multipart = config.multipart;
+  const publisher = multipart && new MultipartPublisher(
+    new AbsClient(multipart.absUrl, multipart.targetLibraryId),
+    multipart,
+    (error) => app.log.warn({ err: error }, 'Multipart publication will be retried'),
+  );
+  const stagingSpokarr = multipart && new SpokarrClient(
+    multipart.spokarrUrl, multipart.spokarrAdminUser, multipart.spokarrAdminPass,
+  );
+  const librivox = new LibrivoxClient(() => configuration.snapshot().librivoxEnabled === 'true');
+  const librivoxPublisher = config.librivoxImport && new LibrivoxPublisher(
+    librivox, config.librivoxImport, absSettings, options.grabPollIntervalMs,
+    (error) => app.log.warn({ err: error }, 'LibriVox publication failed'),
+  );
+  const torbox = config.torboxImport && new TorboxAccount(
+    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
+    () => qualityProfiles.active(),
+  );
+  const publicTorbox = config.torboxImport && new TorboxPublic(
+    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
+    options.grabPollIntervalMs, () => qualityProfiles.active(),
+  );
+  const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
+  const optionalCatalogs = [
+    audiobookDb,
+    new AudnexusClient(() => configuration.snapshot()),
+    new HardcoverClient(() => configuration.snapshot()),
+    librivox,
+  ];
   const orchestrator = new GrabOrchestrator(
     spokarr,
-    alerts,
     options.grabPollIntervalMs,
-    abs
+    abs,
+    (job) => recordingRequests.captureFailure(job),
+    multipart && publisher && stagingSpokarr ? {
+      spokarr: stagingSpokarr,
+      publisher,
+      isConfigured: () => {
+        const settings = absSettings();
+        return settings.absUrl === multipart.absUrl && settings.absLibraryId === multipart.targetLibraryId &&
+          settings.spokarrUrl !== multipart.spokarrUrl;
+      },
+    } : undefined,
+    librivoxPublisher,
+    new SpokarrManualGrab(spokarr, abs, db, absSettings),
+    torbox,
+    publicTorbox,
+    personal,
+    async (title, asins) => {
+      const matchesAsins = (edition: ReturnType<typeof spokarrDiscoveryCandidates>[number]['book']['defaultEdition']) =>
+        edition.asins.length === asins.length && edition.asins.every((asin, index) => asin.toUpperCase() === asins[index]);
+      const select = (candidates: ReturnType<typeof spokarrDiscoveryCandidates>) => candidates.flatMap((candidate) =>
+        candidate.book.editions.filter(matchesAsins).map((edition) => ({
+          ...candidate, book: { ...candidate.book, defaultEdition: edition },
+        })));
+      if (canAcquireSpokarr()) {
+        const catalog = asins.length > 1 && stagingSpokarr ? stagingSpokarr : spokarr;
+        const books = await Promise.all(asins.map((asin) => catalog.getBook(asin))).catch(() => []);
+        if (books.length === asins.length && books.every((book, index) => book.asin?.toUpperCase() === asins[index])) {
+          const [match] = select(spokarrDiscoveryCandidates(books));
+          if (match) return match;
+        }
+      }
+      const matches = select(await searchOptionalCatalogs(optionalCatalogs, title));
+      return matches.length === 1 ? matches[0] : null;
+    },
+    db,
+    canAcquireSpokarr,
+    () => qualityProfiles.active(),
   );
+  app.addHook('onReady', () => {
+    for (const job of savedStore.pendingPersonalGrabs()) {
+      void orchestrator.restorePersonalGrab(job).catch(() => app.log.warn('Could not restore the personal import'));
+    }
+    for (const job of savedStore.pendingTorboxGrabs()) {
+      void orchestrator.restoreTorboxGrab(job).catch(() => app.log.warn('Could not restore the TorBox import'));
+    }
+    if (!orchestrator.canAcquireLibrivox()) return;
+    for (const job of savedStore.pendingLibrivoxGrabs()) {
+      if (job.source?.provider !== 'librivox') continue;
+      void orchestrator.startLibrivoxGrab(job.source, job.title).catch((error: unknown) =>
+        app.log.warn({ err: error }, 'Could not restore the LibriVox import'));
+    }
+  });
   app.addHook('onClose', async () => {
     configuration.close();
     orchestrator.close();
+    await Promise.all([publisher?.close(), librivoxPublisher?.close(), torbox?.close(), publicTorbox?.close(), personal.close()]);
+    await recordingRequests.drain();
     await alerts.drain();
     db.close();
     ownerAccess.close();
   });
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
-  const savedStore = new SavedStore(db);
 
   app.get('/api/health', async () => ({ ok: true }));
   app.get('/api/version', async (_request, reply) => {
@@ -142,22 +278,38 @@ export async function buildApp(
 
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
   registerOwnerRoutes(app, ownerAccess, requireOwner);
+  registerGroupingCorrectionRoutes(app, requireOwner, groupingCorrections, abs, spokarr, optionalCatalogs,
+    () => configuration.snapshot().absApiKey ?? '');
+  registerRecordingRequestRoutes(
+    app, recordingRequests, config, requireOwner, orchestrator,
+    async (title) => {
+      const [spokarrItems, additional] = await Promise.all([
+        spokarr.search(title, 50).catch(() => []),
+        searchOptionalCatalogs(optionalCatalogs, title),
+      ]);
+      return [...spokarrDiscoveryCandidates(spokarrItems), ...additional];
+    },
+    () => configuration.snapshot().absApiKey ?? '',
+  );
   registerOwnerConfigurationRoutes(app, configuration, requireOwner);
   registerAuthRoutes(app, abs, config);
-  registerLibraryRoutes(app, abs, spokarr, config);
-  registerBrowseRoutes(app, abs, spokarr, config);
-  registerJobRoutes(app, orchestrator, config, savedStore);
+  registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
+  registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active(),
+    new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections);
+  registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active(), groupingCorrections);
+  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
   registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress);
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config, reconcileProgress);
   registerQueueRoutes(app, queueStore, config);
-  registerSavedRoutes(app, savedStore, config, orchestrator);
+  registerSavedRoutes(app, savedStore, config, orchestrator, recordingRequests);
   registerSyncRoutes(
     app,
     { preferencesStore, queueStore, savedStore },
     config,
-    orchestrator
+    orchestrator,
+    recordingRequests,
   );
   registerBookmarkRoutes(app, abs, config);
 

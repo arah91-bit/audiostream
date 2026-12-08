@@ -9,8 +9,10 @@ import {
   type PublisherCatalogResponse,
   type SearchCatalogResponse,
 } from '@audiostream/shared';
-import type { AbsClient } from '../clients/abs.js';
-import type { SpokarrClient } from '../clients/spokarr.js';
+import type { AbsClient, AbsRawItem } from '../clients/abs.js';
+import type { GoogleBooksClient } from '../clients/google-books.js';
+import type { SpokarrBook, SpokarrClient } from '../clients/spokarr.js';
+import type { GroupingCorrectionStore } from '../db/grouping-correction-store.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import {
@@ -26,22 +28,43 @@ import {
   filterPublisherCatalogInputs,
   filterSeriesCatalogInputs,
   mergeAndAnnotateCatalog,
+  mergeDiscoverySearch,
+  searchDiscoveryLibrary,
+  searchOptionalCatalogs,
+  type OptionalCatalog,
   sortSeriesCatalogBooks,
 } from '../services/catalog.js';
+import type { QualityProfile } from '@audiostream/shared';
+import { correctShelfBooks } from '../services/discovery-grouping.js';
+import { rankBookEditions } from '../services/quality-ranking.js';
 import { buildHomeFeed } from '../services/home-feed.js';
 
 export function registerLibraryRoutes(
   app: FastifyInstance,
   abs: AbsClient,
   spokarr: SpokarrClient,
-  config: AppConfig
+  config: AppConfig,
+  optionalCatalogs: readonly OptionalCatalog[] = [],
+  activeQualityProfile?: () => QualityProfile,
+  googleBooks?: GoogleBooksClient,
+  groupingCorrections?: GroupingCorrectionStore,
 ): void {
   const requireAuth = makeAuthGuard(config);
-  const searchCache = new TtlCache<CatalogBook[]>();
+  const rank = (items: CatalogBook[]) => {
+    const profile = activeQualityProfile?.();
+    return profile ? items.map((book) => rankBookEditions(book, profile)) : items;
+  };
+  const spokarrSearchCache = new TtlCache<SpokarrBook[]>();
+  const librarySearchCache = new TtlCache<AbsRawItem[]>();
 
   app.get('/api/home', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
-    return buildHomeFeed(abs, spokarr, token);
+    const feed = await buildHomeFeed(abs, spokarr, token);
+    return {
+      ...feed,
+      recommendationRows: feed.recommendationRows.map((row) => ({ ...row, items: rank(correctShelfBooks(row.items, groupingCorrections)) })),
+      discoverRows: feed.discoverRows.map((row) => ({ ...row, items: rank(correctShelfBooks(row.items, groupingCorrections)) })),
+    };
   });
 
   app.post('/api/debug/telemetry', async (request) => {
@@ -50,51 +73,51 @@ export function registerLibraryRoutes(
   });
 
   app.get<{
-    Querystring: { q?: string; offset?: string; limit?: string; sort?: string };
+    Querystring: { q?: string; offset?: string; limit?: string; sort?: string; scope?: string };
   }>(
     '/api/search',
     { preHandler: requireAuth },
-    async (request): Promise<SearchCatalogResponse> => {
+    async (request, reply): Promise<SearchCatalogResponse> => {
+      reply.header('Cache-Control', 'no-store');
       const q = (request.query?.q ?? '').trim();
       if (!q) return { items: [], total: 0, hasMore: false, nextOffset: 0 };
 
       const token = request.session!.absToken;
       const pagination = parsePaginationParams(request.query);
       const sort = parseCatalogSortOption(request.query?.sort);
-      const allItems = await searchCache.getOrLoad(`${token}:${q}`, async () => {
-        const t0 = Date.now();
-        let absErr: string | null = null;
-        let spokarrErr: string | null = null;
-        const [absRaw, spokarrRaw] = await Promise.all([
-          abs.searchLibrary(token, q).catch((err) => {
-            absErr = err instanceof Error ? err.message : String(err);
-            return [];
-          }),
-          spokarr.search(q, 50).catch((err) => {
-            spokarrErr = err instanceof Error ? err.message : String(err);
-            return [];
-          }),
-        ]);
-
-        const items = mergeAndAnnotateCatalog(spokarrRaw, absRaw, new Map());
-        request.log.info(
-          {
-            tag: '[DEBUG-search]',
-            q,
-            absCount: absRaw.length,
-            absErr,
-            spokarrCount: spokarrRaw.length,
-            spokarrErr,
-            mergedCount: items.length,
-            ms: Date.now() - t0,
-          },
-          '[DEBUG-search] /api/search'
-        );
-        return items;
+      const cacheKey = JSON.stringify([token, q]);
+      const loadLibrary = () => librarySearchCache.getOrLoad(cacheKey, async () => {
+        return searchDiscoveryLibrary(abs, token, q).catch((err) => {
+          request.log.warn({ err }, 'Audiobookshelf search failed');
+          return [];
+        });
       });
 
-      const sortedItems = sortCatalogBooks(allItems, sort);
-      return paginateItems(sortedItems, pagination);
+      const libraryOnly = request.query.scope === 'library';
+      const [absRaw, spokarrRaw, additional] = await Promise.all([
+        loadLibrary(),
+        libraryOnly ? [] : spokarrSearchCache.getOrLoad(cacheKey, () =>
+          spokarr.search(q, 50).catch((err) => {
+            request.log.warn({ err }, 'Spokarr search failed');
+            return [];
+          })),
+        libraryOnly ? [] : searchOptionalCatalogs(optionalCatalogs, q, () =>
+          request.log.warn('Optional catalog search failed')),
+      ]);
+      const allItems = mergeDiscoverySearch(absRaw, spokarrRaw, additional, groupingCorrections);
+
+      const sortedItems = sortCatalogBooks(rank(allItems), sort);
+      const page = paginateItems(sortedItems, pagination);
+      if (!googleBooks || libraryOnly || !page.items.length) return page;
+
+      const knownIsbns = new Map<string, string>();
+      for (const item of absRaw) {
+        const value = item.media?.metadata?.isbn;
+        const isbn = typeof value === 'string' ? value.replace(/[-\s]/g, '').toUpperCase() : '';
+        if (/^(?:\d{9}[0-9X]|\d{13})$/.test(isbn)) knownIsbns.set(item.id, isbn);
+      }
+      const metadata = await googleBooks.metadataFor(page.items, knownIsbns);
+      return metadata ? { ...page, googleBooks: metadata } : page;
     }
   );
 
@@ -120,7 +143,7 @@ export function registerLibraryRoutes(
         filtered.abs,
         progressMap
       );
-      return { author, items };
+      return { author, items: rank(items) };
     }
   );
 
@@ -146,7 +169,7 @@ export function registerLibraryRoutes(
         filtered.abs,
         progressMap
       );
-      const items = sortSeriesCatalogBooks(merged, series);
+      const items = sortSeriesCatalogBooks(rank(merged), series);
       return { series, items };
     }
   );
@@ -177,7 +200,7 @@ export function registerLibraryRoutes(
         progressMap,
         absAll
       );
-      const response: NarratorCatalogResponse = { narrator, items };
+      const response: NarratorCatalogResponse = { narrator, items: rank(items) };
       return response;
     }
   );
@@ -212,7 +235,7 @@ export function registerLibraryRoutes(
         progressMap,
         absAll
       );
-      const response: PublisherCatalogResponse = { publisher, items };
+      const response: PublisherCatalogResponse = { publisher, items: rank(items) };
       return response;
     }
   );
@@ -258,7 +281,7 @@ export function registerLibraryRoutes(
         progressMap,
         absAll
       );
-      const response: GenreCatalogResponse = { genre, items };
+      const response: GenreCatalogResponse = { genre, items: rank(items) };
       return response;
     }
   );

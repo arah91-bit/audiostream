@@ -758,6 +758,9 @@ describe('App phone-first shell, navigation, and themes', () => {
     const baseImpl = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/saved/cat-1/imports/job-1/ready-notice') {
+        return new Response(JSON.stringify({ claimed: true }), { status: 200 });
+      }
       if (url === '/api/home') {
         return new Response(JSON.stringify(unownedHome), { status: 200 });
       }
@@ -822,8 +825,9 @@ describe('App phone-first shell, navigation, and themes', () => {
     });
 
     expect(await screen.findByText(/^Ready$/i)).toBeInTheDocument();
-    const playBtn = screen.getByRole('button', { name: /^Play$/i });
-    await user.click(playBtn);
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/player/abs-item-77/play', expect.anything());
+    const notice = await screen.findByRole('button', { name: /The Way of Kings is ready. Play/i });
+    await user.click(notice);
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -836,7 +840,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     });
   });
 
-  it('recovers from an SSE disconnect during processing via GET /api/jobs/:id fallback instead of staying stuck on Importing', async () => {
+  it.each(['foreground', 'hidden then returned', 'another book is playing'])('recovers a ready job after an SSE disconnect (%s)', async (visibility) => {
     const instances: Array<{
       onmessage: ((ev: MessageEvent) => void) | null;
       onerror: (() => void) | null;
@@ -876,6 +880,9 @@ describe('App phone-first shell, navigation, and themes', () => {
       if (url === '/api/home') {
         return new Response(JSON.stringify(unownedHome), { status: 200 });
       }
+      if (url === '/api/saved/cat-1/imports/job-1/ready-notice') {
+        return new Response(JSON.stringify({ claimed: true }), { status: 200 });
+      }
       if (url === '/api/jobs/job-1') {
         return new Response(
           JSON.stringify({
@@ -896,7 +903,16 @@ describe('App phone-first shell, navigation, and themes', () => {
     });
 
     const user = userEvent.setup();
-    render(<App />);
+    const { container } = render(<App />);
+    let existingAudio: HTMLAudioElement | null = null;
+    if (visibility === 'another book is playing') {
+      await user.click(await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' }));
+      await screen.findByRole('dialog', { name: 'Now Playing' });
+      existingAudio = container.querySelector('audio');
+      expect(existingAudio).not.toBeNull();
+      fireEvent.play(existingAudio!);
+      await user.click(screen.getByRole('button', { name: 'Minimize' }));
+    }
 
     await user.click(
       await screen.findByRole('button', { name: /The Way of Kings/i })
@@ -928,21 +944,40 @@ describe('App phone-first shell, navigation, and themes', () => {
       await within(dialog).findByText(/Importing into your library/i)
     ).toBeInTheDocument();
 
+    if (visibility === 'hidden then returned') {
+      const visibilityState = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      fireEvent(document, new Event('visibilitychange'));
+      visibilityState.mockRestore();
+      fireEvent(document, new Event('visibilitychange'));
+    }
     act(() => {
       instances[0]?.onerror?.();
     });
 
-    // Fallback GET /api/jobs/job-1 recovers 'ready' and launches playback automatically
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/jobs/job-1',
-        expect.anything()
-      );
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/player/abs-item-77/play',
-        expect.objectContaining({ method: 'POST' })
-      );
+      expect(fetchMock).toHaveBeenCalledWith('/api/jobs/job-1', expect.anything());
     });
+    if (visibility !== 'foreground') {
+      expect(await within(dialog).findByRole('button', { name: /The Way of Kings is ready. Play/i })).toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalledWith('/api/player/abs-item-77/play', expect.anything());
+      expect(container.querySelector('audio')).toBe(existingAudio);
+    } else {
+      await screen.findByRole('dialog', { name: 'Now Playing' });
+      expect(fetchMock).toHaveBeenCalledWith('/api/player/abs-item-77/play', expect.objectContaining({
+        body: expect.stringContaining('"deferReadyAcknowledgement":true'),
+      }));
+      const readyNoticeUrl = '/api/saved/cat-1/imports/job-1/ready-notice';
+      expect(fetchMock).not.toHaveBeenCalledWith(readyNoticeUrl, expect.anything());
+      const audio = container.querySelector('audio');
+      expect(audio).not.toBeNull();
+      fireEvent.playing(audio!);
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(readyNoticeUrl, expect.objectContaining({
+          body: JSON.stringify({ started: true }),
+        }));
+      });
+      expect(screen.queryByRole('button', { name: /The Way of Kings is ready/ })).not.toBeInTheDocument();
+    }
   });
 
   it('renders Continue Listening at the top followed by personalized recommendation and discover shelves with green inLibrary checkmarks', async () => {
@@ -1068,7 +1103,7 @@ function stubBrowseFetch() {
     items: [ownedBook, fantasyUnowned],
   };
 
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString();
 
     if (url === '/api/auth/me') {
@@ -1199,6 +1234,96 @@ describe('Catalog-First Browse tab', () => {
     });
     expect(dialog).toBeInTheDocument();
   });
+
+  it('prefills an editable request and lets an ordinary search finish quietly', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const original = fetchMock.getMockImplementation()!;
+    const user = userEvent.setup();
+    fetchMock.mockImplementation(async (...args) => {
+      if (String(args[0]).startsWith('/api/search?')) return Response.json({ items: [] });
+      if (args[0] === '/api/recording-requests') {
+        const input = JSON.parse(String(args[1]?.body));
+        return Response.json({
+          request: { ...input, id: 'request-1', deliveryStatus: 'unavailable' },
+          item: {
+            id: 'request::request-1',
+            book: makeCatalogBook({ id: 'request::request-1', title: input.title, authors: [input.author] }),
+            unstartedGrab: null,
+            isBookmarked: false,
+            recordingRequest: { id: 'request-1', deliveryStatus: 'unavailable', performance: input.performance },
+          },
+        });
+      }
+      return original(...args);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+    await user.type(screen.getByRole('searchbox'), 'Sheepfarmers daughter');
+    const launch = await screen.findByRole('button', { name: 'Request a recording' });
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/recording-requests')).toBe(false);
+    await user.click(launch);
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    expect(title).toHaveValue('Sheepfarmers daughter');
+    await user.clear(title);
+    await user.type(title, "Sheepfarmer's Daughter");
+    await user.type(screen.getByRole('textbox', { name: 'Author' }), 'Elizabeth Moon');
+    await user.type(screen.getByRole('textbox', { name: /narrator or production/i }), 'GraphicAudio');
+    await user.click(screen.getByRole('button', { name: 'Save request' }));
+    expect(await screen.findByText('Saved for admin attention.')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/recording-requests', expect.objectContaining({
+      body: JSON.stringify({
+        query: 'Sheepfarmers daughter',
+        title: "Sheepfarmer's Daughter",
+        author: 'Elizabeth Moon',
+        performance: 'GraphicAudio',
+      }),
+    }));
+    await user.click(screen.getByRole('button', { name: /^saved$/i }));
+    expect(await screen.findByText("Sheepfarmer's Daughter")).toBeInTheDocument();
+  });
+
+  it.each(['abs::river', 'corrected::river'])(
+    'keeps the library Play action while late catalog editions arrive on card %s',
+    async (fullCardId) => {
+      const { fetchMock } = stubBrowseFetch();
+      const baseImpl = fetchMock.getMockImplementation()!;
+      const book = makeCatalogBook({ id: 'abs::river', title: 'The River’s Edge' });
+      const libraryEdition = {
+        ...book.defaultEdition, asins: [], primaryAsin: 'river', libraryItemId: 'river',
+      };
+      const libraryBook = {
+        ...book, inLibrary: true, libraryItemId: 'river', defaultEdition: libraryEdition,
+      };
+      let finishCatalog!: (response: Response) => void;
+      const catalog = new Promise<Response>((resolve) => { finishCatalog = resolve; });
+      fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/search?q=River&scope=library') return Response.json({ items: [libraryBook] });
+        if (url === '/api/search?q=River') return catalog;
+        return baseImpl(input);
+      });
+
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+      await user.type(screen.getByPlaceholderText(/search any audiobook/i), 'River');
+      await user.click(await screen.findByRole('button', { name: /The River’s Edge/i }));
+      const dialog = await screen.findByRole('dialog', { name: /The River’s Edge/i });
+      expect(within(dialog).getByRole('button', { name: /^play$/i })).toBeEnabled();
+
+      await act(async () => finishCatalog(Response.json({
+        items: [{
+          ...libraryBook,
+          id: fullCardId,
+          editions: [libraryEdition, { ...book.defaultEdition, narrators: ['Pat Reader'] }],
+        }],
+      })));
+      const catalogEdition = within(dialog).getByRole('button', { name: /Pat Reader/i });
+      expect(within(dialog).getByRole('button', { name: /^play$/i })).toBeEnabled();
+      await user.click(catalogEdition);
+      expect(within(dialog).getByRole('button', { name: /^import & play$/i })).toBeEnabled();
+    },
+  );
 
   it('ignores stale out-of-order search responses that resolve after a newer query', async () => {
     const { fetchMock } = stubBrowseFetch();
@@ -1620,7 +1745,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     return { fetchMock, grabCalls, getQueueState: () => queueState };
   }
 
-  it('auto-enqueues remaining series books on play, respects clear/override, and pre-grabs next unowned book once near 90% / 15m remaining', async () => {
+  it('auto-enqueues remaining series books on play, respects clear/override, and waits for playback before acquiring the next book', async () => {
     const { grabCalls } = stubQueueFetch();
     const user = userEvent.setup();
 
@@ -1645,7 +1770,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     expect(await screen.findByText('Words of Radiance')).toBeInTheDocument();
     expect(screen.getByText('Oathbringer')).toBeInTheDocument();
 
-    // Advance audio to 15 min remaining (2700 / 3600) -> pre-grabs Words of Radiance once
+    // Near-end playback leaves the queue pending.
     const audio = container.querySelector('audio') as HTMLAudioElement;
     expect(audio).not.toBeNull();
 
@@ -1656,13 +1781,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       fireEvent.timeUpdate(audio);
     });
 
-    await waitFor(() => {
-      expect(grabCalls).toHaveLength(1);
-    });
-    expect(grabCalls[0]).toEqual({
-      title: 'Words of Radiance',
-      asins: ['ASIN-cat-2'],
-    });
+    expect(grabCalls).toHaveLength(0);
 
     // Clear queue -> marks overridden, so re-playing The Way of Kings does NOT re-populate
     await user.click(screen.getByRole('button', { name: /clear queue/i }));
@@ -1688,7 +1807,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     ).toBeInTheDocument();
   });
 
-  it('adds an unowned book via + Queue, immediately kicks off download & import, and advances to it without duplicate grab when current book ends', async () => {
+  it('adds an unowned book without acquisition and starts its grab when the current book ends', async () => {
     const { fetchMock, grabCalls } = stubQueueFetch();
     const user = userEvent.setup();
 
@@ -1709,14 +1828,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       expect.objectContaining({ method: 'POST' })
     );
 
-    // Adding an unowned book to the queue immediately kicks off /api/jobs/grab
-    await waitFor(() => {
-      expect(grabCalls).toHaveLength(1);
-    });
-    expect(grabCalls[0]).toEqual({
-      title: 'The Well of Ascension',
-      asins: ['B002V0Q002'],
-    });
+    expect(grabCalls).toHaveLength(0);
 
     // Close modal and play The Way of Kings (owned)
     await user.click(within(wellDialog).getByRole('button', { name: /^Close$/i }));
@@ -1730,7 +1842,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
 
     // Adding an already-owned book to the queue does NOT trigger a grab
     await user.click(within(kingsDialog).getByRole('button', { name: /\+ Queue/i }));
-    expect(grabCalls).toHaveLength(1);
+    expect(grabCalls).toHaveLength(0);
 
     await user.click(within(kingsDialog).getByRole('button', { name: /^Play$/i }));
 
@@ -1744,11 +1856,13 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       fireEvent.ended(audio);
     });
 
-    // Advancing to The Well of Ascension reuses the in-flight grab without duplicating it
-    expect(grabCalls).toHaveLength(1);
+    await waitFor(() => expect(grabCalls).toEqual([{
+      title: 'The Well of Ascension',
+      asins: ['B002V0Q002'],
+    }]));
   });
 
-  it('pre-grabs nextItem.edition and avoids duplicate grab when advancing to an already in-flight queued book', async () => {
+  it('acquires the queued edition when playback advances', async () => {
     const customBook = makeSeriesBook('cat-2', 'Words of Radiance', '2', null);
     const chosenEdition = {
       ...customBook.defaultEdition,
@@ -1787,28 +1901,19 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       return el;
     });
 
-    // Near end -> pre-grabs nextItem.edition (ASIN-GA-CUSTOM), not defaultEdition
     await act(async () => {
       audio.currentTime = 2700;
       fireEvent.timeUpdate(audio);
     });
+    expect(grabCalls).toHaveLength(0);
 
-    await waitFor(() => {
-      expect(grabCalls).toHaveLength(1);
-    });
-    expect(grabCalls[0]).toEqual({
-      title: 'Words of Radiance',
-      asins: ['ASIN-GA-CUSTOM'],
-    });
-
-    // Book ends while pre-grab is still in flight -> must NOT trigger a duplicate grab
     await act(async () => {
       fireEvent.ended(audio);
     });
-
-    await waitFor(() => {
-      expect(grabCalls).toHaveLength(1);
-    });
+    await waitFor(() => expect(grabCalls).toEqual([{
+      title: 'Words of Radiance',
+      asins: ['ASIN-GA-CUSTOM'],
+    }]));
   });
 
   it('renders series and clickable author/series links on Continue Listening cards', async () => {

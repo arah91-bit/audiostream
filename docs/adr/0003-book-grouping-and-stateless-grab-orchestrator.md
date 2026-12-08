@@ -1,17 +1,14 @@
-# ADR-0003: Book Grouping, Multi-Part GraphicAudio Grabs, and Stateless Orchestrator
+# ADR-0003: Group recordings and verify complete acquisitions
 
-- **Status:** Accepted
-- **Date:** 2026-12-01
+AudioStream groups catalog results by work and keeps distinct performances as separate Editions. The active installation QualityProfile chooses among eligible Editions and compatible releases where a route can compare them. The default prefers instant playback, then applies GraphicAudio, newest edition release date, highest bitrate, and M4B in that order. Explicit Edition selection fixes the target recording, including its ordered parts.
 
-## Context
-Audible/Spokarr search returns multiple editions per book (abridged, unabridged, regional variants, and multi-part GraphicAudio splits such as `Part 1 of 2` / `Part 2 of 2`). Non-tech users want one card per book, instant playback once started (even if they close the tab), and no Usenet/indexer error jargon.
+AudioStream shares acquisition work across listeners and persists Saved subscriptions, recording requests, and route provenance in SQLite. Spokarr's own queue remains the source of its download status. Personal Prowlarr releases stay on their configured local download clients, and a selected local release stays on its route. An independent public or account lookup uses server-verified catalog evidence. Playback and owner Retry are the entry points for release discovery.
 
-## Decision
-1. **Grouping & Ranking:** Group Audible results into one `CatalogBook` by normalized `(baseTitle, primaryAuthor)` using the dramatization/part/format regexes from `SortAudiobooks.py`. Rank editions as **GraphicAudio > Unabridged > USA region > Newest**.
-2. **Multi-Part GraphicAudio:** When grabbing a multi-part GraphicAudio `Edition`, submit Spokarr grabs for all part ASINs and emit `ready` as soon as Part 1 becomes `available` with an `absId` in Audiobookshelf.
-3. **Stateless Orchestrator & SSE:** Track `GrabJob` progress by polling Spokarr's persistent request queue and streaming state over `GET /api/jobs/:id/events` (SSE). No local SQLite database was used in Phase 1; in Phase 2, a lightweight per-user SQLite store on the Fastify BFF persists `SavedBook` (including unstarted-grab tracking), `PlayQueueItem`, and `UserPreferences`, while `GrabJob` pipeline orchestration remains statelessly backed by Spokarr's persistent request queue.
-4. **Autoplay & Failures:** Attempt `audio.play()` automatically when `ready`, falling back to a "Tap to Play" prompt if iOS Safari blocks delayed autoplay. On `not_found` or `failed`, show a plain-English error to the user and send a Pushbullet notification (`PUSHBULLET_API_KEY`) to the admin.
+A job becomes ready for a listener after Audiobookshelf exposes one complete item and the listener's credentials can read its current manifest. Multipart Spokarr acquisition requests every exact part in listening order. The staged route assembles the parts outside the watched library and records the request IDs, source items, track order, and chapter sequence. Its single atomic publication gives the whole production one library item and one resume position. Other staged publishers also verify their own provenance and the scanned item after moving the finished draft.
 
 ## Consequences
-- Started downloads always finish in Spokarr even across container restarts or closed browser tabs.
-- Home screen stays clean (no dedicated active-downloads section; progress is shown inline after clicking Play).
+
+- Progress is available through job status and SSE to listeners who have their own durable Saved subscription. Reopening a job rechecks the listener's access and the current recording evidence.
+- The initiating foreground player can autoplay while it is still waiting for the same job. Saved can offer a ready notice when the listener returns.
+- A failed Play persists a private Saved entry and deduplicates the owner request before an optional Pushbullet alert.
+- The [multipart Spokarr installation guide](../self-hosting/operations.md#enable-multipart-spokarr-imports) describes the separate staging library and directories.

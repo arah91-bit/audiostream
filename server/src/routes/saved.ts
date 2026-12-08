@@ -3,6 +3,7 @@ import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import { isValidCatalogBook } from '../lib/validation.js';
+import type { RecordingRequests } from '../services/recording-requests.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 /**
@@ -12,20 +13,14 @@ export function registerSavedRoutes(
   app: FastifyInstance,
   store: SavedStore,
   config: AppConfig,
-  orchestrator?: GrabOrchestrator
+  orchestrator: GrabOrchestrator,
+  recordingRequests: RecordingRequests
 ): void {
   const requireAuth = makeAuthGuard(config);
 
   app.get('/api/saved', { preHandler: requireAuth }, async (request) => {
     const userId = request.session!.user.id;
-    if (orchestrator) {
-      await orchestrator.reconcileSavedItems(
-        store.list(userId),
-        (book, job) => store.updateGrab(userId, book, job),
-        request.session!.absToken
-      );
-    }
-    return { items: store.list(userId) };
+    return { items: await recordingRequests.refreshSaved(userId, request.session!.absToken, orchestrator) };
   });
 
   app.post<{ Body: { book?: unknown } }>(
@@ -52,6 +47,15 @@ export function registerSavedRoutes(
       const userId = request.session!.user.id;
       const item = store.unbookmark(userId, bookId);
       return { ok: true, item };
+    }
+  );
+
+  app.post<{ Params: { bookId: string; jobId: string }; Body: { started?: boolean } }>(
+    '/api/saved/:bookId/imports/:jobId/ready-notice',
+    { preHandler: requireAuth },
+    async (request) => {
+      const { bookId, jobId } = request.params;
+      return { claimed: store.claimReadyNotice(request.session!.user.id, bookId, jobId, request.body?.started === true) };
     }
   );
 

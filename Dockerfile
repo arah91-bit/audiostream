@@ -18,6 +18,8 @@ FROM node:22-alpine
 LABEL org.opencontainers.image.source="https://github.com/arah91-bit/audiostream"
 WORKDIR /app
 
+RUN apk add --no-cache coreutils ffmpeg
+
 ENV NODE_ENV=production
 ENV PORT=5058
 ENV DB_PATH=/app/data/audiostream.db
