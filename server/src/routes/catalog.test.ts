@@ -321,7 +321,8 @@ describe('author and series catalog routes (app.inject)', () => {
     });
     onTestFinished(() => publicCatalog.mockRestore());
     const search = vi.fn(async () => [{asin:'B000000001',title:'First adventure',
-      authors:['An Author'],series:[{title,seq:'1'}]}]);
+      authors:['An Author'],series:[{title,seq:'1'}]},
+      {asin:'B000000002',title:'The Second adventure',authors:['An Author'],series:[{title,seq:'2'}]}]);
     const app = await buildApp({config, db:openDatabase(':memory:'),
       abs:{sessionIsAdmin:async () => true} as unknown as AbsClient,
       spokarr:{search} as unknown as SpokarrClient});
@@ -332,7 +333,7 @@ describe('author and series catalog routes (app.inject)', () => {
     const set = (payload:Record<string,string>) => app.inject({method:'PATCH',url:'/api/owner/configuration',headers,payload});
     const read = async () => (await app.inject({url:'/api/series/Example%20Cycle',headers})).json().items;
     expect((await set({seriesMetadataSources:'spokarr,audnexus',audnexusEnabled:'true',audnexusUrl:'http://audnexus.test'})).statusCode).toBe(200);
-    expect((await read()).map((b: {title:string}) => b.title)).toEqual(['First adventure','Second adventure']);
+    expect((await read()).map((b: {title:string}) => b.title)).toEqual(['First adventure','The Second adventure']);
     expect((await set({seriesMetadataSources:'audnexus'})).statusCode).toBe(200);
     expect((await read()).map((b: {title:string}) => b.title)).toEqual(['Second adventure']);
     expect(search).toHaveBeenCalledTimes(1);

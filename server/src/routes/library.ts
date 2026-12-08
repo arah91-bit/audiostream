@@ -195,10 +195,22 @@ export function registerLibraryRoutes(
       const memberAsins = new Set(members.flatMap(book => book.editions.flatMap(edition => edition.asins)));
       const relevant = extras.filter(({book}) => belongs(book) ||
         book.editions.some(edition => edition.asins.some(asin => memberAsins.has(asin))));
-      const merged = relevant.length ? groupDiscoveryBooks([
-        ...base.map(book => ({book})), ...relevant.filter(candidate => belongs(candidate.book)),
-        ...relevant.filter(candidate => !belongs(candidate.book)),
-      ], groupingCorrections).filter(belongs) : base;
+      const titles = new Map<string, string>();
+      const candidates = [...base.map(book => ({book})), ...relevant].map(candidate => {
+        const book = candidate.book;
+        const position = book.series.find(s => normalizeKey(s.title) === key)?.seq;
+        if (!position || !book.authors.length) return candidate;
+        const baseTitle = book.title.split(/:|\s+[-–—]\s+/)[0].replace(/^the\s+/i, '');
+        const identity = JSON.stringify([book.authors.map(normalizeKey), position, normalizeKey(baseTitle)]);
+        const canonical = titles.get(identity);
+        if (!canonical) titles.set(identity, book.title);
+        // Ignore an optional leading article on the same author's numbered work.
+        // Keep distinct subtitles and the original recording titles.
+        if (!canonical || /^the\s/i.test(canonical) === /^the\s/i.test(book.title)) return candidate;
+        const title = /^the\s/i.test(canonical) ? 'The ' + book.title : book.title.replace(/^the\s+/i, '');
+        return { ...candidate, book: { ...book, title } };
+      });
+      const merged = groupDiscoveryBooks(candidates, groupingCorrections).filter(belongs);
       const items = sortSeriesCatalogBooks(rank(merged), series);
       return { series, items };
     }
