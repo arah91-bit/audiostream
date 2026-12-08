@@ -11,10 +11,15 @@ const ruleNames: Record<QualityRuleId, string> = {
 
 const fieldClass = 'min-h-11 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3';
 
+const languageNames = new Intl.DisplayNames(['en'], {type: 'language', fallback: 'none'});
+function languageName(code: string) {
+  try { return languageNames.of(code) ?? code; } catch { return code; }
+}
+const languageCodes = 'af am ar as az be bg bn bo br bs ca cs cy da de el en eo es et eu fa fi fil fo fr ga gd gl gu he hi hr hu hy id is it ja jv ka kk km kn ko ku ky la lb lt lv mg mi mk ml mn mr ms mt my nb ne nl nn no or pa pl ps pt ro ru sa sk sl so sq sr sv sw ta te th tr uk ur uz vi yi zh zu'.split(' ');
+
 export function QualityProfileConfiguration() {
   const [draft, setDraft] = useState<QualityProfiles>();
   const [editingId, setEditingId] = useState('');
-  const [newLanguage,setNewLanguage] = useState('');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -31,6 +36,25 @@ export function QualityProfileConfiguration() {
   }, []);
 
   const selected = draft?.profiles.find(({ id }) => id === editingId);
+
+  const ranks = selected?.languageRanks;
+  const allowed = Object.keys(ranks ?? {});
+  const fallback = selected?.fallbackLanguage ?? 'en';
+  const codes = [...new Set([...languageCodes, ...allowed, fallback, ...(selected?.preferredLanguage ? [selected.preferredLanguage] : [])])]
+    .sort((a,b) => languageName(a).localeCompare(languageName(b)));
+  const selectable = ranks ? allowed : codes;
+
+  function toggleLanguage(code: string) {
+    const next = {...ranks};
+    if (Object.hasOwn(next,code)) delete next[code];
+    else next[code] = 25;
+    const remaining = Object.keys(next);
+    editProfile({
+      languageRanks: remaining.length ? next : undefined,
+      fallbackLanguage: remaining.length && !Object.hasOwn(next,fallback) ? remaining[0] : fallback,
+      preferredLanguage: remaining.length && !remaining.includes(selected?.preferredLanguage ?? '') ? undefined : selected?.preferredLanguage,
+    });
+  }
 
   function editProfile(patch: Partial<QualityProfile>) {
     setDraft((current) => current && ({
@@ -145,27 +169,32 @@ export function QualityProfileConfiguration() {
             </label>
             <fieldset className="grid gap-3 rounded border border-[var(--border-subtle)] p-4 sm:grid-cols-2">
               <legend className="px-2 font-semibold">Recording preferences</legend>
-              <label className="grid">Narration language code
-                <input className={fieldClass} placeholder="en" maxLength={80} value={selected.preferredLanguage ?? ''}
-                  onChange={e => editProfile({preferredLanguage:e.target.value})}/></label>
-              <label className="grid">Fallback language code
-                <input className={fieldClass} pattern="[a-z]{2,3}" value={selected.fallbackLanguage ?? 'en'}
-                  onChange={e => editProfile({fallbackLanguage:e.target.value.toLowerCase()})}/></label>
+              <details className="sm:col-span-2">
+                <summary className={fieldClass + ' cursor-pointer py-2'}>Narration languages · {allowed.length ? allowed.map(languageName).join(', ') : 'Any language'}</summary>
+                <fieldset className="mt-2 max-h-64 overflow-auto rounded border p-3">
+                  <legend className="sr-only">Allowed narration languages</legend>
+                  <label className="block py-1"><input type="checkbox" checked={!ranks}
+                    onChange={() => editProfile({languageRanks: ranks ? undefined : {[fallback]:25}})}/> Any language</label>
+                  {codes.map(code => <label key={code} className="block py-1">
+                    <input type="checkbox" checked={Boolean(ranks && Object.hasOwn(ranks,code))}
+                      onChange={() => toggleLanguage(code)}/> {languageName(code)}
+                  </label>)}
+                </fieldset>
+              </details>
+              <label className="grid">Fallback language
+                <select className={fieldClass} value={fallback} onChange={e => editProfile({fallbackLanguage:e.target.value})}>
+                  {selectable.map(code => <option key={code} value={code}>{languageName(code)}</option>)}
+                </select></label>
+              <label className="grid">Preferred language for tied priorities
+                <select className={fieldClass} value={selected.preferredLanguage ?? ''} onChange={e => editProfile({preferredLanguage:e.target.value || undefined})}>
+                  <option value="">No preference</option>
+                  {selectable.map(code => <option key={code} value={code}>{languageName(code)}</option>)}
+                </select></label>
               <label><input type="checkbox" checked={selected.inferTitleLanguage !== false}
                 onChange={e => editProfile({inferTitleLanguage:e.target.checked})}/> Infer language from the title</label>
-              <label><input type="checkbox" checked={Boolean(selected.languageRanks)}
-                onChange={e => editProfile({languageRanks:e.target.checked ? {[selected.fallbackLanguage ?? 'en']:25} : undefined})}/> Restrict narration languages</label>
-              {selected.languageRanks && <div className="space-y-2 sm:col-span-2">
-                {Object.entries(selected.languageRanks).map(([code,rank]) => <div key={code} className="flex gap-3">
-                  <label>{code.toUpperCase()} priority <input type="number" min={1} max={50} required value={rank}
-                    onChange={e => editProfile({languageRanks:{...selected.languageRanks,[code]:e.target.valueAsNumber || 0}})}/></label>
-                  <button type="button" disabled={code === (selected.fallbackLanguage ?? 'en')} onClick={() => {
-                    const next = {...selected.languageRanks}; delete next[code]; editProfile({languageRanks:next});
-                  }}>Remove</button>
-                </div>)}
-                <label>Add language <input className={fieldClass} placeholder="e.g. es" value={newLanguage} maxLength={3} onChange={e => setNewLanguage(e.target.value.toLowerCase())}/></label>
-                <button type="button" disabled={!/^[a-z]{2,3}$/.test(newLanguage) || Object.hasOwn(selected.languageRanks,newLanguage)}
-                  onClick={() => {editProfile({languageRanks:{...selected.languageRanks,[newLanguage]:25}});setNewLanguage('');}}>Add language</button>
+              {ranks && allowed.length > 1 && <div className="space-y-2 sm:col-span-2">
+                {allowed.map(code => <label key={code} className="block">{languageName(code)} priority <input type="number" min={1} max={50} required value={ranks[code]}
+                  onChange={e => editProfile({languageRanks:{...ranks,[code]:e.target.valueAsNumber || 0}})}/></label>)}
               </div>}
               <label className="grid">Preferred narrator
                 <input className={fieldClass} placeholder="Narrator name" maxLength={160} value={selected.preferredNarrator ?? ''}
