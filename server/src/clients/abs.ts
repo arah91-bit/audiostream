@@ -364,14 +364,14 @@ export class AbsClient {
     const books = (data.book ?? []).map(b => b.libraryItem).filter(Boolean);
     if (!includeAuthorItems) return books;
     const authors = (data.authors ?? []).filter(a => normalizeKey(a.name) === normalizeKey(query));
-    const groups = await Promise.all(authors.map(async author => {
+    const groups = await Promise.allSettled(authors.map(async author => {
       const response = await fetch(this.baseUrl + '/api/authors/' + encodeURIComponent(author.id) + '?include=items',
         { headers: this.headers(token) });
       if (!response.ok) return [];
       const { libraryItems = [] } = await response.json() as {libraryItems?: AbsRawItem[]};
       return libraryItems;
     }));
-    return [...new Map([...books, ...groups.flat()].map(book => [book.id, book])).values()];
+    return [...new Map([...books, ...groups.flatMap(group => group.status === 'fulfilled' ? group.value : [])].map(book => [book.id, book])).values()];
   }
 
   /**
@@ -407,14 +407,14 @@ export class AbsClient {
   ): Promise<string | null> {
     const query = stripReleaseNoise(title) || title;
     const candidates = await this.searchLibrary(token, query).catch(() => []);
-    if (candidates.length === 0) return null;
-
     const targetAsin = asin.trim().toUpperCase();
-    for (const item of candidates) {
-      const norm = normalizeAbsMetadata(item.media?.metadata);
-      if (norm.asin && norm.asin.toUpperCase() === targetAsin) {
-        return item.id;
-      }
+    const exact = (item: AbsRawItem) => normalizeAbsMetadata(item.media?.metadata).asin?.toUpperCase() === targetAsin;
+    const titleHit = candidates.find(exact);
+    if (titleHit) return titleHit.id;
+    if (/^[A-Z0-9]{10}$/.test(targetAsin) && query.toUpperCase() !== targetAsin) {
+      const hits = await this.searchLibrary(token, targetAsin).catch(() => []);
+      const asinHit = hits.find(exact);
+      if (asinHit) return asinHit.id;
     }
 
     const targetTitleKey = normalizeKey(stripReleaseNoise(title));
@@ -430,6 +430,7 @@ export class AbsClient {
 
     for (const item of candidates) {
       const norm = normalizeAbsMetadata(item.media?.metadata);
+      if (norm.asin && targetAsin && norm.asin.toUpperCase() !== targetAsin) continue;
       const itemPart = extractPartInfo(norm.title);
       if (itemPart?.partNumber !== targetPartNumber) continue;
       if (targetPart && itemPart?.totalParts !== targetPart.totalParts) continue;
@@ -458,20 +459,22 @@ export class AbsClient {
   }
 
   async getLibraryItems(token: string, pageSize = 500, signal?: AbortSignal): Promise<AbsRawItem[]> {
-    const items: AbsRawItem[] = [];
+    const items = new Map<string, AbsRawItem>();
     for (let page = 0; ; page += 1) {
       const res = await fetch(
         `${this.baseUrl}/api/libraries/${this.libraryId}/items?limit=${pageSize}&page=${page}`,
         { headers: this.headers(token), signal }
       );
-      if (!res.ok) return items;
+      if (!res.ok) return [...items.values()];
       const { results = [], total } = (await res.json()) as {
         results?: AbsRawItem[];
         total?: number;
       };
-      items.push(...results);
-      if (!pageSize || !results.length || total === undefined || items.length >= total) {
-        return items;
+      const previousSize = items.size;
+      for (const item of results) items.set(item.id, item);
+      if (!pageSize || items.size === previousSize ||
+          (total === undefined ? results.length < pageSize : items.size >= total)) {
+        return [...items.values()];
       }
     }
   }

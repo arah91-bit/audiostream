@@ -1224,6 +1224,8 @@ describe('Catalog-First Browse tab', () => {
       );
     });
 
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain('/api/debug/telemetry');
+
     const resultBtn = await screen.findByRole('button', {
       name: /Project Hail Mary/i,
     });
@@ -1324,6 +1326,21 @@ describe('Catalog-First Browse tab', () => {
       expect(within(dialog).getByRole('button', { name: /^import & play$/i })).toBeEnabled();
     },
   );
+
+  it('removes the previous search results while looking up a new query', async () => {
+    stubBrowseFetch();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: /^browse$/i }));
+    const input = screen.getByRole('searchbox');
+    await user.type(input, 'Project');
+    expect(await screen.findByRole('heading', { name: 'Results (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Project Hail Mary/i })).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'Dune' } });
+    expect(screen.queryByRole('button', { name: /Project Hail Mary/i })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Searching…' })).toBeInTheDocument();
+  });
 
   it('ignores stale out-of-order search responses that resolve after a newer query', async () => {
     const { fetchMock } = stubBrowseFetch();

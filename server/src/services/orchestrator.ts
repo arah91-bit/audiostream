@@ -549,7 +549,7 @@ export class GrabOrchestrator {
         jobId: job.id, fallbackTitle: job.title, fallbackAuthors: [], asins: job.asins,
         absToken, tracking: { triggeredScan: true },
       }).catch(() => null);
-      return snapshot?.job.status === 'ready' ? snapshot.job : job;
+      return snapshot?.job.status === 'ready' ? { ...job, ...snapshot.job } : job;
     }
     if (!scope || !this.personal?.canResume(job.id, scope)) {
       return { ...job, status: 'processing', libraryItemId: null, message: 'Local audiobook import is unavailable.' };
@@ -886,6 +886,14 @@ export class GrabOrchestrator {
         existing.authors = options.authors;
       }
       await existing.failure;
+      if (isPersonalGrab(jobId) && existing.job.status === 'failed') {
+        const recovered = await this.restorePersonalGrab(existing.job, options?.absToken);
+        if (recovered?.status === 'ready' && this.jobs.get(jobId) === existing) {
+          existing.failure = undefined;
+          this.emit(existing, recovered);
+          return recovered;
+        }
+      }
       return this.forListener(existing.job, options?.absToken);
     }
 

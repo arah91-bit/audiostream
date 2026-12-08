@@ -119,10 +119,10 @@ it.each([
         expect([...init!.body as FormData]).toEqual([['magnet', 'magnet:?xt=urn:btih:' + release.infoHash]]);
         additions++;
         if (queued) return Response.json({success:false,error:'DIFF_ISSUE',detail:'Download already queued.'}, {status:400});
-        return Response.json({ success: true, data: { torrent_id: 32, hash: release.infoHash } });
+        return Response.json({ success: true, data: { torrent_id: 32, hash: release.infoHash.toUpperCase() } });
       }
       expect(url.pathname).toBe('/v1/api/torrents/mylist');
-      const entry = { id: 32, name: release.title, hash: release.infoHash, download_finished: finishTorrent,
+      const entry = { id: 32, name: release.title, hash: release.infoHash.toUpperCase(), download_finished: finishTorrent,
         progress: finishTorrent ? 1 : 0.5, files: [{ id: 1, size: audio.length, name: 'Book.mp3' }] };
       return Response.json({ success: true, data: url.searchParams.has('id') ? entry : additions ? [entry] : [] });
     }

@@ -44,6 +44,19 @@ describe('author and series catalog routes (app.inject)', () => {
     }
   });
 
+  it('retries the catalog after a transient search error on the same query', async () => {
+    const config = makeTestConfig();
+    const search = vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValue([
+      {asin:'B000000001',title:'Recovered book',authors:['Author']},
+    ]);
+    const app = await buildApp({config, db:openDatabase(':memory:'),
+      abs:{searchLibrary:async () => []} as unknown as AbsClient, spokarr:{search} as unknown as SpokarrClient});
+    apps.push(app);
+    const request = () => app.inject({url:'/api/search?q=Recovered', headers:{cookie:authCookie(config)}});
+    expect((await request()).json().items).toHaveLength(0);
+    expect((await request()).json().items).toHaveLength(1);
+  });
+
   it('groups catalog title and author variants while keeping uncertain performances selectable', async () => {
     const config = makeTestConfig();
     const abs = {

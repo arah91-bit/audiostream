@@ -41,6 +41,10 @@ function number(input: unknown): input is number {
   return typeof input === 'number' && Number.isSafeInteger(input) && input >= 0;
 }
 
+function matchesHash(input: unknown, approvedHash: string): boolean {
+  return typeof input === 'string' && input.toLowerCase() === approvedHash;
+}
+
 function torrent(input: unknown): AccountTorrent | null {
   const row = object(input);
   if (!row || !number(row.id) || typeof row.name !== 'string' || !row.name.trim() ||
@@ -358,7 +362,7 @@ export class TorboxPublic {
 
   private async activeTorrent(token: string, hash: string, signal: AbortSignal): Promise<number | null> {
     const previous = (await this.client.list(token, signal, true)).map(object).filter((entry) =>
-      entry?.hash === hash && number(entry.id));
+      entry && matchesHash(entry.hash, hash) && number(entry.id));
     if (previous.length > 1) throw new Error('The public torrent has ambiguous account entries.');
     const found = previous[0];
     if (found && number(found.id)) return found.id;
@@ -376,7 +380,7 @@ export class TorboxPublic {
       throw error;
     }
     if (number(added?.queued_id) || added?.queued === true) return null;
-    if (added?.hash !== hash || !number(added.torrent_id)) {
+    if (!added || !matchesHash(added.hash, hash) || !number(added.torrent_id)) {
       throw new Error('TorBox did not confirm the selected public torrent.');
     }
     return added.torrent_id;
@@ -437,7 +441,7 @@ export class TorboxPublic {
           await delay(this.pollIntervalMs, undefined, { signal });
           continue;
         }
-        if (!raw || raw.id !== torrentId || raw.hash !== release.hash) {
+        if (!raw || raw.id !== torrentId || !matchesHash(raw.hash, release.hash)) {
           throw new Error('TorBox did not return the selected public torrent.');
         }
         consecutiveLookupFailures = 0;

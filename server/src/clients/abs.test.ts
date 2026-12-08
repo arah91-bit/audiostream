@@ -47,3 +47,37 @@ it('loads owned books when Audiobookshelf returns only an author hit', async () 
   expect(await abs.searchLibrary('listener','Jeremy Robinson',true)).toEqual([item]);
   expect(upstream.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/api/libraries/books/search','/api/authors/jeremy']);
 });
+
+it('finds a renamed edition by ASIN and rejects a conflicting title-only match', async () => {
+  let indexed = true;
+  const source = (id:string, asin:string) => ({libraryItem:{id,media:{metadata:{
+    title:'Same Title', authors:[{name:'An Author'}], asin,
+  }}}});
+  vi.stubGlobal('fetch', vi.fn(async (input:string) => Response.json({
+    book: new URL(input).searchParams.get('q') === 'B000000001'
+      ? indexed ? [source('right', 'B000000001')] : [] : [source('wrong','B000000002')],
+  })));
+  const client = new AbsClient('http://abs.test', 'books');
+  const find = () => client.findItemByAsinOrTitle('token','B000000001','Same Title',['An Author']);
+  expect(await find()).toBe('right');
+  indexed = false;
+  expect(await find()).toBeNull();
+});
+
+it('retains title search results when an author detail request fails', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (input:string) => {
+    if (!input.includes('/search?')) throw new Error('upstream disconnected');
+    return Response.json({book:[{libraryItem:{id:'owned'}}], authors:[{id:'author',name:'An Author'}]});
+  }));
+  expect(await new AbsClient('http://abs.test','books').searchLibrary('token','An Author',true))
+    .toEqual([{id:'owned'}]);
+});
+
+it('reads every library page without a reported total and drops overlapping items', async () => {
+  const pages = [['a','b'], ['b','c'], ['d']];
+  vi.stubGlobal('fetch',vi.fn(async (input:string) => Response.json({
+    results:pages[Number(new URL(input).searchParams.get('page'))].map(id => ({id})),
+  })));
+  expect((await new AbsClient('http://abs.test','books').getLibraryItems('token',2)).map(b => b.id))
+    .toEqual(['a','b','c','d']);
+});

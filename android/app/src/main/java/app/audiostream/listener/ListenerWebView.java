@@ -30,7 +30,7 @@ final class ListenerWebView {
     private static final Set<String> API_ROOTS = Set.of("auth", "version", "home", "browse",
             "search", "library", "items", "covers", "player", "saved", "queue",
             "preferences", "jobs", "sync", "authors", "series", "genres", "narrators",
-            "publishers", "books", "bookmarks", "recording-requests");
+            "publishers", "books", "bookmarks", "recording-requests", "reports");
     private static final String POLICY = "default-src 'self'; script-src 'self'; "
             + "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             + "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; "
@@ -151,7 +151,7 @@ final class ListenerWebView {
         return "https".equals(uri.getScheme()) && origin.getHost().equals(uri.getHost()) && uri.getPort() == -1;
     }
 
-    private static boolean isListenerApi(String path) {
+    static boolean isListenerApi(String path) {
         if (path == null || !path.startsWith("/api/")) return false;
         String root = path.substring("/api/".length()).split("[/?]", 2)[0];
         return API_ROOTS.contains(root);

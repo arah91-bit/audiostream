@@ -22,7 +22,7 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
     private static let apiRoots: Set<String> = [
         "auth", "version", "home", "browse", "search", "library", "items", "covers", "player",
         "saved", "queue", "preferences", "jobs", "sync", "authors", "series", "genres",
-        "narrators", "publishers", "books", "bookmarks"
+        "narrators", "publishers", "books", "bookmarks", "recording-requests", "reports"
     ]
     private static let policy = "default-src 'self'; script-src 'self'; " +
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; " +

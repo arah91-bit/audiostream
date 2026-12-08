@@ -701,15 +701,6 @@ function ListenerApp({
       trimmed.length > 0 && prevSearchQueryRef.current === trimmed;
     prevSearchQueryRef.current = trimmed;
     setGoogleBooks({});
-    const sendTelemetry = (payload: Record<string, unknown>) => {
-      if (typeof fetch !== 'function') return;
-      fetch('/api/debug/telemetry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ ...payload, onLine: navigator.onLine }),
-      }).catch(() => {});
-    };
     if (!trimmed) {
       setSearchResults(null);
       setSearching(false);
@@ -718,17 +709,13 @@ function ListenerApp({
       setLoadingMoreSearch(false);
       return;
     }
-    sendTelemetry({ event: 'query_change', q: trimmed });
     setSearching(true);
-    if (isSortOnlyChange) {
-      setSearchResults(null);
-    }
+    setSearchResults([]);
     setSearchHasMore(false);
     setSearchNextOffset(0);
     setLoadingMoreSearch(false);
     const timer = setTimeout(
       () => {
-        sendTelemetry({ event: 'search_start', q: trimmed });
         let preview: CatalogBook[] = [];
         let combinedSucceeded = false;
         const isCurrent = () => !cancelled && searchRequestIdRef.current === reqId;
@@ -743,19 +730,7 @@ function ListenerApp({
         api
           .search(trimmed, 0, browseSort)
           .then((res) => {
-            if (!isCurrent()) {
-              sendTelemetry({
-                event: 'search_stale_ignored',
-                q: trimmed,
-                count: res.items.length,
-              });
-              return;
-            }
-            sendTelemetry({
-              event: 'search_ok',
-              q: trimmed,
-              count: res.items.length,
-            });
+            if (!isCurrent()) return;
             combinedSucceeded = true;
             setGoogleBooks(res.googleBooks ?? {});
             setSearchResults(res.items);
@@ -775,13 +750,8 @@ function ListenerApp({
             setSearchNextOffset(res.nextOffset ?? res.items.length);
             setSearching(false);
           })
-          .catch((err) => {
+          .catch(() => {
             if (!isCurrent()) return;
-            sendTelemetry({
-              event: 'search_err',
-              q: trimmed,
-              err: err instanceof Error ? err.message : String(err),
-            });
             setSearchResults(preview);
             setSearchHasMore(false);
             setSearchNextOffset(0);

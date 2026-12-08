@@ -73,11 +73,6 @@ export function registerLibraryRoutes(
     };
   });
 
-  app.post('/api/debug/telemetry', async (request) => {
-    request.log.info({ tag: '[DEBUG-search-client]', body: request.body }, '[DEBUG-search-client]');
-    return { ok: true };
-  });
-
   app.get<{
     Querystring: { q?: string; offset?: string; limit?: string; sort?: string; scope?: string };
   }>(
@@ -92,21 +87,19 @@ export function registerLibraryRoutes(
       const pagination = parsePaginationParams(request.query);
       const sort = parseCatalogSortOption(request.query?.sort);
       const cacheKey = JSON.stringify([token, q]);
-      const loadLibrary = () => librarySearchCache.getOrLoad(cacheKey, async () => {
-        return searchDiscoveryLibrary(abs, token, q).catch((err) => {
+      const loadLibrary = () => librarySearchCache.getOrLoad(cacheKey,
+        () => searchDiscoveryLibrary(abs, token, q)).catch((err) => {
           request.log.warn({ err }, 'Audiobookshelf search failed');
           return [];
         });
-      });
 
       const libraryOnly = request.query.scope === 'library';
       const [absRaw, spokarrRaw, additional] = await Promise.all([
         loadLibrary(),
-        libraryOnly ? [] : spokarrSearchCache.getOrLoad(cacheKey, () =>
-          spokarr.search(q, 50).catch((err) => {
-            request.log.warn({ err }, 'Spokarr search failed');
-            return [];
-          })),
+        libraryOnly ? [] : spokarrSearchCache.getOrLoad(cacheKey, () => spokarr.search(q, 50)).catch((err) => {
+          request.log.warn({ err }, 'Spokarr search failed');
+          return [];
+        }),
         libraryOnly ? [] : searchOptionalCatalogs(optionalCatalogs, q, () =>
           request.log.warn('Optional catalog search failed')),
       ]);
@@ -144,8 +137,8 @@ export function registerLibraryRoutes(
         searchOptionalCatalogs(optionalCatalogs, author),
         abs.getMeProgress(token).catch(() => new Map()),
       ]);
-      const editions = new Map([...(publicBooks ?? []), ...(spokarrRaw ?? [])].map(b => [b.asin,b]));
-      const filtered = filterAuthorCatalogInputs(author, [...editions.values()], absRaw ?? []);
+      const filtered = filterAuthorCatalogInputs(author, [...(publicBooks ?? []), ...(spokarrRaw ?? [])], absRaw ?? []);
+      filtered.spokarr = [...new Map(filtered.spokarr.map(book => [book.asin, book])).values()];
       const base = mergeAndAnnotateCatalog(filtered.spokarr, filtered.abs, progressMap);
       const extras = additional.filter(({book}) => book.authors.some(a => normalizeKey(a) === normalizeKey(author)));
       const items = extras.length ? groupDiscoveryBooks([...base.map(book => ({book})), ...extras], groupingCorrections) : base;

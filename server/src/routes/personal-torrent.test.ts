@@ -300,8 +300,12 @@ it.each(['local', 'local-with-public', 'public-fallback'])('recovers the selecte
     expect(searches).toBe(publicFallback ? 1 : 2);
     expect(upstream.mock.calls.filter(([url]) =>
       new URL(url).pathname.endsWith('/createtorrent'))).toHaveLength(publicFallback ? 1 : 0);
-    const allTraffic = JSON.stringify(upstream.mock.calls.map(([input]) => String(input)));
-    if (!publicFallback) expect(allTraffic).not.toMatch(/torbox.app|public.test/);
+    if (!publicFallback) {
+      const cloudRequests = upstream.mock.calls.map(([input]) => new URL(input))
+        .filter(url => url.hostname === 'api.torbox.app' || url.hostname === 'public.test');
+      // The installation health monitor can check configured indexers during a slow import.
+      expect(cloudRequests.every(url => usePublic && url.href === 'http://public.test/api/v1/indexer')).toBe(true);
+    }
     expect(JSON.stringify(await get())).not.toMatch(/private-release|private-tracker|abcdef012345/);
   } finally {
     await server?.close();
@@ -335,8 +339,9 @@ it('continues a clean personal and public miss through the exact Spokarr ASIN on
     narrators: ['Fixture Narrator'], language: 'English', minutes: 60, abridged: false };
   let submitted = false;
   let available = false;
+  let failed = false;
   const remote = () => ({
-    id: 'remote-request', asin, status: available ? 'available' : 'downloading',
+    id: 'remote-request', asin, status: available ? 'available' : failed ? 'failed' : 'downloading',
     progress: available ? 100 : 50, absId: available ? 'imported-item' : null,
   });
   const createAndApproveRequest = vi.fn(async (requested: string) => {
@@ -417,6 +422,8 @@ it('continues a clean personal and public miss through the exact Spokarr ASIN on
     await new Promise(resolve => setTimeout(resolve, 50));
     unavailable = false;
     expect((await play()).json().job.id).toBe(job.id);
+    failed = true;
+    await vi.waitFor(async () => expect(await read()).toMatchObject({ id: job.id, status: 'failed' }));
     available = true;
     await vi.waitFor(async () => expect(await read()).toMatchObject({ id: job.id, status: 'ready', libraryItemId: 'imported-item' }));
     expect(createAndApproveRequest).toHaveBeenCalledExactlyOnceWith(asin);
