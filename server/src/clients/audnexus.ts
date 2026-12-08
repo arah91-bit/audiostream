@@ -130,3 +130,26 @@ export class AudnexusClient {
     return current.audnexusEnabled === 'true' && current.audnexusUrl === audnexusUrl ? results : [];
   }
 }
+
+/** Some complete releases combine the final chapter with a shorter end-credit sequence. */
+export async function matchesThroughFinalChapter(settings: Readonly<Record<string, string>>, asin: string,
+  seconds: number, chapters: ReadonlyArray<{ start: number; end: number }>, signal: AbortSignal): Promise<boolean> {
+  if (settings.audnexusEnabled !== 'true' || !/^[A-Z0-9]{10}$/.test(asin) || chapters.length < 3) return false;
+  const url = new URL(settings.audnexusUrl.replace(/\/$/, '') + '/books/' + asin + '/chapters');
+  url.searchParams.set('region', region);
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) });
+  if (!response.ok) { await response.body?.cancel(); return false; }
+  const data = await response.json();
+  if (data.asin !== asin || data.isAccurate !== true || !Array.isArray(data.chapters) ||
+      data.chapters.length !== chapters.length + 1) return false;
+  const credits = data.chapters.at(-1);
+  if (!credits || !/^(?:end|closing) credits$/i.test(credits.title) || !Number.isFinite(credits.startOffsetMs) ||
+      seconds * 1000 < credits.startOffsetMs || seconds * 1000 > data.runtimeLengthMs) return false;
+  return chapters.every((chapter, index) => {
+    const expected = data.chapters[index];
+    return expected && Number.isFinite(expected.startOffsetMs) && Number.isFinite(expected.lengthMs) && expected.lengthMs > 0 &&
+      Math.abs(chapter.start - expected.startOffsetMs / 1000) <= 15 &&
+      (index === chapters.length - 1 ? Math.abs(chapter.end - seconds) <= 1 :
+        Math.abs(chapter.end - (expected.startOffsetMs + expected.lengthMs) / 1000) <= 15);
+  });
+}

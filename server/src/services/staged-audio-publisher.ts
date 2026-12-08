@@ -1,3 +1,4 @@
+import { matchesThroughFinalChapter } from '../clients/audnexus.js';
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { normalizeKey } from './grouping.js';
 import { languageCode } from './narration-language.js';
@@ -215,7 +216,9 @@ export class StagedAudioPublisher {
         offset += duration;
       }
       const metadata = { ...recording.metadata };
-      const runtimeMatches = recording.minutes === null || matchesCatalogRuntime(offset, recording.minutes);
+      const exactCast = metadata.narrators.length > 0 && metadata.narrators.every(name => taggedCredits.has(normalizeKey(name)));
+      const runtimeMatches = recording.minutes === null || matchesCatalogRuntime(offset, recording.minutes) ||
+        (exactCast && metadata.asin && await matchesThroughFinalChapter(this.settings(), metadata.asin, offset, publication.chapters, signal).catch(() => false));
       if (!runtimeMatches) {
         const candidates = recording.verifyNarrators && this.alternateRecordings
           ? await this.alternateRecordings(metadata.title) : [];
