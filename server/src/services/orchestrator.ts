@@ -1062,7 +1062,7 @@ export class GrabOrchestrator {
             normalizeKey(stripReleaseNoise(playback.title)) === normalizeKey(stripReleaseNoise(title)) &&
             (!authors.length || authors.every((author) => playback.authors?.some((name) => normalizeKey(name) === normalizeKey(author))));
           if (manifest?.id === itemId && playback && exactIdentity &&
-              (!narrators.length || normalizeKey(playback.narratorName ?? '') === narrators.join(' ')) &&
+              (!narrators.length || normalizeKey(playback.narratorName ?? '') === narrators.join('')) &&
               (!runtime || playback.duration <= runtime + Math.max(60, runtime * 0.03)) &&
               completeTimeline(playback, [bookInfo], false)) {
             return snapshot('ready', 100, 'Ready to play!', itemId);
