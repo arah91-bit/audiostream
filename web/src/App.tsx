@@ -1,3 +1,4 @@
+import { isWorkRecording } from '@audiostream/shared';
 import { isListenerVisible, subscribeAndroidForeground, nativeListener, fetchForListener, readAndroidIdentity, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from './androidListener';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -1903,7 +1904,7 @@ function ListenerApp({
       };
 
     const source = edition.asins.length ? undefined :
-      edition.sources?.find((entry) => entry.provider === 'librivox') ?? edition.sources?.find((entry) => entry.provider === 'audiobookdb');
+      edition.sources?.find((entry) => entry.provider === 'librivox') ?? edition.sources?.find(isWorkRecording);
     if (!background) grabIntent.current = null;
     const intent = beginGrabIntent(targetBook, !background && options?.playOnReady !== false);
     try {

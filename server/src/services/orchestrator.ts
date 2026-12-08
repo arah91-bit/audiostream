@@ -1,3 +1,4 @@
+import { isWorkRecording } from '@audiostream/shared';
 import { AcquisitionError, RecordingMismatch } from '../lib/acquisition-error.js';
 import { narrationLanguage } from './narration-language.js';
 import { searchSelection } from '../db/indexer-priorities.js';
@@ -28,6 +29,7 @@ const LEGACY_GRAB_TIMEOUT_MESSAGE =
   'This download is taking longer than expected. It will finish in the background.';
 
 interface PersonalGrabOptions {
+  onExcludedLanguage?: (code: string) => void;
   absToken?: string;
   onStart?: (job: GrabJob) => void;
   allowCloudFallback?: boolean;
@@ -271,7 +273,7 @@ export class GrabOrchestrator {
         await this.librivox?.verifyForListener(job.source.recordingId, job.libraryItemId, absToken).catch(() => false)) {
       return job;
     }
-    if (job.source?.provider === 'audiobookdb' && absToken && this.manual &&
+    if (isWorkRecording(job.source) && absToken && this.manual &&
         this.jobs.get(job.id)?.manualScope === this.manual.scope() &&
         await this.manual.verify(job.id, this.manual.scope(), job.libraryItemId, absToken).catch(() => false)) {
       return job;
@@ -873,12 +875,15 @@ export class GrabOrchestrator {
       const edition = verified?.book.defaultEdition;
       const language = narrationLanguage(policy,edition?.title ?? title,edition?.language ?? verified?.language);
       this.noteLanguage?.(profileId,language.code,language.evidence);
-      if (!language.eligible) return null;
+      if (!language.eligible) {
+        options.onExcludedLanguage?.(language.code);
+        return null;
+      }
     }
     if (source?.provider === 'librivox') {
       return this.sourceEnabled('librivox') && this.canAcquireLibrivox() ? this.startLibrivoxGrab(source, title, options) : null;
     }
-    if (source && source.provider !== 'audiobookdb') return null;
+    if (source && !isWorkRecording(source)) return null;
     const identity = { asins, source };
     const canUsePersonal = this.canAcquirePersonal(identity);
     const knownPersonalRecording = canUsePersonal && this.hasPersonalRecording(identity);
@@ -962,7 +967,7 @@ export class GrabOrchestrator {
     const existing = this.jobs.get(jobId);
     if (existing && (isPersonalGrab(jobId) ? existing.personalScope === this.personal?.scope() : isTorboxGrab(existing.job)
       ? existing.torboxScope === this.torboxFor(jobId)?.scope()
-      : existing.job.source?.provider !== 'audiobookdb' || existing.manualScope === this.manual?.scope())) {
+      : !isWorkRecording(existing.job.source) || existing.manualScope === this.manual?.scope())) {
       if ((existing.job.source || isTorboxGrab(existing.job) || isPersonalGrab(jobId)) && options?.fallbackGrab?.id !== jobId) return null;
       if (existing.manualListenerTokens && options?.absToken) {
         existing.manualListenerTokens?.add(options.absToken);
@@ -989,7 +994,7 @@ export class GrabOrchestrator {
     }
     if (isPersonalGrab(jobId)) return fallback?.id === jobId ? this.restorePersonalGrab(fallback, options?.absToken) : null;
     if (fallback && fallback.id === jobId && isTorboxGrab(fallback)) return this.restoreTorboxGrab(fallback, options?.absToken);
-    if (fallback?.source?.provider === 'audiobookdb' && jobId === manualGrabId(fallback.source)) {
+    if (isWorkRecording(fallback?.source) && jobId === manualGrabId(fallback.source)) {
       if (fallback.status === 'failed') return fallback;
       return await this.startManualGrab(fallback.source, fallback.title, null, { absToken: options?.absToken }) ??
         { ...fallback, status: 'processing', message: 'Waiting for a playable audiobook in your library…', libraryItemId: null };
@@ -1157,9 +1162,13 @@ export class GrabOrchestrator {
 
     const releaseWork = /^(.+?) by (.+?) \[(?:ENG|English) \/ /i.exec(req?.release?.title ?? '');
     if (releaseWork) {
-      const listed = normalizeKey(releaseWork[1]);
-      const expected = normalizeKey(title);
-      if (expected && listed !== expected && !listed.startsWith(expected) && !expected.startsWith(listed)) {
+      const listed = releaseWork[1].trim();
+      const titles = [title, bookInfo.subtitle && title + ' ' + bookInfo.subtitle].filter(Boolean).map(t => normalizeKey(t!));
+      const titleMatches = [listed, listed.split(/:\s+/)[0], listed.split(/\s+[-–—]\s+/).at(-1)!]
+        .some(part => titles.includes(normalizeKey(part)));
+      const authorKey = (name: string) => normalizeKey(name.replace(/^(sir|dame)\s+/i, ''));
+      const credited = releaseWork[2].split(/,\s*|\s+(?:&|and)\s+/i).map(authorKey);
+      if (!titleMatches || (authors.length && !authors.some(author => credited.includes(authorKey(author))))) {
         return snapshot('failed', 0, wrongBookMessage);
       }
     }

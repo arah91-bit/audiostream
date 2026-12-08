@@ -1,3 +1,5 @@
+import type { HardcoverClient } from '../clients/hardcover.js';
+import { isWorkRecording } from '@audiostream/shared';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
@@ -77,6 +79,7 @@ export function registerJobRoutes(
   savedStore: SavedStore,
   recordingRequests: RecordingRequests,
   audiobookDb: AudiobookDbClient,
+  hardcover: HardcoverClient,
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -99,13 +102,13 @@ export function registerJobRoutes(
       let source = request.body?.source;
       const validSource = source && (source.provider === 'librivox'
         ? typeof source.recordingId === 'string' && /^\d{1,16}$/.test(source.recordingId)
-        : source.provider === 'audiobookdb' && typeof source.workId === 'string' &&
+        : isWorkRecording(source) && typeof source.workId === 'string' &&
           /^[A-Za-z0-9_-]{1,64}$/.test(source.workId) && typeof source.recordingId === 'string' &&
           /^[A-Za-z0-9_-]{1,64}$/.test(source.recordingId));
       if (source !== undefined && (!validSource || submittedAsins.length)) {
         return reply.code(400).send({ error: 'Select one valid catalog recording' });
       }
-      if (source?.provider === 'audiobookdb') {
+      if (isWorkRecording(source)) {
         source = { provider: source.provider, workId: source.workId, recordingId: source.recordingId };
       } else if (source?.provider === 'librivox') {
         source = { provider: source.provider, recordingId: source.recordingId };
@@ -121,20 +124,23 @@ export function registerJobRoutes(
         return reply.code(409).send({ error: 'Acquisition starts when the recording is played' });
       }
 
-      const external = source?.provider === 'audiobookdb' ? source : undefined;
+      const external = isWorkRecording(source) ? source : undefined;
+      const catalog = external?.provider === 'hardcover' ? hardcover : audiobookDb;
+      const workTitle = request.body?.book?.title;
+      const query = external?.provider === 'hardcover' && typeof workTitle === 'string' && workTitle.length <= 256 ? workTitle : title;
       const identity = { asins, source };
       const localRecordingKnown = orchestrator.hasPersonalRecording(identity);
       const needsAsinEvidence = source === undefined && !localRecordingKnown &&
         (orchestrator.canAcquirePersonal(identity) || orchestrator.canAcquirePublicTorbox() ||
           orchestrator.canAcquireTorbox());
       const verified = external && !localRecordingKnown
-        ? (await audiobookDb.search(title).catch(() => [])).find(({ book }) =>
-          book.defaultEdition.sources?.some((entry) => entry.provider === 'audiobookdb' &&
+        ? (await catalog.search(query).catch(() => [])).find(({ book }) =>
+          book.defaultEdition.sources?.some((entry) => isWorkRecording(entry) && entry.provider === external.provider &&
             entry.workId === external.workId && entry.recordingId === external.recordingId)) ?? null
         : needsAsinEvidence ? await orchestrator.verifyAsinRecording(title, asins) : null;
 
       const sourceId = source?.provider === 'librivox' ? `librivox::${source.recordingId}`
-        : external ? `audiobookdb::${external.workId}::${external.recordingId}` : undefined;
+        : external ? `${external.provider}::${external.workId}::${external.recordingId}` : undefined;
       const fallback = fallbackCatalogBook(title, sourceId ? [sourceId] : asins);
       if (source) {
         fallback.defaultEdition = { ...fallback.defaultEdition, id: sourceId, asins: [], sources: [source], partCount: 1 };
@@ -148,8 +154,13 @@ export function registerJobRoutes(
         ? { ...targetBook, id: savedId } : targetBook;
       const userId = request.session!.user.id;
       const absToken = request.session!.absToken;
+      let unavailableReason: string | undefined;
       let job = await orchestrator.startRecording(title, asins, source, verified, {
         absToken,
+        onExcludedLanguage: code => {
+          const name = /^[a-z]{2,3}$/i.test(code) ? new Intl.DisplayNames(['en'], { type: 'language' }).of(code) : code;
+          unavailableReason = `The active language profile excludes ${name}. Select another edition.`;
+        },
         onStart: (started) => recordingRequests.startGrab(userId, savedBook, started),
       });
       if (!job) {
@@ -157,7 +168,7 @@ export function registerJobRoutes(
         job = {
           id: `grab-unavailable-${key}`, title: targetBook.title, asins, source,
           status: 'failed', progress: 0, libraryItemId: null,
-          message: external && !verified ? 'The selected recording could not be verified.' : 'Acquisition is unavailable.',
+          message: unavailableReason ?? (external && !verified ? 'The selected recording could not be verified.' : 'Acquisition is unavailable.'),
         };
         recordingRequests.startGrab(userId, savedBook, job);
         job = await recordingRequests.captureFailure(job);

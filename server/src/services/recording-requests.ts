@@ -1,3 +1,4 @@
+import { isWorkRecording } from '@audiostream/shared';
 import { grabMatchesEdition } from '@audiostream/shared';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -209,7 +210,7 @@ export class RecordingRequests {
         for (const edition of book.editions) {
           const editionAsins = edition.asins.map((asin) => asin.toUpperCase());
           const source = editionAsins.length ? undefined : edition.sources?.find(({ provider }) => provider === 'librivox')
-            ?? edition.sources?.find(({ provider }) => provider === 'audiobookdb');
+            ?? edition.sources?.find(isWorkRecording);
           if (selectedSource ? !source || JSON.stringify(source) !== JSON.stringify(selectedSource)
             : asins.length ? JSON.stringify(editionAsins) !== JSON.stringify(asins)
             : !matchesMetadata(request, book, edition)) continue;
@@ -307,7 +308,7 @@ export class RecordingRequests {
     const items = this.saved.list(userId);
     await orchestrator.reconcileSavedItems(
       items.filter(({ recordingRequest, unstartedGrab }) => !recordingRequest ||
-        unstartedGrab?.source?.provider === 'audiobookdb' || !this.resolution(recordingRequest.id)),
+        isWorkRecording(unstartedGrab?.source) || !this.resolution(recordingRequest.id)),
       (book, job) => this.saved.updateGrab(userId, book, job),
       token,
     );
@@ -333,7 +334,7 @@ export class RecordingRequests {
       const row = this.getRow(id)!;
       const request = formatRequest(row);
       let resolution = this.resolution(id);
-      if (item.unstartedGrab?.source?.provider === 'audiobookdb' &&
+      if (isWorkRecording(item.unstartedGrab?.source) &&
           item.unstartedGrab.status === 'ready' && item.unstartedGrab.libraryItemId) {
         if (!resolution) this.resolve(id, item.unstartedGrab.libraryItemId);
         return { ...item, recordingRequest: { ...item.recordingRequest, status: 'fulfilled' } };

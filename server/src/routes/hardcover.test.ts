@@ -120,6 +120,12 @@ it('discovers audio editions by title with Hardcover alone and excludes a print-
   const saved = await server.inject({ method: 'POST', url: '/api/saved', headers, payload: { book: items[0] } });
   expect(saved.statusCode).toBe(200);
   expect((await server.inject({ url: '/api/saved', headers })).json().items[0].book).toEqual(items[0]);
+  const source = { provider: 'hardcover', workId: '427578', recordingId: '33513324' };
+  const play = await server.inject({ method: 'POST', url: '/api/jobs/grab', headers,
+    payload: { source, title: 'Der Astronaut', book: { id: items[0].id, title: audioTitle }, asins: [] } });
+  expect(play.statusCode).toBe(200);
+  expect(play.json().job.source).toEqual(source);
+  expect(play.json().job.message).not.toContain('could not be verified');
   expect((await patch(server, { hardcoverEnabled: 'false' })).statusCode).toBe(200);
   expect((await search(server, audioTitle)).json().items).toEqual([]);
   expect(upstream).toHaveBeenCalledTimes(4);

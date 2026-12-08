@@ -5,7 +5,7 @@ import type { AbsClient } from '../clients/abs.js';
 import type { ManualBook, ManualRelease, SpokarrClient, SpokarrRequest } from '../clients/spokarr.js';
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 
-export type ExternalRecordingSource = Extract<NonNullable<GrabJob['source']>, { provider: 'audiobookdb' }>;
+export type ExternalRecordingSource = Extract<NonNullable<GrabJob['source']>, { workId: string }>;
 
 type Recording = { book: ManualBook; minutes: number; abridgmentKnown: boolean };
 type StoredGrab = { recording: string; release_fingerprint: string | null; request_id: string | null; remote_id: string | null };
@@ -23,7 +23,7 @@ function clean(value: string): string {
 }
 
 export function manualGrabId(source: ExternalRecordingSource): string {
-  return `grab-audiobookdb-${source.workId.length}-${source.workId}-${source.recordingId}`;
+  return `grab-${source.provider}-${source.workId.length}-${source.workId}-${source.recordingId}`;
 }
 
 // Spokarr deduplicates by these fields, without considering runtime, year,

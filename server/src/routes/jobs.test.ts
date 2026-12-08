@@ -131,6 +131,27 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     expect(sseRes.body).toContain('"status":"failed"');
   });
 
+  it.each(['The Storm of Steel by Sebastian Junger', 'The Storm by Ernst Junger'])(
+    'rejects a different title or author before exposing downloaded audio (%s)', async listing => {
+      const config = makeTestConfig();
+      const asin = 'B0BVSZV941';
+      const request = { id: 'remote', asin, status: 'downloading', progress: 15,
+        release: { title: listing + ' [ENG / MP3]' } };
+      const app = await buildApp({ config, grabPollIntervalMs: 10, spokarr: {
+        createAndApproveRequest: async () => request,
+        getBook: async () => ({ asin, title: 'The Storm', authors: ['Sebastian Junger'], request }),
+        getRequests: async () => [request],
+      } as unknown as SpokarrClient, abs: {} as AbsClient });
+      apps.push(app);
+      const headers = { cookie: authCookie(config) };
+      const started = await app.inject({ method: 'POST', url: '/api/jobs/grab', headers, payload: { title: 'The Storm', asins: [asin] } });
+      expect(started.statusCode).toBe(200);
+      await vi.waitFor(async () => {
+        const response = await app.inject({ url: '/api/jobs/' + started.json().job.id, headers });
+        expect(response.json().job).toMatchObject({ status: 'failed', message: expect.stringContaining('different book'), libraryItemId: null });
+      });
+    });
+
   it('recovers from Spokarr 409 already_requested and streams terminal ready state over SSE', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');

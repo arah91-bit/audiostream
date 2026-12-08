@@ -169,10 +169,11 @@ export async function buildApp(
   const qualityProfiles = new QualityProfileStore(db);
   const librivox = new LibrivoxClient(() => configuration.snapshot().librivoxEnabled === 'true');
   const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
+  const hardcover = new HardcoverClient(() => configuration.snapshot());
   const optionalCatalogs = [
     audiobookDb,
     new AudnexusClient(() => configuration.snapshot()),
-    new HardcoverClient(() => configuration.snapshot()),
+    hardcover,
     librivox,
   ];
   const alternateRecordings = (title: string) => searchOptionalCatalogs(optionalCatalogs, title);
@@ -304,7 +305,7 @@ export async function buildApp(
   registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active(),
     new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections, () => configuration.snapshot().seriesMetadataSources);
   registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active(), groupingCorrections);
-  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb);
+  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, hardcover);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
   registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress, db);
   registerPreferencesRoutes(app, preferencesStore, config);

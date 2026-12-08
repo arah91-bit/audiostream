@@ -14,6 +14,10 @@ export type CatalogRecordingSource =
   | { provider: 'librivox'; recordingId: string }
   | { provider: 'audnexus'; recordingId: string };
 
+export function isWorkRecording(source?: CatalogRecordingSource): source is Extract<CatalogRecordingSource, { workId: string }> {
+  return source?.provider === 'audiobookdb' || source?.provider === 'hardcover';
+}
+
 export const qualityRuleIds = ['graphicAudio', 'newest', 'bitrate', 'm4b'] as const;
 export type QualityRuleId = (typeof qualityRuleIds)[number];
 
@@ -112,7 +116,7 @@ export function isSameEdition(a: Edition, b: Edition): boolean {
 export function getEditionLibraryItemId(book: CatalogBook, edition: Edition): string | null {
   if (edition.libraryItemId || (edition.isGraphicAudio && edition.partCount > 1) ||
       edition.sources?.some((source) => source.provider === 'librivox' ||
-        (source.provider === 'audiobookdb' && edition.asins.length === 0))) {
+        (isWorkRecording(source) && edition.asins.length === 0))) {
     return edition.libraryItemId;
   }
   return isSameEdition(edition, book.defaultEdition) ? book.libraryItemId : null;
@@ -123,7 +127,7 @@ export function grabMatchesEdition(job: GrabJob, edition: Edition): boolean {
   return source
     ? edition.sources?.some((candidate) => candidate.provider === source.provider &&
         candidate.recordingId === source.recordingId &&
-        (source.provider !== 'audiobookdb' || (candidate.provider === 'audiobookdb' &&
+        (!isWorkRecording(source) || (isWorkRecording(candidate) &&
           candidate.workId === source.workId))) ?? false
     : edition.primaryAsin === job.asins[0];
 }
