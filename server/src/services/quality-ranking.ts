@@ -1,7 +1,12 @@
+import { narrationLanguage } from './narration-language.js';
 import { rankedAudioFormats } from '@audiostream/shared';
 import type { CatalogBook, Edition, QualityProfile, QualityRuleId } from '@audiostream/shared';
 
 export interface RecordingQuality {
+  language?: string | null;
+  narrators?: string[];
+  releaseLabel?: string;
+  title?: string;
   isUnabridged?: boolean;
   isGraphicAudio?: boolean;
   releaseDate?: string | null;
@@ -23,6 +28,40 @@ const scores: Record<QualityRuleId, (recording: RecordingQuality) => number> = {
 };
 
 export function compareQuality(a: RecordingQuality, b: RecordingQuality, profile: QualityProfile): number {
+  if (profile.languageRanks) {
+    const decision = (q:RecordingQuality) => narrationLanguage(profile,q.title ?? q.releaseLabel ?? '',q.language);
+    const left = decision(a), right = decision(b);
+    const order = Number(right.eligible)-Number(left.eligible) || left.rank-right.rank;
+    if (order) return order;
+  }
+  const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const mentions = (q: RecordingQuality, value: string) => (' '+normalize(q.releaseLabel ?? '')+' ').includes(' '+normalize(value)+' ');
+  const language = profile.preferredLanguage?.trim();
+  if (language) {
+    const names = [language];
+    if (/^[a-z]{2,3}(-[a-z]{2})?$/i.test(language)) {
+      names.push(language.split('-')[0], new Intl.DisplayNames(['en'],{type:'language'}).of(language.split('-')[0]) ?? language);
+    }
+    const matches = (q: RecordingQuality) => names.some(name => normalize(q.language ?? '') === normalize(name) || mentions(q,name));
+    const difference = Number(matches(b)) - Number(matches(a));
+    if (difference) return difference;
+  }
+  const narrator = profile.preferredNarrator?.trim();
+  if (narrator) {
+    const matches = (q: RecordingQuality) => q.narrators?.some(n => normalize(n) === normalize(narrator)) || mentions(q,narrator);
+    const difference = Number(matches(b)) - Number(matches(a));
+    if (difference) return difference;
+  }
+  if (profile.productionPreference && profile.productionPreference !== 'either') {
+    const desired = profile.productionPreference === 'dramatized';
+    const difference = Number(b.isGraphicAudio === desired) - Number(a.isGraphicAudio === desired);
+    if (difference) return difference;
+  }
+  if (profile.preferredBitrateKbps) {
+    const meets = (q: RecordingQuality) => (q.bitrateKbps ?? 0) >= profile.preferredBitrateKbps!;
+    const difference = Number(meets(b)) - Number(meets(a));
+    if (difference) return difference;
+  }
   if (profile.preferUnabridged && Boolean(a.isUnabridged) !== Boolean(b.isUnabridged)) {
     return a.isUnabridged ? -1 : 1;
   }
@@ -48,7 +87,14 @@ export function compareQuality(a: RecordingQuality, b: RecordingQuality, profile
 export function labeledReleaseQuality(title: string): RecordingQuality {
   const bitrate = /\b(\d{2,4})\s*(?:kbps|kbit(?:\/s)?)\b/i.exec(title);
   const format = /\b(m4b|mp3|m4a|flac|aac|opus|ogg|wav)\b/i.exec(title);
-  return { isUnabridged: /\bunabridged\b/i.test(title), bitrateKbps: bitrate ? Number(bitrate[1]) : null, audioFormat: format?.[1] };
+  return { language:/\b(English|Spanish|French|German|Chinese|Mandarin|Japanese|Italian|Dutch|Russian|Portuguese|Swedish|Polish)\b/i.exec(title)?.[1], releaseLabel:title, isGraphicAudio: /\b(graphic\s*audio|dramatized|full[ -]cast)\b/i.test(title) ? true : /\bstandard narration\b/i.test(title) ? false : undefined, isUnabridged: /\bunabridged\b/i.test(title), bitrateKbps: bitrate ? Number(bitrate[1]) : null, audioFormat: format?.[1] };
+}
+
+export function releaseLanguageAllowed(profile: QualityProfile | undefined, release: string, title: string, spoken?: string | null) {
+  if (!profile?.languageRanks) return true;
+  const metadata = release.toLowerCase().replace(title.toLowerCase(),'');
+  const language = labeledReleaseQuality(metadata).language ?? spoken;
+  return narrationLanguage(profile,title,language).eligible;
 }
 
 export function missingEditionPart(edition: Edition): string | null {
@@ -63,7 +109,10 @@ export function missingEditionPart(edition: Edition): string | null {
 
 export function rankBookEditions(book: CatalogBook, profile: QualityProfile): CatalogBook {
   if (!book.editions.length) return book;
+  const allowed = (edition: Edition) => Boolean(edition.libraryItemId) ||
+    narrationLanguage(profile,edition.title,edition.language).eligible;
   const editions = [...book.editions].sort((a, b) =>
+    Number(allowed(b)) - Number(allowed(a)) ||
     Number(Boolean(missingEditionPart(a))) - Number(Boolean(missingEditionPart(b))) ||
     (profile.preferInstantPlayback ? Number(Boolean(b.libraryItemId)) - Number(Boolean(a.libraryItemId)) : 0) ||
     compareQuality(a, b, profile) ||

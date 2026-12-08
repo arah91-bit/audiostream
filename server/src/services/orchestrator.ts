@@ -1,3 +1,5 @@
+import { narrationLanguage } from './narration-language.js';
+import { searchSelection } from '../db/indexer-priorities.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DatabaseSync } from 'node:sqlite';
 import type { LibrivoxPublisher } from './librivox-publisher.js';
@@ -192,6 +194,7 @@ export class GrabOrchestrator {
     private readonly canAcquireSpokarr?: () => boolean,
     private readonly qualityProfile?: (id: string) => QualityProfile,
     private readonly assignProfile?: (id: string, title: string, routes: string[]) => void,
+    private readonly noteLanguage?: (id:string,code:string,evidence:string) => void,
   ) {}
 
   close(): void {
@@ -300,6 +303,10 @@ export class GrabOrchestrator {
     for (const listener of entry.listeners) {
       listener(entry.job);
     }
+  }
+
+  private sourceEnabled(route: string) {
+    return !this.db || searchSelection(this.db,route)(0);
   }
 
   canAcquireLibrivox(): boolean {
@@ -464,7 +471,7 @@ export class GrabOrchestrator {
       }
 
       const spokarrScope = this.manual?.scope();
-      if (!spokarrScope || !this.canAcquireSpokarr?.()) throw error;
+      if (!spokarrScope || !this.sourceEnabled('spokarr') || !this.canAcquireSpokarr?.()) throw error;
       if (job.asins.length === 1) {
         const [asin] = job.asins;
         const spokarrBook = await this.spokarr.getBook(asin).catch(() => null);
@@ -607,7 +614,7 @@ export class GrabOrchestrator {
     if (lookup === 'matched' && !await publicClient!.recheckPublicRelease(publicId).then(() => true, () => false)) {
       return 'unavailable';
     }
-    const accountMatched = account?.isConfigured() && await account.prepare(accountId, book, edition);
+    const accountMatched = this.sourceEnabled('account') && account?.isConfigured() && await account.prepare(accountId, book, edition);
     if (publicScope !== publicClient?.scope() || accountScope !== account?.scope()) return 'unavailable';
     const publicQuality = lookup === 'matched' ? publicClient!.releaseQuality(publicId) : null;
     const accountQuality = accountMatched ? account!.releaseQuality(accountId) : null;
@@ -753,8 +760,15 @@ export class GrabOrchestrator {
   ): Promise<GrabJob | null> {
     const profileId = personalGrabId({asins, source});
     this.assignProfile?.(profileId, title, [profileId, torboxGrabId(asins, source), torboxGrabId(asins, source, true)]);
+    const policy = this.qualityProfile?.(profileId);
+    if (policy) {
+      const edition = verified?.book.defaultEdition;
+      const language = narrationLanguage(policy,edition?.title ?? title,edition?.language ?? verified?.language);
+      this.noteLanguage?.(profileId,language.code,language.evidence);
+      if (!language.eligible) return null;
+    }
     if (source?.provider === 'librivox') {
-      return this.canAcquireLibrivox() ? this.startLibrivoxGrab(source, title, options) : null;
+      return this.sourceEnabled('librivox') && this.canAcquireLibrivox() ? this.startLibrivoxGrab(source, title, options) : null;
     }
     if (source && source.provider !== 'audiobookdb') return null;
     const identity = { asins, source };
@@ -767,7 +781,7 @@ export class GrabOrchestrator {
     if (canUsePersonal) {
       return verified ? this.startPersonalGrab(identity, title, verified, { ...options, allowCloudFallback: true }) : null;
     }
-    if ((source && !verified) || !this.canAcquireSpokarr?.()) return null;
+    if ((source && !verified) || !this.sourceEnabled('spokarr') || !this.canAcquireSpokarr?.()) return null;
     return source && verified
       ? this.startManualGrab(source, verified.book.defaultEdition.title, verified, options)
       : this.startGrab(title, asins, { ...options, authors: verified?.book.authors });

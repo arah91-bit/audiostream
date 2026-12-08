@@ -14,6 +14,7 @@ const fieldClass = 'min-h-11 rounded-lg border border-[var(--border-subtle)] bg-
 export function QualityProfileConfiguration() {
   const [draft, setDraft] = useState<QualityProfiles>();
   const [editingId, setEditingId] = useState('');
+  const [newLanguage,setNewLanguage] = useState('');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -142,7 +143,44 @@ export function QualityProfileConfiguration() {
                 onChange={event => editProfile({ preferUnabridged: event.target.checked })} />
               Prefer unabridged narration
             </label>
-            <details><summary>Audio format priorities</summary>
+            <fieldset className="grid gap-3 rounded border border-[var(--border-subtle)] p-4 sm:grid-cols-2">
+              <legend className="px-2 font-semibold">Recording preferences</legend>
+              <label className="grid">Narration language code
+                <input className={fieldClass} placeholder="en" maxLength={80} value={selected.preferredLanguage ?? ''}
+                  onChange={e => editProfile({preferredLanguage:e.target.value})}/></label>
+              <label className="grid">Fallback language code
+                <input className={fieldClass} pattern="[a-z]{2,3}" value={selected.fallbackLanguage ?? 'en'}
+                  onChange={e => editProfile({fallbackLanguage:e.target.value.toLowerCase()})}/></label>
+              <label><input type="checkbox" checked={selected.inferTitleLanguage !== false}
+                onChange={e => editProfile({inferTitleLanguage:e.target.checked})}/> Infer language from the title</label>
+              <label><input type="checkbox" checked={Boolean(selected.languageRanks)}
+                onChange={e => editProfile({languageRanks:e.target.checked ? {[selected.fallbackLanguage ?? 'en']:25} : undefined})}/> Restrict narration languages</label>
+              {selected.languageRanks && <div className="space-y-2 sm:col-span-2">
+                {Object.entries(selected.languageRanks).map(([code,rank]) => <div key={code} className="flex gap-3">
+                  <label>{code.toUpperCase()} priority <input type="number" min={1} max={50} required value={rank}
+                    onChange={e => editProfile({languageRanks:{...selected.languageRanks,[code]:e.target.valueAsNumber || 0}})}/></label>
+                  <button type="button" disabled={code === (selected.fallbackLanguage ?? 'en')} onClick={() => {
+                    const next = {...selected.languageRanks}; delete next[code]; editProfile({languageRanks:next});
+                  }}>Remove</button>
+                </div>)}
+                <label>Add language <input className={fieldClass} placeholder="e.g. es" value={newLanguage} maxLength={3} onChange={e => setNewLanguage(e.target.value.toLowerCase())}/></label>
+                <button type="button" disabled={!/^[a-z]{2,3}$/.test(newLanguage) || Object.hasOwn(selected.languageRanks,newLanguage)}
+                  onClick={() => {editProfile({languageRanks:{...selected.languageRanks,[newLanguage]:25}});setNewLanguage('');}}>Add language</button>
+              </div>}
+              <label className="grid">Preferred narrator
+                <input className={fieldClass} placeholder="Narrator name" maxLength={160} value={selected.preferredNarrator ?? ''}
+                  onChange={e => editProfile({preferredNarrator:e.target.value})}/></label>
+              <label className="grid">Production style
+                <select className={fieldClass} value={selected.productionPreference ?? 'either'} onChange={e =>
+                  editProfile({productionPreference:e.target.value as QualityProfile['productionPreference']})}>
+                  <option value="either">Use ordered rules</option><option value="standard">Prefer standard narration</option>
+                  <option value="dramatized">Prefer dramatized or full cast</option></select></label>
+              <label className="grid">Preferred minimum bitrate (kbps)
+                <input className={fieldClass} type="number" min="0" max="2000" placeholder="Any" value={selected.preferredBitrateKbps || ''}
+                  onChange={e => editProfile({preferredBitrateKbps:e.target.valueAsNumber || 0})}/></label>
+              <p className="text-sm sm:col-span-2">Matches rank first in this order: language, narrator, production, bitrate threshold, unabridged, then format. Other recordings remain eligible.</p>
+            </fieldset>
+            <details open><summary>Audio format priorities</summary>
               <p className="my-2 text-sm">Lower numbers rank first. Equal numbers use the ordered rules below.</p>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{rankedAudioFormats.map(format =>
                 <label className="grid text-sm" key={format}>{format.toUpperCase()}
@@ -183,6 +221,7 @@ export function QualityProfileConfiguration() {
       {assignments?.length === 0 && <p>No recordings have an assigned profile yet.</p>}
       {assignments?.map(item => <details key={item.id}>
         <summary>{item.title} · {item.profile.name} · {new Date(item.assignedAt).toLocaleDateString()}</summary>
+        {item.language && <p>Narration language · {item.language}</p>}
         <pre className="overflow-auto">{JSON.stringify(item.profile, null, 2)}</pre>
         <button className={fieldClass} disabled={!selected || saving} onClick={async () => {
           if (!selected || !window.confirm('Apply the saved version of ' + selected.name + ' to ' + item.title + '?')) return;

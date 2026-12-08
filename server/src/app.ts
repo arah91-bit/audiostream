@@ -246,6 +246,7 @@ export async function buildApp(
     canAcquireSpokarr,
     id => qualityProfiles.forRoute(id),
     (id, title, routes) => qualityProfiles.assign(id, title, routes),
+    (id,code,evidence) => qualityProfiles.noteLanguage(id,code,evidence),
   );
   app.addHook('onReady', () => {
     for (const job of savedStore.pendingPersonalGrabs()) {
@@ -280,7 +281,7 @@ export async function buildApp(
 
   const requireOwner = makeOwnerGuard(ownerAccess, abs, config);
   registerReports(app, config, db, requireOwner, version);
-  registerOwnerRoutes(app, ownerAccess, requireOwner, db);
+  registerOwnerRoutes(app, ownerAccess, requireOwner, db, absSettings);
   registerGroupingCorrectionRoutes(app, requireOwner, groupingCorrections, abs, spokarr, optionalCatalogs,
     () => configuration.snapshot().absApiKey ?? '');
   registerRecordingRequestRoutes(

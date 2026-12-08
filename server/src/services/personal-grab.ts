@@ -1,5 +1,5 @@
 import { collectReleaseResults } from './collect-release-results.js';
-import { indexerPriorities } from '../db/indexer-priorities.js';
+import { searchSelection, indexerPriorities } from '../db/indexer-priorities.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
@@ -9,7 +9,7 @@ import type { PersonalImportConfig } from '../config.js';
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { checkLocalImportMounts } from './local-audio-files.js';
 import { matchesLocalRelease, verifiedLocalRecording, type LocalRecording } from './personal-recording.js';
-import { compareQuality, labeledReleaseQuality } from './quality-ranking.js';
+import { releaseLanguageAllowed, compareQuality, labeledReleaseQuality } from './quality-ranking.js';
 import { StagedAudioPublisher, type StagedAudioFile } from './staged-audio-publisher.js';
 
 type Settings = Readonly<Record<string, string>>;
@@ -147,14 +147,16 @@ export class PersonalGrab {
     const query = [recording.metadata.title, ...recording.metadata.authors].join(' ');
     const routes = this.configuredRoutes(settings).filter(({ protocol }) => !stored.protocol || stored.protocol === protocol);
 
-    const searches = !stored.protocol ? routes.map(async (route) => {
-      const releases = await source.search(route.protocol, query);
-      return releases.filter((release) => matchesLocalRelease(release.title, recording))
+    const permitted = searchSelection(this.db,'personal');
+    const profile = this.qualityProfile?.(id);
+    const searches = !stored.protocol && permitted(0) ? routes.map(async (route) => {
+      const releases = await source.search(route.protocol, query, permitted);
+      return releases.filter((release) => matchesLocalRelease(release.title, recording) &&
+        releaseLanguageAllowed(profile,release.title,recording.metadata.title,recording.metadata.language))
         .map((release) => ({ route, release }));
     }) : [];
     const priorities = indexerPriorities(this.db, 'personal');
     const { choices, failed } = await collectReleaseResults(searches);
-    const profile = this.qualityProfile?.(id);
     const [preferred] = choices.sort((a, b) => (profile
       ? compareQuality(labeledReleaseQuality(a.release.title), labeledReleaseQuality(b.release.title), profile) : 0) || priorities(a.release.indexerId) - priorities(b.release.indexerId));
     if (routes.length && !stored.protocol && !preferred) {

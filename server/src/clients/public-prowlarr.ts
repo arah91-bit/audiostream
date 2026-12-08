@@ -97,14 +97,16 @@ export class PublicProwlarr {
     }
   }
 
-  async search(query: string): Promise<{ releases: PublicRelease[]; hasRejectedRows: boolean }> {
+  async search(query: string, permitted = (_id: number) => true): Promise<{ releases: PublicRelease[]; hasRejectedRows: boolean }> {
+    const allowed = this.ids.filter(permitted);
+    if (!allowed.length) return {releases:[],hasRejectedRows:false};
     await this.verifyIndexers();
     const params = new URLSearchParams({ query, type: 'search', categories: String(audiobookCategory) });
-    for (const id of this.ids) params.append('indexerIds', String(id));
+    for (const id of allowed) params.append('indexerIds', String(id));
     const raw = await this.request(`api/v1/search?${params}`, 90_000);
     if (!Array.isArray(raw)) throw new Error('Public Prowlarr returned invalid releases.');
     const releases = raw.filter(isObject).flatMap((row) => {
-      if (typeof row.indexerId !== 'number' || !this.ids.includes(row.indexerId) || row.protocol !== 'torrent' ||
+      if (typeof row.indexerId !== 'number' || !allowed.includes(row.indexerId) || row.protocol !== 'torrent' ||
           (row.privacy !== undefined && row.privacy !== 'public') ||
           (row.private !== undefined && row.private !== false) ||
           (row.isPrivate !== undefined && row.isPrivate !== false) ||

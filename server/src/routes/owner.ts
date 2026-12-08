@@ -1,9 +1,51 @@
+import { searchSelection, indexerPriorities } from '../db/indexer-priorities.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
 import { OWNER_COOKIE_NAME, type OwnerAccess } from '../lib/owner-access.js';
 
-export function registerOwnerRoutes(app: FastifyInstance, ownerAccess: OwnerAccess, preHandler: preHandlerHookHandler, db: DatabaseSync): void {
+export function registerOwnerRoutes(app: FastifyInstance, ownerAccess: OwnerAccess, preHandler: preHandlerHookHandler, db: DatabaseSync, settings: () => Readonly<Record<string,string>>): void {
   const priorities = '/api/owner/indexer-priorities';
+  app.get('/api/owner/search-sources', {preHandler}, async () => {
+    const config = settings();
+    const prowlarr = await Promise.all((['personal','public'] as const).map(async route => {
+      const base = config[route+'ProwlarrUrl'];
+      const key = config[route+'ProwlarrApiKey'];
+      const disabled = new Set(db.prepare('SELECT indexer_id FROM excluded_search_sources WHERE route=?').all(route).map(row => Number(row.indexer_id)));
+      const source = { route, enabled: !disabled.has(0) };
+      if (!base || !key) return {...source, status:'Unconfigured', indexers:[]};
+      try {
+        const response = await fetch(new URL('api/v1/indexer',base.replace(/\/?$/, '/')), {
+          headers:{'X-Api-Key':key}, redirect:'error', signal:AbortSignal.timeout(8000),
+        });
+        if (!response.ok) throw new Error();
+        const rows = await response.json();
+        if (!Array.isArray(rows)) throw new Error();
+        const approved = new Set((config.publicProwlarrIndexerIds ?? '').split(',').map(Number));
+        const priorities = indexerPriorities(db,route);
+        const indexers = rows.filter(row => row?.enable === true && Number.isSafeInteger(row.id) &&
+          ['torrent','usenet'].includes(row.protocol) && (route === 'personal' ||
+          (row.protocol === 'torrent' && row.privacy === 'public' && approved.has(row.id))))
+          .map(row => ({id:Number(row.id), name:String(row.name), protocol:String(row.protocol),
+            enabled:!disabled.has(row.id), priority:priorities(row.id)}))
+          .sort((a,b) => a.priority-b.priority || a.name.localeCompare(b.name));
+        return {...source, status:'Connected', indexers};
+      } catch { return {...source,status:'Unavailable',indexers:[]}; }
+    }));
+    const direct = ['account','spokarr','librivox'].map(route => {
+      const configured = route === 'account' ? config.torboxApiKey : route === 'spokarr' ? config.spokarrUrl : config.librivoxEnabled === 'true';
+      return {route,enabled:searchSelection(db,route)(0),status:configured ? 'Configured' : 'Unconfigured',indexers:[]};
+    });
+    return [...prowlarr,...direct];
+  });
+  app.put<{Body:{route:string; id:number; enabled:boolean}}>('/api/owner/search-sources', {preHandler, schema:{body:{
+    type:'object',required:['route','id','enabled'],properties:{route:{enum:['public','personal','account','spokarr','librivox']},
+      id:{type:'integer',minimum:0,maximum:2147483647},enabled:{type:'boolean'}}
+  }}}, async ({body}) => {
+    const sql = body.enabled ? 'DELETE FROM excluded_search_sources WHERE route=? AND indexer_id=?'
+      : 'INSERT OR IGNORE INTO excluded_search_sources VALUES(?,?)';
+    db.prepare(sql).run(body.route,body.id);
+    return {ok:true};
+  });
   app.get(priorities, { preHandler }, async () =>
     db.prepare('SELECT route, indexer_id AS id, priority FROM indexer_priorities ORDER BY route, priority, indexer_id').all());
   app.put<{ Body: { route: string; id: number; priority: number } }>(priorities, { preHandler, schema: {

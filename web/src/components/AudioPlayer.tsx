@@ -1824,7 +1824,7 @@ export function AudioPlayer({
               )}
 
 
-          <ReportProblem key={session.libraryItemId} title={session.title} recording={session.libraryItemId} position={globalTime} />
+
               {playbackError && <p role="alert" className="text-sm text-[var(--text-secondary)]">{playbackError}</p>}
               {needsTapToPlay && (
                 <p role="status" className="mb-2 text-center text-xs text-[var(--text-secondary)]">Tap Play to start listening.</p>
@@ -1868,6 +1868,9 @@ export function AudioPlayer({
                   <span>Chapters</span>
                 </button>
               </div>
+              <details className="text-xs text-[var(--text-secondary)]"><summary>Player options</summary>
+                <ReportProblem key={session.libraryItemId} title={session.title} recording={session.libraryItemId} position={globalTime}/>
+              </details>
             </div>
           </div>
         </div>

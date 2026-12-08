@@ -14,6 +14,9 @@ export class QualityProfileStore {
       CREATE TABLE IF NOT EXISTS recording_profiles (
         recording_id TEXT PRIMARY KEY, title TEXT NOT NULL, assigned_at INTEGER NOT NULL, profile_json TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS recording_language_decisions (
+        recording_id TEXT PRIMARY KEY, code TEXT NOT NULL, evidence TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS acquisition_profile_routes (
         route_id TEXT PRIMARY KEY, recording_id TEXT NOT NULL REFERENCES recording_profiles(recording_id)
       );
@@ -50,9 +53,14 @@ export class QualityProfileStore {
     }
   }
 
+  noteLanguage(id:string,code:string,evidence:string) {
+    this.db.prepare('INSERT OR REPLACE INTO recording_language_decisions VALUES(?,?,?)').run(id,code,evidence);
+  }
+
   assignments() {
-    return this.db.prepare('SELECT * FROM recording_profiles ORDER BY assigned_at DESC').all().map(row => ({
+    return this.db.prepare('SELECT * FROM recording_profiles LEFT JOIN recording_language_decisions USING(recording_id) ORDER BY assigned_at DESC').all().map(row => ({
       id: String(row.recording_id), title: String(row.title), assignedAt: Number(row.assigned_at),
+      language: row.code ? String(row.code) + ' · ' + String(row.evidence) : undefined,
       profile: JSON.parse(String(row.profile_json)) as QualityProfile,
     }));
   }

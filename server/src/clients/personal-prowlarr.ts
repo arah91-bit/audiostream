@@ -93,8 +93,8 @@ export class PersonalProwlarr {
       Number.isSafeInteger(item.id) && item.id > 0 ? [item.id as number] : []))];
   }
 
-  async search(protocol: PersonalProtocol, query: string): Promise<PersonalRelease[]> {
-    const indexers = await this.indexerIds(protocol);
+  async search(protocol: PersonalProtocol, query: string, permitted = (_id: number) => true): Promise<PersonalRelease[]> {
+    const indexers = (await this.indexerIds(protocol)).filter(permitted);
     if (!indexers.length) return [];
     const params = new URLSearchParams({ query, type: 'search', categories: String(audiobookCategory) });
     for (const id of indexers) params.append('indexerIds', String(id));

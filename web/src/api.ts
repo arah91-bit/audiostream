@@ -87,6 +87,12 @@ export const api = {
     id: number; title: string; recording: string; position: number | null; message: string; version: string; created_at: number;
   }[]>('/api/owner/reports', {signal}),
   resolveReport: (id: number) => jsonFetch('/api/owner/reports/' + id, {method: 'PATCH'}),
+  searchSources: (signal?:AbortSignal) => jsonFetch<{
+    route:string; enabled:boolean; status:string; indexers:{id:number; name:string; protocol:string; enabled:boolean; priority:number}[]
+  }[]>('/api/owner/search-sources',{signal}),
+  enableSearchSource: (route:string,id:number,enabled:boolean) => jsonFetch('/api/owner/search-sources',{
+    method:'PUT',body:JSON.stringify({route,id,enabled}),
+  }),
   indexerPriorities: (signal?: AbortSignal) => jsonFetch<{ route: string; id: number; priority: number }[]>('/api/owner/indexer-priorities', { signal }),
   saveIndexerPriority: (route: string, id: number, priority: number) => jsonFetch('/api/owner/indexer-priorities', {
     method: 'PUT', body: JSON.stringify({ route, id, priority }),
@@ -96,7 +102,7 @@ export const api = {
   version: (signal: AbortSignal) =>
     jsonFetch<{ version: string }>('/api/version', { signal }),
   assignedProfiles: (signal?: AbortSignal) => jsonFetch<{
-    id:string; title:string; assignedAt:number; profile:QualityProfiles['profiles'][number];
+    id:string; title:string; language?:string; assignedAt:number; profile:QualityProfiles['profiles'][number];
   }[]>('/api/owner/assigned-profiles', {signal}),
   assignProfile: (id:string, profileId:string) => jsonFetch('/api/owner/assigned-profiles/' + encodeURIComponent(id), {
     method:'PUT', body: JSON.stringify({profileId}),

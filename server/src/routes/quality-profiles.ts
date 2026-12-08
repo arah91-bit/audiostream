@@ -16,6 +16,12 @@ const body = {
           id: { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,80}$' },
           name: { type: 'string', minLength: 1, maxLength: 80 },
           preferInstantPlayback: { type: 'boolean' },
+          productionPreference: {type:'string', enum:['either','standard','dramatized']},
+          preferredBitrateKbps: {type:'integer', minimum:0, maximum:2000},
+          languageRanks: {type:'object',minProperties:1,maxProperties:80,patternProperties:{'^[a-z]{2,3}$':{type:'integer',minimum:1,maximum:50}},additionalProperties:false},
+          fallbackLanguage:{type:'string',pattern:'^[a-z]{2,3}$'}, inferTitleLanguage:{type:'boolean'},
+          preferredLanguage: {type:'string', maxLength:80},
+          preferredNarrator: {type:'string', maxLength:160},
           preferUnabridged: { type: 'boolean' },
           formatPriorities: { type: 'object', additionalProperties: false,
             properties: Object.fromEntries(rankedAudioFormats.map(format => [format, {type:'integer', minimum:1, maximum:50}])) },
@@ -52,10 +58,12 @@ export function registerQualityProfileRoutes(
   app.get(url, { preHandler }, async () => store.read());
   app.put<{ Body: QualityProfiles }>(url, { preHandler, schema: { body } }, async (request, reply) => {
     const activeProfileId = request.body.activeProfileId;
-    const profiles = request.body.profiles.map(({ id, name, preferInstantPlayback, rules, preferUnabridged, formatPriorities }) => ({
-      id, name: name.trim(), preferInstantPlayback, preferUnabridged, formatPriorities,
+    const profiles = request.body.profiles.map(({ id, name, preferInstantPlayback, rules, preferUnabridged, formatPriorities, productionPreference, preferredBitrateKbps, preferredLanguage, languageRanks, fallbackLanguage, inferTitleLanguage, preferredNarrator }) => ({
+      id, name: name.trim(), preferInstantPlayback, preferUnabridged, formatPriorities, productionPreference, preferredBitrateKbps, preferredLanguage, languageRanks, fallbackLanguage, inferTitleLanguage, preferredNarrator,
       rules: rules.map(({ id, enabled }) => ({ id, enabled })),
     }));
+    if (profiles.some(p => p.languageRanks && !Object.hasOwn(p.languageRanks,p.fallbackLanguage ?? 'en')))
+      return reply.code(400).send({error:'Include the fallback language in the allowed language list.'});
     const ids = new Set(profiles.map(({ id }) => id));
     const names = new Set(profiles.map(({ name }) => name.toLowerCase()));
     if (!ids.has(activeProfileId) || ids.size !== profiles.length || names.size !== profiles.length ||

@@ -23,6 +23,13 @@ export type RankedAudioFormat = typeof rankedAudioFormats[number];
 export interface QualityProfile {
   formatPriorities?: Partial<Record<RankedAudioFormat, number>>;
   preferUnabridged?: boolean;
+  productionPreference?: 'either' | 'standard' | 'dramatized';
+  preferredBitrateKbps?: number;
+  preferredLanguage?: string;
+  languageRanks?: Record<string,number>;
+  fallbackLanguage?: string;
+  inferTitleLanguage?: boolean;
+  preferredNarrator?: string;
   id: string;
   name: string;
   preferInstantPlayback: boolean;

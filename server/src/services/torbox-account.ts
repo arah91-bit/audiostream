@@ -1,11 +1,11 @@
-import { indexerPriorities } from '../db/indexer-priorities.js';
+import { searchSelection, indexerPriorities } from '../db/indexer-priorities.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CatalogBook, Edition, GrabJob, QualityProfile } from '@audiostream/shared';
 import { PublicProwlarr, type PublicRelease } from '../clients/public-prowlarr.js';
 import { TorboxClient } from '../clients/torbox.js';
-import { compareQuality, labeledReleaseQuality } from './quality-ranking.js';
+import { releaseLanguageAllowed, compareQuality, labeledReleaseQuality } from './quality-ranking.js';
 import { audioExtension, type AudioExtension, type StagedAudioPublisher, type StagedRecording } from './staged-audio-publisher.js';
 
 interface AccountFile {
@@ -165,13 +165,13 @@ export class TorboxAccount {
 
   private async find(id: string, book: CatalogBook, edition: Edition): Promise<boolean> {
     const inventory = await this.client.list(this.settings().torboxApiKey, this.stop.signal);
+    const profile = this.qualityProfile?.(id);
     const matching = inventory.flatMap((raw) => {
       const entry = torrent(raw);
-      if (!entry || !matches(entry.name, book, edition)) return [];
+      if (!entry || !matches(entry.name, book, edition) || !releaseLanguageAllowed(profile,entry.name,edition.title,edition.language)) return [];
       const files = orderedFiles(entry, edition);
       return files ? [{ entry, files }] : [];
     });
-    const profile = this.qualityProfile?.(id);
     const quality = ({ entry, files }: typeof matching[number]) => ({
       ...labeledReleaseQuality(entry.name),
       audioFormat: files.every((file) => file.extension === '.m4b') ? 'm4b' : null,
@@ -296,14 +296,16 @@ export class TorboxPublic {
   private async find(id: string, scope: string, book: CatalogBook, edition: Edition): Promise<PublicTorboxLookup> {
     const query = [edition.title, ...book.authors].join(' ').trim();
     if (!query || query.length > 512) return 'unavailable';
-    const { releases, hasRejectedRows } = await new PublicProwlarr(this.settings(), this.stop.signal).search(query);
-    const matching = new Map(releases.filter((row) => matches(row.title, book, edition)).map((row) => [row.hash, row]));
+    const permitted = searchSelection(this.db,'public');
+    if (!permitted(0)) return 'missing';
+    const { releases, hasRejectedRows } = await new PublicProwlarr(this.settings(), this.stop.signal).search(query, permitted);
     const profile = this.qualityProfile?.(id);
+    const matching = releases.filter(row => matches(row.title, book, edition) && releaseLanguageAllowed(profile,row.title,edition.title,edition.language));
     const priorities = indexerPriorities(this.db, 'public');
-    const choices = [...matching.values()];
     const compare = (a: PublicRelease, b: PublicRelease) => (profile
       ? compareQuality(labeledReleaseQuality(a.title), labeledReleaseQuality(b.title), profile) : 0) || priorities(a.indexerId) - priorities(b.indexerId);
-    const [release, runnerUp] = choices.sort(compare);
+    const [release] = matching.sort(compare);
+    const runnerUp = matching.find(row => row.hash !== release.hash);
     if (scope !== this.scope() || (runnerUp && compare(release, runnerUp) === 0)) return 'unavailable';
     if (!release) return hasRejectedRows ? 'unavailable' : 'missing';
     const plan: PublicPlan = {

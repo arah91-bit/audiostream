@@ -35,6 +35,9 @@ export function openDatabase(dbPath: string): DatabaseSync {
       position REAL, message TEXT NOT NULL, version TEXT NOT NULL, created_at INTEGER NOT NULL,
       resolved_at INTEGER
     );
+    CREATE TABLE IF NOT EXISTS excluded_search_sources (
+      route TEXT NOT NULL, indexer_id INTEGER NOT NULL, PRIMARY KEY(route,indexer_id)
+    );
     CREATE TABLE IF NOT EXISTS indexer_priorities (
       route TEXT NOT NULL CHECK(route IN ('public','personal')),
       indexer_id INTEGER NOT NULL CHECK(indexer_id > 0),

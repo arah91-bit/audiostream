@@ -120,3 +120,19 @@ it.each([
     await app.close();
   }
 });
+
+it('accepts free-text listener feedback, keeps the report admin-only and resolves it', async () => {
+  const abs = {sessionIsAdmin:vi.fn().mockResolvedValue(true)} as unknown as AbsClient;
+  const app = await buildApp({abs,config});
+  const url='/api/owner/reports';
+  try {
+    expect((await app.inject({url,headers:headers('user')})).statusCode).toBe(401);
+    const payload = {title:'Test title',recording:'recording-A',position:123,message:'A chapter repeats.'};
+    expect((await app.inject({method:'POST',url:'/api/reports',headers:headers('user'),payload})).statusCode).toBe(201);
+    const [report] = (await app.inject({url,headers:headers('admin')})).json();
+    expect(report).toMatchObject(payload);
+    expect(report.version).toBeTruthy();
+    expect((await app.inject({url:url+'/'+report.id,method:'PATCH',headers:headers('admin')})).statusCode).toBe(200);
+    expect((await app.inject({url,headers:headers('admin')})).json()).toEqual([]);
+  } finally { await app.close(); }
+});
