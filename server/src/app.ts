@@ -167,6 +167,15 @@ export async function buildApp(
     return Boolean(options.spokarr || (spokarrUrl && spokarrAdminUser && spokarrAdminPass));
   };
   const qualityProfiles = new QualityProfileStore(db);
+  const librivox = new LibrivoxClient(() => configuration.snapshot().librivoxEnabled === 'true');
+  const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
+  const optionalCatalogs = [
+    audiobookDb,
+    new AudnexusClient(() => configuration.snapshot()),
+    new HardcoverClient(() => configuration.snapshot()),
+    librivox,
+  ];
+  const alternateRecordings = (title: string) => searchOptionalCatalogs(optionalCatalogs, title);
   const personal = new PersonalGrab(db, absSettings, [
     ...(config.personalTorrentImport ? [{
       protocol: 'torrent' as const, config: config.personalTorrentImport, fields: personalTorrentConnection.fields,
@@ -176,7 +185,7 @@ export async function buildApp(
       protocol: 'usenet' as const, config: config.sabnzbdImport, fields: sabnzbdConnection.fields,
       create: createSabnzbdAdapter,
     }] : []),
-  ], options.grabPollIntervalMs, id => qualityProfiles.forRoute(id));
+  ], options.grabPollIntervalMs, id => qualityProfiles.forRoute(id), alternateRecordings);
   const recordingRequests = new RecordingRequests(db, alerts, savedStore, abs);
   const multipart = config.multipart;
   const publisher = multipart && new MultipartPublisher(
@@ -187,26 +196,18 @@ export async function buildApp(
   const stagingSpokarr = multipart && new SpokarrClient(
     multipart.spokarrUrl, multipart.spokarrAdminUser, multipart.spokarrAdminPass,
   );
-  const librivox = new LibrivoxClient(() => configuration.snapshot().librivoxEnabled === 'true');
   const librivoxPublisher = config.librivoxImport && new LibrivoxPublisher(
     librivox, config.librivoxImport, absSettings, options.grabPollIntervalMs,
     (error) => app.log.warn({ err: error }, 'LibriVox publication failed'),
   );
   const torbox = config.torboxImport && new TorboxAccount(
-    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
+    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs, alternateRecordings), absSettings,
     id => qualityProfiles.forRoute(id),
   );
   const publicTorbox = config.torboxImport && new TorboxPublic(
-    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs), absSettings,
+    db, new StagedAudioPublisher(config.torboxImport, absSettings, options.grabPollIntervalMs, alternateRecordings), absSettings,
     options.grabPollIntervalMs, id => qualityProfiles.forRoute(id),
   );
-  const audiobookDb = new AudiobookDbClient(() => configuration.snapshot(), version);
-  const optionalCatalogs = [
-    audiobookDb,
-    new AudnexusClient(() => configuration.snapshot()),
-    new HardcoverClient(() => configuration.snapshot()),
-    librivox,
-  ];
   const orchestrator = new GrabOrchestrator(
     spokarr,
     options.grabPollIntervalMs,

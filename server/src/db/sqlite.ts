@@ -224,6 +224,12 @@ export function openDatabase(dbPath: string): DatabaseSync {
     );
   `);
 
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('personal_grabs') WHERE name='verify_narrators'").get()) {
+    db.exec('ALTER TABLE personal_grabs ADD COLUMN verify_narrators INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('personal_grabs') WHERE name='rejected_releases'").get()) {
+    db.exec("ALTER TABLE personal_grabs ADD COLUMN rejected_releases TEXT NOT NULL DEFAULT '[]'");
+  }
   migrateCatalogIdentities(db);
   const terminal = "json_extract(grab_job_json, '$.status') IN ('ready','failed')";
   const select = `SELECT grab_job_id,json_extract(grab_job_json,'$.status'),

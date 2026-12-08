@@ -1,3 +1,4 @@
+import { firstPassSeeders } from './public-prowlarr.js';
 import { ConfigurationError, connectionUrlSetting, type ConfigurationSetting,
   type InstallationConnection } from '../lib/installation-configuration.js';
 
@@ -87,14 +88,19 @@ export class PersonalProwlarr {
   }
 
   async indexerIds(protocol?: PersonalProtocol): Promise<number[]> {
+    return [...(await this.enabledIndexers(protocol)).keys()];
+  }
+
+  private async enabledIndexers(protocol?: PersonalProtocol): Promise<Map<number, string>> {
     const indexers = await this.json('api/v1/indexer');
     if (!Array.isArray(indexers)) throw new Error('Personal Prowlarr returned invalid indexers.');
-    return [...new Set<number>(indexers.flatMap((item) => item?.enable === true && (protocol ? item.protocol === protocol : ['torrent', 'usenet'].includes(item.protocol)) &&
-      Number.isSafeInteger(item.id) && item.id > 0 ? [item.id as number] : []))];
+    return new Map<number, string>(indexers.flatMap((item) => item?.enable === true && (protocol ? item.protocol === protocol : ['torrent', 'usenet'].includes(item.protocol)) &&
+      Number.isSafeInteger(item.id) && item.id > 0 ? [[item.id, item.privacy]] : []));
   }
 
   async search(protocol: PersonalProtocol, query: string, permitted = (_id: number) => true): Promise<PersonalRelease[]> {
-    const indexers = (await this.indexerIds(protocol)).filter(permitted);
+    const available = await this.enabledIndexers(protocol);
+    const indexers = [...available.keys()].filter(permitted);
     if (!indexers.length) return [];
     const params = new URLSearchParams({ query, type: 'search', categories: String(audiobookCategory) });
     for (const id of indexers) params.append('indexerIds', String(id));
@@ -102,6 +108,8 @@ export class PersonalProwlarr {
     if (!Array.isArray(releases)) throw new Error('Personal Prowlarr returned invalid releases.');
     return releases.filter((release): release is PersonalRelease =>
       release?.protocol === protocol && indexers.includes(release.indexerId) &&
+      (protocol !== 'torrent' || (available.get(release.indexerId) !== 'public' && release.privacy !== 'public') ||
+        (Number.isSafeInteger(release.seeders) && release.seeders >= firstPassSeeders)) &&
       typeof release.title === 'string' && typeof release.guid === 'string' && Boolean(release.guid) &&
       Array.isArray(release.categories) && release.categories.some((category: { id?: number } | null) =>
         category?.id === audiobookCategory));

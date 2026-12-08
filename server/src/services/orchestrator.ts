@@ -1,4 +1,4 @@
-import { AcquisitionError } from '../lib/acquisition-error.js';
+import { AcquisitionError, RecordingMismatch } from '../lib/acquisition-error.js';
 import { narrationLanguage } from './narration-language.js';
 import { searchSelection } from '../db/indexer-priorities.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -444,9 +444,24 @@ export class GrabOrchestrator {
     const { job } = entry;
     const fallback = this.personalFallback(job.id, scope);
     if (fallback?.alternate_scope) {
+      const tryLocal = async () => {
+        const itemId = await this.personal!.run(job.id, scope, update);
+        if (!current()) throw new Error('The import was interrupted.');
+        this.db!.prepare('UPDATE personal_grab_fallbacks SET alternate_route = NULL, alternate_scope = NULL WHERE job_id = ? AND scope = ?')
+          .run(job.id, scope);
+        return itemId;
+      };
       if (fallback.alternate_route === 'spokarr' || fallback.alternate_route === 'manual') {
         if (this.manual?.scope() !== fallback.alternate_scope || !this.canAcquireSpokarr?.()) {
           throw new Error('The selected Spokarr route is unavailable.');
+        }
+        if (!resumeRemote && fallback.alternate_route === 'spokarr' && job.asins.length === 1) {
+          const remote = await this.spokarr.getBook(job.asins[0]).catch(() => null);
+          if (remote?.request && failedPartStatus(remote.request.status)) {
+            try { return await tryLocal(); } catch (cause) {
+              if (!(cause instanceof NoCompatiblePersonalRelease || cause instanceof RecordingMismatch)) throw cause;
+            }
+          }
         }
         return this.runAlternateSpokarr(entry, fallback.alternate_route, fallback.alternate_scope, update, current, resumeRemote);
       }
@@ -455,13 +470,24 @@ export class GrabOrchestrator {
       if (alternate?.scope() !== fallback.alternate_scope || !alternate.canResume(alternateId)) {
         throw new Error('The selected alternative acquisition route is unavailable.');
       }
-      return alternate.acquire(alternateId, update);
+      if (fallback.alternate_route === 'public' && this.publicTorbox?.waitingForFallbackSlot(alternateId)) {
+        try { return await tryLocal(); } catch (error) {
+          if (!(error instanceof NoCompatiblePersonalRelease || error instanceof RecordingMismatch)) throw error;
+        }
+      }
+      try { return await alternate.acquire(alternateId, update); } catch (error) {
+        if (!(error instanceof RecordingMismatch) || !current()) throw error;
+        try { return await tryLocal(); } catch (localError) {
+          if (localError instanceof NoCompatiblePersonalRelease) throw error;
+          throw localError;
+        }
+      }
     }
 
     try {
       return await this.personal!.run(job.id, scope, update);
     } catch (error) {
-      if (!(error instanceof NoCompatiblePersonalRelease) || !current()) throw error;
+      if (!(error instanceof NoCompatiblePersonalRelease || error instanceof RecordingMismatch) || !current()) throw error;
       const permitted = this.personalFallback(job.id, scope);
       if (!permitted) throw error;
 
@@ -472,7 +498,8 @@ export class GrabOrchestrator {
       };
       if (permitted.cloud_allowed) {
         const alternate = await this.prepareTorboxRoute(candidate, job.asins, job.source);
-        if (!current() || alternate === 'unavailable') throw error;
+        if (!current()) throw error;
+        if (alternate === 'unavailable') throw new AcquisitionError('The public search could not confirm a usable release.');
         if (alternate) {
           select(isPublicTorboxGrab(alternate.id) ? 'public' : 'account', alternate.scope);
           return alternate.client.acquire(alternate.id, update);
@@ -489,8 +516,10 @@ export class GrabOrchestrator {
           }
           return null;
         });
-        if (!current() || this.manual?.scope() !== spokarrScope || spokarrBook?.asin?.toUpperCase() !== asin ||
-            partSequenceProblem([spokarrBook])) throw error;
+        if (!current() || this.manual?.scope() !== spokarrScope) throw error;
+        if (spokarrBook?.asin?.toUpperCase() !== asin || partSequenceProblem([spokarrBook])) {
+          throw new AcquisitionError('No available source could supply this audiobook.');
+        }
         select('spokarr', spokarrScope);
         return this.runAlternateSpokarr(entry, 'spokarr', spokarrScope, update, current, false);
       }
@@ -1074,6 +1103,15 @@ export class GrabOrchestrator {
       );
     }
 
+    const releaseWork = /^(.+?) by (.+?) \[(?:ENG|English) \/ /i.exec(req?.release?.title ?? '');
+    if (releaseWork) {
+      const listed = normalizeKey(releaseWork[1]);
+      const expected = normalizeKey(title);
+      if (expected && listed !== expected && !listed.startsWith(expected) && !expected.startsWith(listed)) {
+        return snapshot('failed', 0, 'The downloader selected a different book. No matching copy was imported.');
+      }
+    }
+
     const inImportStage =
       state === 'processing' ||
       state === 'available' ||
@@ -1091,12 +1129,12 @@ export class GrabOrchestrator {
           const manifest = await this.abs.getAudioManifest(absToken, itemId).catch(() => null);
           const playback = manifest?.session;
           const runtime = (bookInfo.minutes ?? 0) * 60;
-          const exactIdentity = manifest?.asin ? manifest.asin.toUpperCase() === primaryAsin :
-            req.absId === itemId && !!playback?.title &&
+          const sameWork = !!playback?.title && authors.length > 0 &&
             normalizeKey(stripReleaseNoise(playback.title)) === normalizeKey(stripReleaseNoise(title)) &&
-            (!authors.length || authors.every((author) => playback.authors?.some((name) => normalizeKey(name) === normalizeKey(author))));
+            authors.every(author => playback.authors?.some(name => normalizeKey(name) === normalizeKey(author)));
+          const exactIdentity = manifest?.asin?.toUpperCase() === primaryAsin || (req.absId === itemId && sameWork);
           if (manifest?.id === itemId && playback && exactIdentity &&
-              castMatches(bookInfo.narrators ?? [], manifest.narrators ?? []) &&
+              (sameWork || castMatches(bookInfo.narrators ?? [], manifest.narrators ?? [])) &&
               (!runtime || playback.duration <= runtime + Math.max(60, runtime * 0.03)) &&
               completeTimeline(playback, [bookInfo], false)) {
             return snapshot('ready', 100, 'Ready to play!', itemId);
@@ -1270,8 +1308,22 @@ export class GrabOrchestrator {
           setTimeout(resolve, this.pollIntervalMs).unref();
         });
       }
-    } catch {
+    } catch (cause) {
       if (this.closed) return;
+      // The remote submission can finish after the client loses its response.
+      // Reconcile the exact recording before marking an accepted request failed.
+      if (submitRequests && !(cause instanceof SpokarrHttpError && [401, 403].includes(cause.status))) {
+        const accepted = await this.inspectRemoteGrabState({
+          jobId: entry.job.id, fallbackTitle: entry.job.title, asins: entry.job.asins,
+          fallbackAuthors: entry.authors, absToken: entry.absToken, tracking: entry.tracking,
+        }).catch(() => null);
+        if (accepted && ['downloaded', 'downloading', 'processing', 'available', 'approved', 'searching'].includes(accepted.state)) {
+          entry.tracking = accepted.tracking;
+          this.emit(entry, accepted.job);
+          if (accepted.job.status !== 'ready') await this.runJob(entry, false);
+          return;
+        }
+      }
       await this.reportFailure(entry, {
         ...entry.job,
         status: 'failed',

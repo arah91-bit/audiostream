@@ -306,7 +306,7 @@ export class TorboxPublic {
 
   prepare(id: string, book: CatalogBook, edition: Edition): Promise<PublicTorboxLookup> {
     if (!this.isConfigured()) return Promise.resolve('unavailable');
-    if (!edition.minutes || !book.authors.length || !edition.narrators.length) return Promise.resolve('missing');
+    if (!edition.minutes || !book.authors.length) return Promise.resolve('missing');
     if (this.stored(id)) return Promise.resolve('matched');
     const scope = this.scope();
     const key = scope + id;
@@ -317,7 +317,7 @@ export class TorboxPublic {
     return operation;
   }
 
-  private async find(id: string, scope: string, book: Pick<CatalogBook, 'authors' | 'subtitle'>, edition: Edition, previous?: PublicPlan): Promise<PublicTorboxLookup> {
+  private async find(id: string, scope: string, book: Pick<CatalogBook, 'authors' | 'subtitle'> & Partial<Pick<CatalogBook, 'editions'>>, edition: Edition, previous?: PublicPlan): Promise<PublicTorboxLookup> {
     const query = [edition.title, ...book.authors].join(' ').trim();
     if (!query || query.length > 512) return 'unavailable';
     const permitted = searchSelection(this.db,'public');
@@ -334,16 +334,29 @@ export class TorboxPublic {
       if (book.subtitle) titles.push(words(edition.title + ' ' + book.subtitle));
       const authors = book.authors.map(words).join(' ');
       const year = edition.releaseDate?.match(/^\d{4}/)?.[0];
-      return fields.length === 2 && titles.includes(fields[0]) && !!authors &&
+      const readerField = row.title.split(/\s+[-–—|]\s+/)[2]?.replace(/^(?:(?:narrated|read) by)\s+/i, '').trim();
+      const extraCredit = fields.length === 3 && readerField && /^(?:\p{Lu}[\p{L}’'.-]*\s+){1,4}\p{Lu}[\p{L}’'.-]*$/u.test(readerField) &&
+        !/\b(?:abridged|part|book|volume|disc|drama|cast|audio|edition)\b/i.test(readerField);
+      return (fields.length === 2 || extraCredit) && titles.includes(fields[0]) && !!authors &&
         (fields[1] === authors || (year && fields[1] === authors + ' ' + year)) &&
-        !partial.test(fields[0]) && !edition.isGraphicAudio &&
+        !partial.test(fields.slice(2).join(' ')) && !edition.isGraphicAudio &&
         releaseLanguageAllowed(profile, row.title, edition.title, edition.language);
     });
-    const matching = [...credited, ...provisional];
+    const otherEditions = new Map<PublicRelease, Edition>();
+    for (const row of releases) {
+      if (credited.includes(row)) continue;
+      const other = book.editions?.find(item => words(item.title) === words(edition.title) && item.minutes &&
+        item.language === edition.language && item.isGraphicAudio === edition.isGraphicAudio &&
+        item.isUnabridged === edition.isUnabridged && matches(row.title, book, item) &&
+        releaseLanguageAllowed(profile, row.title, item.title, item.language));
+      if (other) otherEditions.set(row, other);
+    }
+    const matching = [...credited, ...otherEditions.keys(), ...provisional.filter(row => !otherEditions.has(row))];
     const priorities = indexerPriorities(this.db, 'public');
     const compare = (a: PublicRelease, b: PublicRelease) =>
       Number((b.seeders ?? 0) >= firstPassSeeders) - Number((a.seeders ?? 0) >= firstPassSeeders) ||
-      Number(credited.includes(b)) - Number(credited.includes(a)) || (profile
+      Number(credited.includes(b)) - Number(credited.includes(a)) ||
+      Number(otherEditions.has(b)) - Number(otherEditions.has(a)) || (profile
       ? compareQuality(labeledReleaseQuality(a.title), labeledReleaseQuality(b.title), profile) : 0) || priorities(a.indexerId) - priorities(b.indexerId) || (b.seeders ?? 0) - (a.seeders ?? 0);
     const [release] = matching.sort(compare);
     const runnerUp = matching.find(row => row.hash !== release.hash &&
@@ -351,8 +364,9 @@ export class TorboxPublic {
         words(row.title) === words(release.title)));
     if (scope !== this.scope() || (runnerUp && compare(release, runnerUp) === 0)) return 'unavailable';
     if (!release) return result.hasRejectedRows ? 'unavailable' : 'missing';
+    edition = otherEditions.get(release) ?? edition;
     const plan: PublicPlan = {
-      release, edition, rejectedHashes, subtitle: book.subtitle, verifyNarrators: !credited.includes(release),
+      release, edition, rejectedHashes, subtitle: book.subtitle, verifyNarrators: !credited.includes(release) && !otherEditions.has(release),
       metadata: { title: edition.title, authors: book.authors, narrators: edition.narrators,
         publisher: edition.publisher, asin: edition.asins.length === 1 ? edition.asins[0] : undefined },
     };
@@ -369,6 +383,11 @@ export class TorboxPublic {
   releaseQuality(id: string) {
     const plan = this.stored(id);
     return plan ? labeledReleaseQuality(plan.release.title) : null;
+  }
+
+  waitingForFallbackSlot(id: string): boolean {
+    const plan = this.stored(id);
+    return plan?.queued === true && plan.torrentId === undefined && (plan.release.seeders ?? 0) < firstPassSeeders;
   }
 
   firstPassEligible(id: string): boolean {
@@ -434,7 +453,9 @@ export class TorboxPublic {
       } catch (error) {
         if (!(error instanceof RecordingMismatch) || !plan || scope !== this.scope()) throw error;
         const book = { authors: plan.metadata.authors, subtitle: plan.subtitle ?? null };
-        if (await this.find(id, scope, book, plan.edition, plan) !== 'matched') throw error;
+        const next = await this.find(id, scope, book, plan.edition, plan).catch(() => 'unavailable');
+        this.stop.signal.throwIfAborted();
+        if (next !== 'matched') throw error;
         update({ status: 'searching', progress: 0, message: 'Checking another release of the selected recording…' });
       }
     }
@@ -509,8 +530,9 @@ export class TorboxPublic {
           waitingForTorrent = false;
           const recording: StagedRecording = {
             verifyNarrators: plan.verifyNarrators,
-            minutes: edition.minutes,
-            metadata,
+            minutes: edition.minutes, graphicAudio: edition.isGraphicAudio,
+            abridged: edition.isUnabridged ? false : (edition.abridgmentKnown ? true : null),
+            metadata: { ...metadata, language: edition.language },
             files: files.map(({ id, bytes, extension }) => ({
               bytes, extension, open: (transferSignal) => this.client.open(token, torrentId, id, transferSignal),
             })),

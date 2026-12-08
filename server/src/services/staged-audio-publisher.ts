@@ -1,3 +1,6 @@
+import type { DiscoveryCandidate } from './discovery-grouping.js';
+import { normalizeKey } from './grouping.js';
+import { languageCode } from './narration-language.js';
 import { editionCover } from '../clients/edition-cover.js';
 import { AcquisitionError, RecordingMismatch } from '../lib/acquisition-error.js';
 import { execFile } from 'node:child_process';
@@ -33,6 +36,8 @@ export interface StagedAudioFile {
 
 export interface StagedRecording {
   verifyNarrators?: boolean;
+  graphicAudio?: boolean;
+  abridged?: boolean | null;
   files: StagedAudioFile[];
   minutes: number | null;
   metadata: {
@@ -75,6 +80,7 @@ export class StagedAudioPublisher {
     private readonly config: AudioImportConfig,
     private readonly settings: () => Readonly<Record<string, string>>,
     private readonly pollIntervalMs = 2500,
+    private readonly alternateRecordings?: (title: string) => Promise<DiscoveryCandidate[]>,
   ) {}
 
   isConfigured(): boolean {
@@ -185,6 +191,8 @@ export class StagedAudioPublisher {
 
     return withPublicationDraft(path.join(stageRoot, 'audiostream-'), async (draft) => {
       const publication: Publication = { tracks: [], chapters: [] };
+      const observedNarrators = new Set<string>();
+      const taggedCredits = new Set<string>();
       let offset = 0;
       for (const [index, source] of recording.files.entries()) {
         signal.throwIfAborted();
@@ -192,7 +200,9 @@ export class StagedAudioPublisher {
         const file = `${String(number).padStart(6, '0')}${source.extension}`;
         update({ status: 'downloading', progress: Math.floor(100 * index / recording.files.length),
           message: `Downloading audio file ${number} of ${recording.files.length}…` });
-        const { duration, chapters } = await this.transfer(source, draft, file, number, recording.verifyNarrators ? recording.metadata.narrators : undefined);
+        const { duration, chapters, credits, tagged } = await this.transfer(source, draft, file, number, recording.verifyNarrators ? recording.metadata.narrators : undefined);
+        for (const name of tagged) taggedCredits.add(normalizeKey(name));
+        for (const name of credits) observedNarrators.add(name);
         publication.tracks.push({ file, duration });
         for (const chapter of chapters.length ? chapters : [{ title: `Part ${number}`, start: 0, end: duration }]) {
           publication.chapters.push({
@@ -204,17 +214,42 @@ export class StagedAudioPublisher {
         }
         offset += duration;
       }
-      if (recording.minutes !== null && !matchesCatalogRuntime(offset, recording.minutes)) {
-        throw new RecordingMismatch('The audio duration does not match the selected recording.');
+      const metadata = { ...recording.metadata };
+      const runtimeMatches = recording.minutes === null || matchesCatalogRuntime(offset, recording.minutes);
+      if (!runtimeMatches) {
+        const candidates = recording.verifyNarrators && this.alternateRecordings
+          ? await this.alternateRecordings(metadata.title) : [];
+        const spoken = languageCode(metadata.language);
+        const alternate = candidates.filter(({ book }) => normalizeKey(book.title) === normalizeKey(metadata.title) &&
+          metadata.authors.every(author => book.authors.some(name => normalizeKey(author) === normalizeKey(name))))
+          .flatMap(({ book }) => book.editions).find(edition =>
+            !!edition.minutes && matchesCatalogRuntime(offset, edition.minutes) && edition.narrators.length > 0 &&
+            edition.narrators.every(name => taggedCredits.has(normalizeKey(name))) &&
+            edition.isGraphicAudio === Boolean(recording.graphicAudio) &&
+            (!spoken || !edition.language || languageCode(edition.language) === spoken) &&
+            !(recording.abridged === false && !edition.isUnabridged &&
+              (edition.abridgmentKnown || offset < (recording.minutes ?? 0) * 60)));
+        if (!alternate) throw new RecordingMismatch('The audio duration does not match an identified recording of this book.');
+        metadata.narrators = alternate.narrators;
+        metadata.asin = alternate.asins.length === 1 ? alternate.asins[0] : undefined;
+        metadata.publisher = alternate.publisher;
+      } else if (recording.verifyNarrators) {
+        const names = [...observedNarrators];
+        const normalized = names.map(normalizeKey);
+        if (!names.length || names.length !== metadata.narrators.length || !metadata.narrators.every(name => normalized.includes(normalizeKey(name)))) {
+          metadata.narrators = names;
+          delete metadata.asin;
+          delete metadata.publisher;
+        }
       }
       update({ status: 'processing', progress: 100, message: 'Publishing the verified recording…' });
       const coverPath = path.join(draft, 'cover.jpg');
-      if (recording.metadata.asin && !await stat(coverPath).catch(absent)) {
-        const image = await editionCover(recording.metadata.asin, signal).catch(() => null);
+      if (metadata.asin && !await stat(coverPath).catch(absent)) {
+        const image = await editionCover(metadata.asin, signal).catch(() => null);
         if (image) await writeFile(coverPath, image);
       }
       await writeFile(path.join(draft, 'metadata.json'), JSON.stringify({
-        ...recording.metadata, chapters: publication.chapters,
+        ...metadata, chapters: publication.chapters,
       }));
       await writeFile(path.join(draft, provenance), JSON.stringify({ key, ...publication }));
       return await movePublication(draft, path.join(targetRoot, key), signal,
@@ -248,20 +283,19 @@ export class StagedAudioPublisher {
     const probe = ['-v', 'error', '-protocol_whitelist', 'file', '-of', 'json'];
     const demuxer = demuxers[source.extension];
     const { stdout } = await run('ffprobe', [
-      ...probe, '-f', demuxer, '-show_chapters', '-show_entries', 'format=duration:format_tags=narrator,performer,composer,artist:stream=index:stream_disposition=attached_pic', input,
+      ...probe, '-f', demuxer, '-show_chapters', '-show_entries', 'format=duration:format_tags=narrator,performer,composer,artist,comment:stream=index:stream_disposition=attached_pic', input,
     ], { signal });
     const media = JSON.parse(stdout) as {
       format: { duration: string; tags?: Record<string, string> };
       streams?: { index: number; disposition?: {attached_pic?: number} }[];
       chapters?: { start_time: string; end_time: string; tags?: { title?: string } }[];
     };
-    if (narrators) {
-      const normalize = (value: string) => value.normalize('NFKC').trim().toLowerCase();
-      const credits = Object.values(media.format.tags ?? {}).flatMap(value => value.split(/[;,]/).map(normalize));
-      if (!narrators.length || !narrators.every(name => credits.includes(normalize(name)))) {
-        throw new RecordingMismatch('The release omits the narrator and its audio credits do not confirm the selected recording.');
-      }
-    }
+    const tags = Object.fromEntries(Object.entries(media.format.tags ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
+    const split = (value?: string) => (value ?? '').split(/[;,]/).map(name => name.trim()).filter(Boolean);
+    const explicit = tags.narrator || tags.performer || /(?:^|\n)(?:narrated|read) by:\s*([^\r\n]+)/i.exec(tags.comment ?? '')?.[1];
+    const tagged = explicit ? split(explicit) : [...split(tags.composer), ...split(tags.artist)];
+    const embedded = tagged.map(normalizeKey);
+    const credits = explicit ? split(explicit) : (narrators ?? []).filter(name => embedded.includes(normalizeKey(name)));
     const artwork = media.streams?.find(stream => stream.disposition?.attached_pic === 1);
     if (artwork && !await stat(path.join(draft, 'cover.jpg')).catch(absent)) {
       const coverPath = path.join(draft, 'cover.jpg');
@@ -295,6 +329,6 @@ export class StagedAudioPublisher {
       lastEnd = end;
       return { title: chapter.tags?.title || `Chapter ${index + 1}`, start, end };
     });
-    return { duration, chapters };
+    return { duration, chapters, credits, tagged };
   }
 }

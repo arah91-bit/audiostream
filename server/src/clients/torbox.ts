@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { AcquisitionError } from '../lib/acquisition-error.js';
 import type { ConfigurationSetting } from '../lib/installation-configuration.js';
 
@@ -98,7 +99,12 @@ export class TorboxClient {
         !mediaDomains.some(domain => url?.hostname.endsWith('.' + domain)) || url.hostname === 'api.torbox.app') {
         throw new AcquisitionError('TorBox returned an unsupported media host.');
       }
-      const response = await fetch(url, { redirect: 'manual', signal });
+      let response = await fetch(url, { redirect: 'manual', signal });
+      for (let attempt = 1; attempt <= 2 && [502, 503, 504].includes(response.status) && !response.headers.has('retry-after'); attempt++) {
+        await response.body?.cancel();
+        await delay(attempt * 1000, undefined, { signal });
+        response = await fetch(url, { redirect: 'manual', signal });
+      }
       if (![301, 302, 303, 307, 308].includes(response.status)) return response;
       const location = response.headers.get('Location');
       await response.body?.cancel();

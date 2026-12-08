@@ -1,3 +1,4 @@
+import { AcquisitionError, RecordingMismatch } from '../lib/acquisition-error.js';
 import { collectReleaseResults } from './collect-release-results.js';
 import { searchSelection, indexerPriorities } from '../db/indexer-priorities.js';
 import { createHash } from 'node:crypto';
@@ -8,7 +9,7 @@ import { PersonalProwlarr, type PersonalProtocol, type PersonalRelease } from '.
 import type { PersonalImportConfig } from '../config.js';
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { checkLocalImportMounts } from './local-audio-files.js';
-import { matchesLocalRelease, verifiedLocalRecording, type LocalRecording } from './personal-recording.js';
+import { matchesLocalRelease, matchesUncreditedListing, verifiedLocalRecording, type LocalRecording } from './personal-recording.js';
 import { releaseLanguageAllowed, compareQuality, labeledReleaseQuality } from './quality-ranking.js';
 import { StagedAudioPublisher, type StagedAudioFile } from './staged-audio-publisher.js';
 
@@ -20,6 +21,8 @@ type Row = {
   release: string | null;
   payload: string | null;
   remote_id: string | null;
+  verify_narrators: number;
+  rejected_releases: string;
 };
 type Update = (patch: Partial<GrabJob>) => void;
 
@@ -69,9 +72,10 @@ export class PersonalGrab {
     private readonly routes: PersonalDownloadRoute[],
     private readonly pollIntervalMs = 2500,
     private readonly qualityProfile?: (id: string) => QualityProfile,
+    alternateRecordings?: (title: string) => Promise<DiscoveryCandidate[]>,
   ) {
     for (const route of routes) {
-      this.publishers.set(route.protocol, new StagedAudioPublisher(route.config, settings, pollIntervalMs));
+      this.publishers.set(route.protocol, new StagedAudioPublisher(route.config, settings, pollIntervalMs, alternateRecordings));
     }
   }
 
@@ -132,9 +136,25 @@ export class PersonalGrab {
     const key = `${id}:${scope}`;
     const existing = this.pending.get(key);
     if (existing) return existing;
-    const operation = this.acquire(id, scope, update).finally(() => this.pending.delete(key));
+    const operation = this.tryReleases(id, scope, update).finally(() => this.pending.delete(key));
     this.pending.set(key, operation);
     return operation;
+  }
+
+  private async tryReleases(id: string, scope: string, update: Update): Promise<string> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.acquire(id, scope, update);
+      } catch (error) {
+        const row = this.get(id, scope);
+        if (!(error instanceof RecordingMismatch) || !row?.release || this.stop.signal.aborted) throw error;
+        this.db.prepare(`UPDATE personal_grabs SET rejected_releases=json_insert(rejected_releases, '$[#]', release),
+          release=NULL, protocol=NULL, route_scope=NULL, payload=NULL, remote_id=NULL, verify_narrators=0
+          WHERE job_id=? AND scope=? AND release=?`).run(id, scope, row.release);
+        if (attempt >= 3) throw error;
+        update({ status: 'searching', progress: 0, message: 'Checking another release of this book…' });
+      }
+    }
   }
 
   private async acquire(id: string, scope: string, update: Update): Promise<string> {
@@ -144,23 +164,34 @@ export class PersonalGrab {
     const stored = this.get(id, scope);
     if (!stored) throw new Error('The selected recording could not be verified.');
     const recording = JSON.parse(stored.recording) as LocalRecording;
+    const candidate = this.db.prepare("SELECT json_extract(recording, '$.book.subtitle') AS subtitle FROM personal_grab_fallbacks WHERE job_id = ? AND scope = ?").get(id, scope);
+    const subtitle = typeof candidate?.subtitle === 'string' ? candidate.subtitle : undefined;
+    const rejected = new Set<string>(JSON.parse(stored.rejected_releases));
     const query = [recording.metadata.title, ...recording.metadata.authors].join(' ');
     const routes = this.configuredRoutes(settings).filter(({ protocol }) => !stored.protocol || stored.protocol === protocol);
 
     const permitted = searchSelection(this.db,'personal');
     const profile = this.qualityProfile?.(id);
+    const searchReleases = async (protocol: PersonalProtocol) => {
+      const releases = await source.search(protocol, query, permitted);
+      const title = recording.metadata.title.replace(/(?<=\p{L})[-‐‑](?=\p{L})/gu, '').replace(/^the /i, '');
+      if (!releases.length && (recording.metadata.title.includes('-') || recording.metadata.authors.some(author => /^(Sir|Dame) /i.test(author)))) {
+        return source.search(protocol, title, permitted);
+      }
+      return releases;
+    };
     const searches = !stored.protocol && permitted(0) ? routes.map(async (route) => {
-      const releases = await source.search(route.protocol, query, permitted);
-      return releases.filter((release) => matchesLocalRelease(release.title, recording) &&
+      const releases = await searchReleases(route.protocol);
+      return releases.filter((release) => !rejected.has(fingerprint(release)) && (matchesLocalRelease(release.title, recording) || matchesUncreditedListing(release.title, recording, subtitle)) &&
         releaseLanguageAllowed(profile,release.title,recording.metadata.title,recording.metadata.language))
-        .map((release) => ({ route, release }));
+        .map((release) => ({ route, release, verifyNarrators: !matchesLocalRelease(release.title, recording) }));
     }) : [];
     const priorities = indexerPriorities(this.db, 'personal');
     const { choices, failed } = await collectReleaseResults(searches);
-    const [preferred] = choices.sort((a, b) => (profile
+    const [preferred] = choices.sort((a, b) => Number(a.verifyNarrators) - Number(b.verifyNarrators) || (profile
       ? compareQuality(labeledReleaseQuality(a.release.title), labeledReleaseQuality(b.release.title), profile) : 0) || priorities(a.release.indexerId) - priorities(b.release.indexerId));
     if (routes.length && !stored.protocol && !preferred) {
-      if (failed) throw new Error('Personal release search failed.');
+      if (failed) throw new AcquisitionError('The local indexer search did not finish. Retry when the indexer is available.');
       throw new NoCompatiblePersonalRelease();
     }
 
@@ -172,18 +203,20 @@ export class PersonalGrab {
     const selectedRelease = preferred?.release;
     if (selectedRelease) {
       signal.throwIfAborted();
-      this.db.prepare(`UPDATE personal_grabs SET protocol = ?, route_scope = ?, release = ?
-        WHERE job_id = ? AND scope = ?`).run(protocol, routeScope, fingerprint(selectedRelease), id, scope);
+      this.db.prepare(`UPDATE personal_grabs SET protocol = ?, route_scope = ?, release = ?, verify_narrators = ?
+        WHERE job_id = ? AND scope = ?`).run(protocol, routeScope, fingerprint(selectedRelease), Number(preferred?.verifyNarrators), id, scope);
     }
 
     await checkLocalImportMounts(config);
-    const marker = 'audiostream-' + digest(JSON.stringify([id, scope, routeScope])).slice(0, 32);
+    const markerFields = [id, scope, routeScope];
+    if (rejected.size) markerFields.push(selectedRelease ? fingerprint(selectedRelease) : stored.release!);
+    const marker = 'audiostream-' + digest(JSON.stringify(markerFields)).slice(0, 32);
     const downloader = route.create(settings, config, signal);
     const publisher = this.publishers.get(protocol)!;
 
     const getPayload = async () => {
-      const selected = selectedRelease ?? (await source.search(protocol, query)).find((release) =>
-        matchesLocalRelease(release.title, recording) && stored.release === fingerprint(release));
+      const selected = selectedRelease ?? (await searchReleases(protocol)).find((release) =>
+        (matchesLocalRelease(release.title, recording) || (stored.verify_narrators && matchesUncreditedListing(release.title, recording, subtitle))) && stored.release === fingerprint(release));
       if (!selected) throw new Error('The selected personal release is unavailable.');
       const payload = await source.payload(selected);
       const payloadIdentity = digest(payload);
@@ -202,8 +235,10 @@ export class PersonalGrab {
       if (!remoteId) {
         const payload = await getPayload();
         signal.throwIfAborted();
+        let accepted = false;
         try {
           remoteId = await downloader.add(marker, payload) ?? null;
+          accepted = true;
         } catch {
           // Reconcile the local tag before reporting a failed submission.
         }
@@ -211,7 +246,8 @@ export class PersonalGrab {
           remoteId = await downloader.find(marker);
           if (!remoteId) await delay(Math.min(this.pollIntervalMs, 1000), undefined, { signal });
         }
-        if (!remoteId) throw new Error('The local downloader did not register the selected recording.');
+        if (!remoteId && accepted) throw new RecordingMismatch('The downloader accepted the release but did not register it for this import.');
+        if (!remoteId) throw new AcquisitionError('The local downloader did not register the selected recording.');
       }
       remember(remoteId);
       const deadline = Date.now() + 24 * 60 * 60_000;
@@ -219,7 +255,7 @@ export class PersonalGrab {
         signal.throwIfAborted();
         const state = await downloader.inspect(remoteId);
         if (!state) throw new Error('The selected download is no longer available.');
-        if (state.files) return { ...recording, files: state.files };
+        if (state.files) return { ...recording, verifyNarrators: preferred?.verifyNarrators ?? Boolean(stored.verify_narrators), files: state.files };
         update({
           status: 'downloading', progress: state.progress,
           message: `Downloading the selected recording locally (${state.progress}%)…`,

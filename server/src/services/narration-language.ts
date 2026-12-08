@@ -1,7 +1,7 @@
 import type { QualityProfile } from '@audiostream/shared';
 
 const names: Record<string,string> = {english:'en',eng:'en',spanish:'es',spa:'es',french:'fr',fra:'fr',german:'de',deu:'de',chinese:'zh',mandarin:'zh',zho:'zh',italian:'it',japanese:'ja',dutch:'nl',russian:'ru',portuguese:'pt',polish:'pl',swedish:'sv'};
-function languageCode(value?:string | null) {
+export function languageCode(value?:string | null) {
   const label = value?.trim().toLowerCase();
   if (!label || ['unknown','und','unspecified','n/a'].includes(label)) return undefined;
   return names[label] ?? label.split(/[-_]/)[0];

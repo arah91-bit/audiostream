@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -10,10 +10,12 @@ import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
 
 it.each([
   { cached: true, betterAccount: false, label: 'cached public copy' },
+  { cached: true, betterAccount: false, otherReader: true, label: 'same work with a different narrator' },
+  { cached: true, betterAccount: false, otherReader: true, alternateRuntime: true, label: 'catalog-confirmed alternate runtime' },
   { cached: false, betterAccount: false, label: 'uncached public copy' },
   { cached: false, betterAccount: true, label: 'higher-bitrate account copy' },
   { cached: true, betterAccount: true, weakPublic: true, label: 'complete account copy ahead of low-seed public torrents' },
-])('selects and safely publishes the $label on Play', async ({ cached, betterAccount, weakPublic = false }) => {
+])('selects and safely publishes the $label on Play', async ({ cached, betterAccount, weakPublic = false, otherReader = false, alternateRuntime = false }) => {
   const root = await mkdtemp(join(tmpdir(), 'audiostream-public-torbox-'));
   const stagingDirectory = join(root, 'stage');
   const targetDirectory = join(root, 'library');
@@ -35,16 +37,16 @@ it.each([
   const metadata = {
     asin: 'B01ABCDEFG', region: 'us', title: 'Public Domain Book', language: 'english',
     authors: [{ name: 'Jane Writer' }], narrators: [{ name: 'Alex Reader' }],
-    formatType: 'unabridged', runtimeLengthMin: 1,
+    formatType: 'unabridged', runtimeLengthMin: alternateRuntime ? 7 : 1,
   };
   const release = {
-    title: 'Public Domain Book - Jane Writer - Alex Reader - Unabridged [192 kbps]',
+    title: otherReader ? 'Public Domain Book - Jane Writer - Another Reader' : 'Public Domain Book - Jane Writer - Alex Reader - Unabridged [192 kbps]',
     seeders: weakPublic ? 9 : 10, indexerId: 4, protocol: 'torrent', categories: [{ id: 3030 }],
     infoHash: '1234567890abcdef1234567890abcdef12345678',
     downloadUrl: 'http://public.test/download?apikey=public-key',
     magnetUrl: 'magnet:?xt=urn:btih:1234567890abcdef1234567890abcdef12345678&tr=https://tracker.test/private-key',
   };
-  const audio = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=60', '-f', 'mp3', 'pipe:1']);
+  const audio = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=60', ...(otherReader ? ['-metadata', 'comment=Narrated by: Another Reader'] : []), '-f', 'mp3', 'pipe:1']);
   let searches = 0;
   let additions = 0;
   let queued = !cached && !betterAccount;
@@ -68,7 +70,9 @@ it.each([
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     const auth = new Headers(init?.headers);
-    if (url.hostname === 'metadata.test') return Response.json(metadataAvailable ? [metadata] : []);
+    if (url.hostname === 'metadata.test') return Response.json(metadataAvailable ? [
+      metadata, ...(alternateRuntime ? [{ ...metadata, asin: 'B01HIJKLMN', narrators: [{ name: 'Another Reader' }], runtimeLengthMin: 1 }] : []),
+    ] : []);
     if (url.hostname === 'public.test') {
       expect(auth.get('x-api-key')).toBe('public-key');
       if (url.pathname === '/api/v1/indexer') return Response.json([
@@ -228,6 +232,12 @@ it.each([
     }));
     permitted = true;
     await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'ready', libraryItemId: 'complete' }));
+    if (otherReader) {
+      const [directory] = await readdir(targetDirectory);
+      const imported = JSON.parse(await readFile(join(targetDirectory, directory, 'metadata.json'), 'utf8'));
+      expect(imported.narrators).toEqual(['Another Reader']);
+      expect(imported.asin).toBe(alternateRuntime ? 'B01HIJKLMN' : undefined);
+    }
     expect(additions).toBe(betterAccount ? 0 : 1);
     if (betterAccount) {
       await app.close();

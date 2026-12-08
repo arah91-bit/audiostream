@@ -27,7 +27,7 @@ export function verifiedLocalRecording(candidate: DiscoveryCandidate): LocalReco
   const edition = book.defaultEdition;
   const title = edition.title.trim();
   if (!title || title.length > 500 || !book.authors.length || book.authors.some(name => !words(name)) ||
-      !edition.narrators.length || edition.narrators.some((name) => !words(name)) ||
+      edition.narrators.some((name) => !words(name)) ||
       edition.partCount !== 1 || !edition.minutes || !Number.isFinite(edition.minutes)) return null;
   const language = candidate.language?.trim().toLowerCase() || null;
   const langCode = language?.match(/^[a-z]{2,3}(?=-|$)/)?.[0];
@@ -49,6 +49,7 @@ export function matchesLocalRelease(releaseTitle: string, recording: LocalRecord
   const { metadata, year, abridged, graphicAudio } = recording;
   const title = words(metadata.title);
   const author = words(metadata.authors[0]);
+  if (!metadata.narrators.length) return false;
   const narrators = metadata.narrators.map(words).join(' ');
   const name = words(releaseTitle);
   const fields = releaseTitle.split(/\s+[-–—|]\s+|[()[\]]/).map(words)
@@ -70,4 +71,19 @@ export function matchesLocalRelease(releaseTitle: string, recording: LocalRecord
   if (metadata.language && (rest.match(languages) ?? []).some((entry) => entry !== words(metadata.language!))) return false;
   const isAbridged = /\b(?:abridged|gekuerzt|gekurzt)\b/.test(rest);
   return abridged === true ? isAbridged : !isAbridged && (abridged === false || /\bunabridged\b/.test(rest));
+}
+
+// A same-work listing can omit the reader. Staging resolves the actual credits from the audio.
+export function matchesUncreditedListing(name: string, recording: LocalRecording, subtitle?: string): boolean {
+  const match = /^(.+?) by (.+?) \[ENG \/ (?:MP3|M4B|FLAC)\](?: \[VIP\])?$/i.exec(name);
+  if (!match || recording.graphicAudio || recording.abridged === true ||
+      (recording.metadata.language && !/^(?:english|en|eng)$/i.test(recording.metadata.language))) return false;
+  const titleKey = (value: string) => words(value).replace(/ /g, '');
+  const title = titleKey(match[1].split(/\s+[-–—]\s+/).at(-1)!);
+  const authorKey = (name: string) => words(name).replace(/^(sir|dame) /, '');
+  const authors = match[2].split(/,\s*/).map(authorKey);
+  const full = titleKey(match[1]);
+  return (title === titleKey(recording.metadata.title) || full === titleKey(recording.metadata.title) ||
+      (!!subtitle && full === titleKey(recording.metadata.title + ' ' + subtitle))) &&
+    recording.metadata.authors.every((author, i) => authors[i] === authorKey(author));
 }
