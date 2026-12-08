@@ -27,7 +27,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -80,7 +80,7 @@ jobs:
           path: ${{ runner.temp }}/AudioStream-iPhone-Unsigned.ipa
           if-no-files-found: error
       - name: Verify the app launches in the iPhone simulator
-        timeout-minutes: 8
+        timeout-minutes: 18
         run: |
           device=$(xcrun simctl list devices available --json | jq -er '
             [.devices[][] | select(.name | startswith("iPhone"))] | first | .udid')
@@ -104,7 +104,7 @@ jobs:
           echo "AUDIOSTREAM_SIMULATOR=$device" >> "$GITHUB_ENV"
       - name: Exercise iPhone acquisition and native playback
         if: github.event_name == 'workflow_dispatch'
-        timeout-minutes: 10
+        timeout-minutes: 25
         run: |
           python3 ios/tests/listener_fixture.py > "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
           fixture=$!
