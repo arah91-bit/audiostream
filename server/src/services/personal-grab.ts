@@ -1,3 +1,5 @@
+import { libraryAnthology } from './library-anthology.js';
+import { AbsClient } from '../clients/abs.js';
 import { withLibraryStorage } from './library-storage.js';
 import { AcquisitionError, RecordingMismatch } from '../lib/acquisition-error.js';
 import { collectReleaseResults } from './collect-release-results.js';
@@ -10,7 +12,7 @@ import { PersonalProwlarr, type PersonalProtocol, type PersonalRelease } from '.
 import type { PersonalImportConfig } from '../config.js';
 import type { DiscoveryCandidate } from './discovery-grouping.js';
 import { checkLocalImportMounts } from './local-audio-files.js';
-import { matchesLocalRelease, matchesUncreditedListing, verifiedLocalRecording, type LocalRecording } from './personal-recording.js';
+import { releaseSearchTitle, matchesLocalRelease, matchesUncreditedListing, verifiedLocalRecording, type LocalRecording } from './personal-recording.js';
 import { releaseLanguageAllowed, compareQuality, labeledReleaseQuality } from './quality-ranking.js';
 import { StagedAudioPublisher, type StagedAudioFile } from './staged-audio-publisher.js';
 
@@ -121,6 +123,19 @@ export class PersonalGrab {
     return Boolean(this.get(id, scope));
   }
 
+  async assembleAnthology(id: string, scope: string, candidate: DiscoveryCandidate, token: string, update: Update) {
+    if (candidate.book.authors.length < 2 || !searchSelection(this.db, 'personal')(0)) return null;
+    const settings = this.settings();
+    const route = this.configuredRoutes(settings)[0];
+    if (!route) return null;
+    const plan = await libraryAnthology(new AbsClient(settings.absUrl, settings.absLibraryId), settings.absLibraryId,
+      token, candidate, this.stop.signal).catch(() => null);
+    if (!plan) return null;
+    const item = await this.publishers.get(route.protocol)!.acquire(id, async () => plan, update);
+    this.db.prepare('UPDATE personal_grabs SET protocol=? WHERE job_id=? AND scope=?').run(route.protocol, id, scope);
+    return item;
+  }
+
   async recoverCompleted(id: string, scope: string, update: Update): Promise<string | null> {
     const row = this.get(id, scope);
     if (!row || row.protocol || row.rejected_releases === '[]' || !searchSelection(this.db, 'personal')(0)) return null;
@@ -196,7 +211,9 @@ export class PersonalGrab {
     const candidate = this.db.prepare("SELECT json_extract(recording, '$.book.subtitle') AS subtitle FROM personal_grab_fallbacks WHERE job_id = ? AND scope = ?").get(id, scope);
     const subtitle = typeof candidate?.subtitle === 'string' ? candidate.subtitle : undefined;
     const rejected = new Set<string>(JSON.parse(stored.rejected_releases));
-    const query = [recording.metadata.title, ...recording.metadata.authors].join(' ');
+    const query = recording.metadata.authors.length > 1 && subtitle
+      ? [recording.metadata.title, subtitle].join(' ')
+      : [releaseSearchTitle(recording.metadata.title), ...recording.metadata.authors].join(' ');
     const routes = this.configuredRoutes(settings).filter(({ protocol }) => !stored.protocol || stored.protocol === protocol);
 
     const permitted = searchSelection(this.db,'personal');

@@ -109,7 +109,7 @@ function completeTimeline(playback: PlaybackSession, books: RemoteBook[], requir
   // Catalog runtimes are rounded to minutes. For releases with runtimes, reject
   // a manifest that is shorter than the sum even after allowing for rounding.
   const minimumDuration = books.reduce((total, book) => total + Math.max(0, (book.minutes ?? 0) - 1) * 60, 0);
-  if (duration < minimumDuration) return false;
+  if (requireChapters && duration < minimumDuration) return false;
 
   let nextOffset = 0;
   const trackFiles = new Set<string>();
@@ -450,6 +450,13 @@ export class GrabOrchestrator {
   ): Promise<string | null> {
     const { job } = entry;
     const fallback = this.personalFallback(job.id, scope);
+    if (fallback && entry.absToken) {
+      const anthology = await this.personal?.assembleAnthology?.(job.id, scope, JSON.parse(fallback.recording), entry.absToken, update);
+      if (anthology && current()) {
+        this.db!.prepare('UPDATE personal_grab_fallbacks SET alternate_route=NULL, alternate_scope=NULL WHERE job_id=? AND scope=?').run(job.id, scope);
+        return anthology;
+      }
+    }
     const tryPublishedWork = async () => {
       if (!fallback || !this.sourceEnabled('librivox') || !this.librivox?.isConfigured()) return null;
       const item = await this.librivox.acquireWork(job.id, JSON.parse(fallback.recording), update);
@@ -1196,7 +1203,7 @@ export class GrabOrchestrator {
           const exactIdentity = manifest?.asin?.toUpperCase() === primaryAsin || (req.absId === itemId && sameWork);
           if (manifest?.id === itemId && playback && exactIdentity &&
               (sameWork || castMatches(bookInfo.narrators ?? [], manifest.narrators ?? [])) &&
-              (!runtime || playback.duration <= runtime + Math.max(60, runtime * 0.03)) &&
+              (!runtime || Math.abs(playback.duration - runtime) <= Math.max(60, runtime * 0.03)) &&
               completeTimeline(playback, [bookInfo], false)) {
             return snapshot('ready', 100, 'Ready to play!', itemId);
           }
@@ -1380,6 +1387,11 @@ export class GrabOrchestrator {
           jobId: entry.job.id, fallbackTitle: entry.job.title, asins: entry.job.asins,
           fallbackAuthors: entry.authors, absToken: entry.absToken, tracking: entry.tracking,
         }).catch(() => null);
+        if (accepted?.job.status === 'failed') {
+          if (entry.personalScope && accepted.job.message === wrongBookMessage) throw new WrongBook(wrongBookMessage);
+          await this.reportFailure(entry, accepted.job);
+          return;
+        }
         if (accepted && ['downloaded', 'downloading', 'processing', 'available', 'approved', 'searching'].includes(accepted.state)) {
           entry.tracking = accepted.tracking;
           this.emit(entry, accepted.job);

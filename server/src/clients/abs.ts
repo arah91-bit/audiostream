@@ -83,7 +83,7 @@ interface AbsExpandedBook {
       startOffset: number;
       duration: number;
       mimeType: string;
-      metadata?: { path?: string };
+      metadata?: { path?: string; size?: number };
     }[];
     audioFiles?: { ino: string; metadata?: { path?: string } }[];
   };
@@ -545,6 +545,7 @@ export class AbsClient {
     };
     return {
       id: item.id, libraryId: item.libraryId, path: item.path, asin: norm.asin, narrators: norm.narrators, session,
+      language: media.metadata?.language, trackSizes: media.tracks.map(track => track.metadata?.size),
       trackPaths: media.tracks.map((track) => track.metadata?.path),
     };
   }

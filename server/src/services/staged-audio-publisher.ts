@@ -31,6 +31,7 @@ type Chapter = PlaybackSession['chapters'][number];
 type Update = (patch: Partial<GrabJob>) => void;
 
 export interface StagedAudioFile {
+  workTitle?: string;
   extension: AudioExtension;
   bytes: number;
   open(signal: AbortSignal): Promise<Response>;
@@ -195,6 +196,7 @@ export class StagedAudioPublisher {
       const publication: Publication = { tracks: [], chapters: [] };
       const observedNarrators = new Set<string>();
       const taggedCredits = new Set<string>();
+      let numberedAlbum = recording.files.length > 1;
       let offset = 0;
       for (const [index, source] of recording.files.entries()) {
         signal.throwIfAborted();
@@ -202,14 +204,18 @@ export class StagedAudioPublisher {
         const file = `${String(number).padStart(6, '0')}${source.extension}`;
         update({ status: 'downloading', progress: Math.floor(100 * index / recording.files.length),
           message: `Downloading audio file ${number} of ${recording.files.length}…` });
-        const { duration, chapters, credits, tagged } = await this.transfer(source, draft, file, number, recording.verifyNarrators ? recording.metadata.narrators : undefined);
+        const { duration, chapters, credits, tagged, tags } = await this.transfer(source, draft, file, number, recording.verifyNarrators ? recording.metadata.narrators : undefined);
+        const disc = /^(\d+)\s*[-/]\s*(\d+)$/.exec(tags.title ?? '');
+        const album = (tags.album ?? '').replace(/^\[[^\]]+\]\s*/, '');
+        numberedAlbum &&= normalizeKey(album) === normalizeKey(recording.metadata.title) &&
+          Number(disc?.[1]) === number && Number(disc?.[2]) === recording.files.length;
         for (const name of tagged) taggedCredits.add(normalizeKey(name));
         for (const name of credits) observedNarrators.add(name);
         publication.tracks.push({ file, duration });
         for (const chapter of chapters.length ? chapters : [{ title: `Part ${number}`, start: 0, end: duration }]) {
           publication.chapters.push({
             id: publication.chapters.length,
-            title: chapter.title,
+            title: source.workTitle ? source.workTitle + ' — ' + chapter.title : chapter.title,
             start: offset + chapter.start,
             end: offset + chapter.end,
           });
@@ -219,6 +225,7 @@ export class StagedAudioPublisher {
       const metadata = { ...recording.metadata };
       const exactCast = metadata.narrators.length > 0 && metadata.narrators.every(name => taggedCredits.has(normalizeKey(name)));
       const runtimeMatches = recording.minutes === null || matchesCatalogRuntime(offset, recording.minutes) ||
+        (numberedAlbum && Math.abs(offset - recording.minutes * 60) <= recording.minutes * 60 * 0.03) ||
         (exactCast && metadata.asin && await matchesThroughFinalChapter(this.settings(), metadata.asin, offset, publication.chapters, signal).catch(() => false));
       if (!runtimeMatches) {
         const candidates = recording.verifyNarrators && this.alternateRecordings
@@ -287,7 +294,7 @@ export class StagedAudioPublisher {
     const probe = ['-v', 'error', '-protocol_whitelist', 'file', '-of', 'json'];
     const demuxer = demuxers[source.extension];
     const { stdout } = await run('ffprobe', [
-      ...probe, '-f', demuxer, '-show_chapters', '-show_entries', 'format=duration:format_tags=narrator,performer,composer,artist,comment:stream=index:stream_disposition=attached_pic', input,
+      ...probe, '-f', demuxer, '-show_chapters', '-show_entries', 'format=duration:format_tags=album,title,narrator,performer,composer,artist,comment:stream=index:stream_disposition=attached_pic', input,
     ], { signal });
     const media = JSON.parse(stdout) as {
       format: { duration: string; tags?: Record<string, string> };
@@ -324,15 +331,18 @@ export class StagedAudioPublisher {
       throw new Error('Audio duration could not be verified.');
     }
     let lastEnd = 0;
-    const chapters = (media.chapters ?? []).map((chapter, index) => {
+    const chapters: { title: string; start: number; end: number }[] = [];
+    for (const [index, chapter] of (media.chapters ?? []).entries()) {
       const start = Number(chapter.start_time);
       const end = Math.min(Number(chapter.end_time), duration);
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < lastEnd || end <= start) {
-        throw new AcquisitionError('The audio contains invalid chapters.');
+        // The verified audio file supplies its own boundary if its optional markers are malformed.
+        chapters.length = 0;
+        break;
       }
       lastEnd = end;
-      return { title: chapter.tags?.title || `Chapter ${index + 1}`, start, end };
-    });
-    return { duration, chapters, credits, tagged };
+      chapters.push({ title: chapter.tags?.title || `Chapter ${index + 1}`, start, end });
+    }
+    return { duration, chapters, credits, tagged, tags };
   }
 }

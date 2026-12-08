@@ -39,6 +39,7 @@ export async function languageAlternatives(original: DiscoveryCandidate, profile
   })).sort((a, b) => {
     const rank = (row: DiscoveryCandidate) => narrationLanguage(profile, row.book.defaultEdition.title, row.language).rank;
     return rank(a) - rank(b) || (profile.preferInstantPlayback ? Number(alreadyReady(b.book.defaultEdition)) - Number(alreadyReady(a.book.defaultEdition)) : 0) ||
+      Number(!!b.book.defaultEdition.minutes) - Number(!!a.book.defaultEdition.minutes) ||
       compareQuality(a.book.defaultEdition, b.book.defaultEdition, profile);
   });
 }
