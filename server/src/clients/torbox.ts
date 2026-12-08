@@ -31,13 +31,17 @@ async function request(url: URL, signal: AbortSignal, token?: string, form?: For
 
 export class TorboxClient {
   async list(token: string, signal: AbortSignal, fresh = false): Promise<unknown[]> {
-    const pageSize = 100;
-    signal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+    // Fresh inventory is used only to find an existing public torrent by hash.
+    const pageSize = fresh ? 1000 : 100;
+    if (!fresh) signal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
     const torrents: unknown[] = [];
     for (let offset = 0; offset < 10_000; offset += pageSize) {
       const url = new URL(origin + '/mylist');
       url.search = new URLSearchParams({ offset: String(offset), limit: String(pageSize) }).toString();
-      if (fresh) url.searchParams.set('bypass_cache', 'true');
+      if (fresh) {
+        url.searchParams.set('bypass_cache', 'true');
+        url.searchParams.set('files', 'false');
+      }
       const page = await request(url, signal, token);
       if (!Array.isArray(page) || page.length > pageSize) throw new Error('TorBox inventory could not be verified.');
       torrents.push(...page);
