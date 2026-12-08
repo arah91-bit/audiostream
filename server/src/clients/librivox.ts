@@ -111,6 +111,7 @@ function parseProject(project: Record<string, unknown>): LibrivoxProject | null 
 }
 
 export class LibrivoxClient {
+  readonly provider = 'librivox';
   private readonly cache = new TtlCache<DiscoveryCandidate[]>();
   private readonly projects = new TtlCache<LibrivoxProject>(30 * 60_000);
   private pending = false;

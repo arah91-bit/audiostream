@@ -28,6 +28,7 @@ import {
 } from './discovery-grouping.js';
 
 export interface OptionalCatalog {
+  readonly provider?: string;
   search(query: string): Promise<DiscoveryCandidate[]>;
 }
 

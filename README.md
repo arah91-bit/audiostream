@@ -51,3 +51,8 @@ For the server and web app, use Node.js 22 and run `npm ci`, `npm run build`, `n
 
 
 [Report an issue](https://github.com/arah91-bit/audiostream/issues)
+
+
+### Series metadata sources
+
+Series pages combine enabled audiobook catalogs by default. To select providers installation-wide, set `seriesMetadataSources` in the installation's `config.json` or through the owner configuration API. Use `"all"`, one provider such as `"audible"`, or a comma-separated selection such as `"audiobookshelf,audible,audnexus"`. Supported names are `audiobookshelf`, `audible`, `spokarr`, `audiobookdb`, `audnexus`, `hardcover`, and `librivox`. Each provider's existing enablement and credential settings still apply. Include `audiobookshelf` for listener-specific library and progress metadata. Google Books provides supplemental metadata for ordinary search.

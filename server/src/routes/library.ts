@@ -1,3 +1,5 @@
+import { groupDiscoveryBooks } from '../services/discovery-grouping.js';
+import { normalizeKey } from '../services/grouping.js';
 import { audibleSeriesBooks } from '../clients/audible-series.js';
 import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
@@ -49,6 +51,7 @@ export function registerLibraryRoutes(
   activeQualityProfile?: () => QualityProfile,
   googleBooks?: GoogleBooksClient,
   groupingCorrections?: GroupingCorrectionStore,
+  seriesSources: () => string = () => 'all',
 ): void {
   const requireAuth = makeAuthGuard(config);
   const rank = (items: CatalogBook[]) => {
@@ -159,26 +162,43 @@ export function registerLibraryRoutes(
       }
 
       const token = request.session!.absToken;
-      const [absRaw, remote, catalog, progressMap] = await Promise.all([
-        abs.searchLibrary(token, series).catch(() => []),
-        spokarr.search(series, 100).catch(() => null),
-        seriesCache.getOrLoad(series, () => audibleSeriesBooks(series)).catch(() => null),
-        abs.getMeProgress(token).catch(() => new Map()),
-      ]);
+      const selection = new Set((seriesSources() || 'all').split(','));
+      const enabled = (provider: string) => selection.has('all') || selection.has(provider);
+      const providers = optionalCatalogs.filter(catalog => enabled(catalog.provider ?? ''));
+      const [absRaw, remote, catalog, progressMap, ...additional] = await Promise.all([
+        enabled('audiobookshelf') ? abs.searchLibrary(token, series).catch(() => null) : null,
+        enabled('spokarr') ? spokarr.search(series, 100).catch(() => null) : null,
+        enabled('audible') ? seriesCache.getOrLoad(series, () => audibleSeriesBooks(series)).catch(() => null) : null,
+        enabled('audiobookshelf') ? abs.getMeProgress(token).catch(() => new Map()) : new Map(),
+        ...providers.map(provider => provider.search(series).catch(() => null)),
+      ] as const);
       const editions = new Map((remote ?? []).map(book => [book.asin, book]));
       for (const book of catalog ?? []) {
         const existing = editions.get(book.asin);
         editions.set(book.asin, existing ? { ...existing, series: book.series } : book);
       }
-      const filtered = filterSeriesCatalogInputs(series, [...editions.values()], absRaw);
-      if (catalog === null && !filtered.spokarr.length && !filtered.abs.length) {
+      const filtered = filterSeriesCatalogInputs(series, [...editions.values()], absRaw ?? []);
+      if ([absRaw, remote, catalog, ...additional].every(source => source === null)) {
         return reply.code(503).send({ error: 'Series catalog temporarily unavailable' });
       }
-      const merged = mergeAndAnnotateCatalog(
-        filtered.spokarr,
-        filtered.abs,
-        progressMap
-      );
+      const base = mergeAndAnnotateCatalog(filtered.spokarr, filtered.abs, progressMap);
+      const key = normalizeKey(series);
+      const extras = additional.flatMap(result => result ?? []).map(candidate => {
+        if (candidate.book.series.length) return candidate;
+        // Some recording catalogs only supply the series and volume in the title.
+        const match = candidate.book.title.match(/^(.+?)[\s,:-]+(?:book\s+|volume\s+|vol\.\s*|#)?(\d+(?:\.\d+)?)(?:\s*[:–-].*)?$/i);
+        if (!match || normalizeKey(match[1]) !== key) return candidate;
+        return { ...candidate, book: { ...candidate.book, series: [{title: series, seq: match[2]}] } };
+      });
+      const belongs = (book: CatalogBook) => book.series.some(s => normalizeKey(s.title) === key);
+      const members = [...base, ...extras.map(candidate => candidate.book).filter(belongs)];
+      const memberAsins = new Set(members.flatMap(book => book.editions.flatMap(edition => edition.asins)));
+      const relevant = extras.filter(({book}) => belongs(book) ||
+        book.editions.some(edition => edition.asins.some(asin => memberAsins.has(asin))));
+      const merged = relevant.length ? groupDiscoveryBooks([
+        ...base.map(book => ({book})), ...relevant.filter(candidate => belongs(candidate.book)),
+        ...relevant.filter(candidate => !belongs(candidate.book)),
+      ], groupingCorrections).filter(belongs) : base;
       const items = sortSeriesCatalogBooks(rank(merged), series);
       return { series, items };
     }

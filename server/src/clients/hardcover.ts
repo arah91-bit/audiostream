@@ -128,6 +128,7 @@ const limits = [
 ];
 
 export class HardcoverClient {
+  readonly provider = 'hardcover';
   private cache = new TtlCache<DiscoveryCandidate[]>(15 * 60_000, 100);
   private cacheToken = '';
   private retryAt = 0;

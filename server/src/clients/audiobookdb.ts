@@ -150,6 +150,7 @@ function candidates(
 }
 
 export class AudiobookDbClient {
+  readonly provider = 'audiobookdb';
   private readonly pending = new Map<string, Promise<DiscoveryCandidate[]>>();
   private retryAt = 0;
 

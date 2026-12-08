@@ -97,6 +97,7 @@ function toCandidate(raw: Record<string, unknown>): DiscoveryCandidate | null {
 }
 
 export class AudnexusClient {
+  readonly provider = 'audnexus';
   private readonly cache = new TtlCache<DiscoveryCandidate[]>();
 
   constructor(private readonly settings: () => Readonly<Record<string, string>>) {}

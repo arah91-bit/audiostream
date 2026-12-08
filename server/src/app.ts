@@ -1,3 +1,4 @@
+import { seriesMetadataSources } from './lib/series-metadata-sources.js';
 import { registerReports } from './routes/reports.js';
 import { GroupingCorrectionStore } from './db/grouping-correction-store.js';
 import { registerGroupingCorrectionRoutes } from './routes/grouping-corrections.js';
@@ -92,6 +93,7 @@ export async function buildApp(
     config.dbPath,
     [
       listenerUrlSetting,
+      seriesMetadataSources,
       ...audiobookDbSettings,
       ...audnexusSettings,
       ...hardcoverSettings,
@@ -299,7 +301,7 @@ export async function buildApp(
   registerAuthRoutes(app, abs, config);
   registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
   registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active(),
-    new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections);
+    new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections, () => configuration.snapshot().seriesMetadataSources);
   registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active(), groupingCorrections);
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);

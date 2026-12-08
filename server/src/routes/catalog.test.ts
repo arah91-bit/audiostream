@@ -307,6 +307,38 @@ describe('author and series catalog routes (app.inject)', () => {
     expect(wor.progress).toBeNull();
   });
 
+  it('combines configured series catalogs and switches to a single provider', async () => {
+    const config = makeTestConfig();
+    const title = 'Example Cycle';
+    const publicCatalog = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.hostname === 'audnexus.test') return Response.json([{
+        asin: 'B000000002', title: 'Second adventure', authors: [{name:'An Author'}],
+        narrators: [{name:'A Reader'}], region:'us', runtimeLengthMin:100,
+        seriesPrimary:{name:title,position:'2'},
+      }]);
+      throw new Error('Unselected catalog was requested');
+    });
+    onTestFinished(() => publicCatalog.mockRestore());
+    const search = vi.fn(async () => [{asin:'B000000001',title:'First adventure',
+      authors:['An Author'],series:[{title,seq:'1'}]}]);
+    const app = await buildApp({config, db:openDatabase(':memory:'),
+      abs:{sessionIsAdmin:async () => true} as unknown as AbsClient,
+      spokarr:{search} as unknown as SpokarrClient});
+    apps.push(app);
+    const headers = {cookie: SESSION_COOKIE_NAME + '=' + sealSession({
+      absToken:'owner-token', user:{id:'owner',username:'owner',type:'admin'},
+    }, config.sessionSecret)};
+    const set = (payload:Record<string,string>) => app.inject({method:'PATCH',url:'/api/owner/configuration',headers,payload});
+    const read = async () => (await app.inject({url:'/api/series/Example%20Cycle',headers})).json().items;
+    expect((await set({seriesMetadataSources:'spokarr,audnexus',audnexusEnabled:'true',audnexusUrl:'http://audnexus.test'})).statusCode).toBe(200);
+    expect((await read()).map((b: {title:string}) => b.title)).toEqual(['First adventure','Second adventure']);
+    expect((await set({seriesMetadataSources:'audnexus'})).statusCode).toBe(200);
+    expect((await read()).map((b: {title:string}) => b.title)).toEqual(['Second adventure']);
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(publicCatalog.mock.calls.every(([url]) => new URL(String(url)).hostname === 'audnexus.test')).toBe(true);
+  });
+
   it('loads the numbered series members when Spokarr is unavailable and the library is empty', async () => {
     const config = makeTestConfig();
     const series = 'The Primal Hunter';
