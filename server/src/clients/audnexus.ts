@@ -141,14 +141,17 @@ export async function matchesThroughFinalChapter(settings: Readonly<Record<strin
   if (!response.ok) { await response.body?.cancel(); return false; }
   const data = await response.json();
   if (data.asin !== asin || data.isAccurate !== true || !Array.isArray(data.chapters) ||
-      data.chapters.length !== chapters.length + 1) return false;
+      !Number.isFinite(data.runtimeLengthMs)) return false;
+  const mergedIntro = data.chapters.length === chapters.length + 2 &&
+    /^opening credits$/i.test(data.chapters[0]?.title ?? '');
+  if (!mergedIntro && data.chapters.length !== chapters.length + 1) return false;
   const credits = data.chapters.at(-1);
   if (!credits || !/^(?:end|closing) credits$/i.test(credits.title) || !Number.isFinite(credits.startOffsetMs) ||
       seconds * 1000 < credits.startOffsetMs || seconds * 1000 > data.runtimeLengthMs) return false;
   return chapters.every((chapter, index) => {
-    const expected = data.chapters[index];
+    const expected = data.chapters[index + (mergedIntro ? 1 : 0)];
     return expected && Number.isFinite(expected.startOffsetMs) && Number.isFinite(expected.lengthMs) && expected.lengthMs > 0 &&
-      Math.abs(chapter.start - expected.startOffsetMs / 1000) <= 15 &&
+      Math.abs(chapter.start - (mergedIntro && index === 0 ? 0 : expected.startOffsetMs / 1000)) <= 15 &&
       (index === chapters.length - 1 ? Math.abs(chapter.end - seconds) <= 1 :
         Math.abs(chapter.end - (expected.startOffsetMs + expected.lengthMs) / 1000) <= 15);
   });

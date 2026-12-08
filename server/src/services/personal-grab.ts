@@ -236,16 +236,19 @@ export class PersonalGrab {
         const payload = await getPayload();
         signal.throwIfAborted();
         let accepted = false;
+        let rejected: RecordingMismatch | undefined;
         try {
           remoteId = await downloader.add(marker, payload) ?? null;
           accepted = true;
-        } catch {
+        } catch (cause) {
+          if (cause instanceof RecordingMismatch) rejected = cause;
           // Reconcile the local tag before reporting a failed submission.
         }
         for (let check = 0; !remoteId && check < 10; check++) {
           remoteId = await downloader.find(marker);
           if (!remoteId) await delay(Math.min(this.pollIntervalMs, 1000), undefined, { signal });
         }
+        if (!remoteId && rejected) throw rejected;
         if (!remoteId && accepted) throw new RecordingMismatch('The downloader accepted the release but did not register it for this import.');
         if (!remoteId) throw new AcquisitionError('The local downloader did not register the selected recording.');
       }

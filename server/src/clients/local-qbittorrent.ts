@@ -1,3 +1,4 @@
+import { RecordingMismatch } from '../lib/acquisition-error.js';
 import path from 'node:path';
 import type { PersonalImportConfig } from '../config.js';
 import { checkLocalImportMounts, localAudioFiles, safeRelativePath, type LocalAudioMapping } from '../services/local-audio-files.js';
@@ -143,6 +144,7 @@ export function createQBittorrentAdapter(settings: Readonly<Record<string, strin
       }
       const response = await client.call('torrents/add', form);
       const result = (await response.text()).trim();
+      if (result === 'Fails.') throw new RecordingMismatch('qBittorrent declined the release or already has it under another download.');
       if (result !== 'Ok.' && result !== '') throw new Error('Local qBittorrent did not accept the torrent.');
     },
     async inspect(id) {

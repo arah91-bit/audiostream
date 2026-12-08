@@ -18,3 +18,14 @@ it('allows shortened end credits only when the full narrative chapter sequence a
   expect(await verify([100, 240, 310])).toBe(false);
   expect(await verify([100, 310])).toBe(false);
 });
+
+it('supports opening credits folded into the first story chapter', async () => {
+  const asin = 'B012345678';
+  vi.stubGlobal('fetch', async () => Response.json({ asin, isAccurate: true, runtimeLengthMs: 500000,
+    chapters: ['Opening Credits', 'One', 'Two', 'Three', 'Closing Credits'].map((title, index) =>
+      ({ title, startOffsetMs: 100000 * index, lengthMs: 100000 })),
+  }));
+  expect(await matchesThroughFinalChapter({ audnexusUrl: 'https://catalog.test', audnexusEnabled: 'true' },
+    asin, 425, [{ start: 0, end: 200 }, { start: 200, end: 300 }, { start: 300, end: 425 }],
+    new AbortController().signal)).toBe(true);
+});
