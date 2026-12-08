@@ -53,7 +53,7 @@ import { registerRecordingRequestRoutes } from './routes/recording-requests.js';
 import { RecordingRequests } from './services/recording-requests.js';
 import { registerSavedRoutes } from './routes/saved.js';
 import { registerSyncRoutes } from './routes/sync.js';
-import { searchOptionalCatalogs, spokarrDiscoveryCandidates } from './services/catalog.js';
+import { confirmedRecording, searchOptionalCatalogs, spokarrDiscoveryCandidates } from './services/catalog.js';
 import { SpokarrManualGrab } from './services/spokarr-manual-grab.js';
 import { LibrivoxPublisher } from './services/librivox-publisher.js';
 import { MultipartPublisher } from './services/multipart-publisher.js';
@@ -242,7 +242,7 @@ export async function buildApp(
         }
       }
       const matches = select(await searchOptionalCatalogs(optionalCatalogs, title));
-      return matches.length === 1 ? matches[0] : null;
+      return confirmedRecording(matches);
     },
     db,
     canAcquireSpokarr,

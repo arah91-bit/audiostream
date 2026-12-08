@@ -32,6 +32,17 @@ export interface OptionalCatalog {
   search(query: string): Promise<DiscoveryCandidate[]>;
 }
 
+/** Candidates here have already been filtered to the same ordered ASIN list. */
+export function confirmedRecording(matches: DiscoveryCandidate[]): DiscoveryCandidate | null {
+  if (matches.length <= 1) return matches[0] ?? null;
+  const castKey = (candidate: DiscoveryCandidate) => JSON.stringify(
+    [...new Set(candidate.book.defaultEdition.narrators.map(normalizeKey).filter(Boolean))].sort()
+  );
+  const cast = castKey(matches[0]);
+  if (cast === '[]' || matches.some(candidate => castKey(candidate) !== cast)) return null;
+  return matches[0];
+}
+
 export async function searchOptionalCatalogs(
   catalogs: readonly OptionalCatalog[],
   query: string,
