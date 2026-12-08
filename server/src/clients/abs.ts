@@ -530,7 +530,7 @@ export class AbsClient {
       tracks,
     };
     return {
-      id: item.id, libraryId: item.libraryId, path: item.path, asin: norm.asin, session,
+      id: item.id, libraryId: item.libraryId, path: item.path, asin: norm.asin, narrators: norm.narrators, session,
       trackPaths: media.tracks.map((track) => track.metadata?.path),
     };
   }

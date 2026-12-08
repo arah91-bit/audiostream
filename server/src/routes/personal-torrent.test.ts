@@ -344,9 +344,11 @@ it('continues a clean personal and public miss through the exact Spokarr ASIN on
     submitted = true;
     return remote();
   });
+  let unavailable = false;
   const spokarr = {
     search: async () => [metadata],
     getBook: async (requested: string) => {
+      if (unavailable) throw new Error('Temporary upstream outage');
       expect(requested).toBe(asin);
       return { ...metadata, request: submitted ? remote() : null };
     },
@@ -357,7 +359,7 @@ it('continues a clean personal and public miss through the exact Spokarr ASIN on
     expect(id).toBe('imported-item');
     if (token !== 'listener') throw new Error('Audiobookshelf denied access');
     return {
-      id, asin,
+      id, asin, narrators: ['Fixture Narrator'],
       session: {
         narratorName: 'Fixture Narrator', duration: 3600,
         tracks: [{ index: 1, ino: 'track-1', startOffset: 0, duration: 3600 }],
@@ -410,7 +412,10 @@ it('continues a clean personal and public miss through the exact Spokarr ASIN on
     const read = async () => (await server!.inject({ url: '/api/jobs/' + job.id, headers })).json().job;
     await vi.waitFor(async () => expect(await read()).toMatchObject({ id: job.id, status: 'downloading' }));
     await server.close();
+    unavailable = true;
     server = await buildApp(options);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    unavailable = false;
     expect((await play()).json().job.id).toBe(job.id);
     available = true;
     await vi.waitFor(async () => expect(await read()).toMatchObject({ id: job.id, status: 'ready', libraryItemId: 'imported-item' }));

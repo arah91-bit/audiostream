@@ -1,4 +1,3 @@
-import { SavedStore } from '../db/saved-store.js';
 import { searchSelection, indexerPriorities } from '../db/indexer-priorities.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
@@ -59,49 +58,8 @@ export function registerOwnerRoutes(app: FastifyInstance, ownerAccess: OwnerAcce
       ON CONFLICT(route,indexer_id) DO UPDATE SET priority=excluded.priority`).run(body.route,body.id,body.priority);
     return { ok: true };
   });
-  const saved = new SavedStore(db);
-  let lastQueueCheck = -Infinity;
-  async function reconcileImports() {
-    if (Date.now() - lastQueueCheck < 30000) return;
-    lastQueueCheck = Date.now();
-    const config = settings();
-    if (!config.absUrl || !config.absLibraryId || !config.absApiKey) return;
-    const rows = db.prepare(`
-      SELECT user_id, book_id, grab_job_id, json_extract(grab_job_json,'$.asins[0]') AS asin
-      FROM saved_books WHERE json_valid(grab_job_json)
-        AND json_extract(grab_job_json,'$.status')='processing'
-    `).all();
-    for (const row of rows) {
-      if (typeof row.asin !== 'string' || !/^[A-Z0-9]{10}$/i.test(row.asin)) continue;
-      const url = new URL(config.absUrl.replace(/\/$/, '') + '/api/libraries/' +
-        encodeURIComponent(config.absLibraryId) + '/search');
-      url.searchParams.set('q', row.asin);
-      try {
-        const response = await fetch(url, {headers:{Authorization:'Bearer '+config.absApiKey},
-          redirect:'error', signal:AbortSignal.timeout(3000)});
-        if (!response.ok) continue;
-        const result = await response.json() as {book?: {libraryItem?: {
-          id:string; media?:{metadata?:{asin?:string}; duration?:number}
-        }}[]};
-        const matches = result.book?.map(hit => hit.libraryItem).filter(item =>
-          item?.media?.metadata?.asin?.toUpperCase() === String(row.asin).toUpperCase() &&
-          Number(item?.media?.duration) > 0);
-        if (matches?.length !== 1 || !matches[0]?.id) continue;
-        const user = String(row.user_id);
-        const entry = saved.get(user, String(row.book_id));
-        const job = entry?.unstartedGrab;
-        if (entry && job?.id === row.grab_job_id && job.status === 'processing') {
-          saved.updateGrab(user, entry.book, {...job, status:'ready', progress:100,
-            libraryItemId:matches[0].id, message:'Ready to play!'});
-        }
-      } catch (error) {
-        app.log.debug({error: error instanceof Error ? error.name : 'unknown'}, 'Acquisition queue lookup failed');
-      }
-    }
-  }
   app.get('/api/owner/activity', { preHandler }, async (_request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    await reconcileImports();
     const stats = db.prepare(`
       SELECT COUNT(DISTINCT user_id) AS listeners, COUNT(DISTINCT item_id) AS books
       FROM playback_changes WHERE changed_at >= ?

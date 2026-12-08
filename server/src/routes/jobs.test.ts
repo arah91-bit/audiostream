@@ -711,6 +711,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
 
     let status: 'processing' | 'available' = 'processing';
     let manifestAsin = 'B000000009';
+    let cast = ['Zoë Lee', 'Anne-Marie Park'];
     const spokarrStub = {
       createAndApproveRequest: vi.fn(async (asin: string) => ({
         id: 'req-sheep',
@@ -723,6 +724,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
         asin,
         title: "Sheepfarmer's Daughter",
         authors: ['Elizabeth Moon'],
+        narrators: ['Anne Marie Park', 'Zoe Lee'],
         request: {
           id: 'req-sheep',
           asin,
@@ -738,7 +740,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     const triggerScan = vi.fn(async () => true);
     const findItemByAsinOrTitle = vi.fn(async () => 'abs-early-item-1');
     const absStub = {
-      getAudioManifest: vi.fn(async (_token, id) => singleManifest(id, manifestAsin)),
+      getAudioManifest: vi.fn(async (_token, id) => ({ ...singleManifest(id, manifestAsin), narrators: cast })),
       triggerScan,
       findItemByAsinOrTitle,
     } as unknown as AbsClient;
@@ -786,6 +788,9 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
     await vi.waitFor(async () => {
       expect(await readJob()).toMatchObject({ status: 'ready', libraryItemId: 'abs-early-item-1' });
     });
+    cast = ['Zoe Lee', 'Another Reader'];
+    expect(await readJob()).toMatchObject({ status: 'processing', libraryItemId: null });
+    cast = ['Zoe Lee', 'Anne Marie Park'];
     manifestAsin = 'B000000009';
     expect(await readJob()).toMatchObject({ status: 'processing', libraryItemId: null });
 

@@ -88,6 +88,14 @@ function failedPartStatus(state?: string): boolean {
   return state === 'not_found' || state === 'failed' || state === 'declined';
 }
 
+function castMatches(expected: string[], actual: string[]): boolean {
+  const sortedNames = (names: string[]) => names.map(normalizeKey).filter(Boolean).sort();
+  const required = sortedNames(expected);
+  if (!required.length) return true;
+  const credited = sortedNames(actual);
+  return required.length === credited.length && required.every((name, i) => name === credited[i]);
+}
+
 function completeTimeline(playback: PlaybackSession, books: RemoteBook[], requireChapters = true): boolean {
   const { tracks, chapters, duration } = playback;
   if (!Number.isFinite(duration) || duration <= 0 || !tracks.length || (requireChapters && !chapters.length)) return false;
@@ -500,19 +508,23 @@ export class GrabOrchestrator {
       return null;
     }
 
+    // An existing remote request only needs polling. Its first lookup can fail
+    // during service startup just as any later poll can.
+    if (resumeRemote) {
+      await this.runJob(entry, false);
+      return null;
+    }
+
     const snapshot = await this.inspectRemoteGrabState({
       jobId: entry.job.id, fallbackTitle: entry.job.title, asins: entry.job.asins,
       fallbackAuthors: entry.authors, absToken: entry.absToken,
     });
     if (!current() || this.manual?.scope() !== scope) return null;
-    if (snapshot && (snapshot.job.status !== 'failed' || resumeRemote)) {
+    if (snapshot && snapshot.job.status !== 'failed') {
       entry.tracking = snapshot.tracking;
       entry.authors = snapshot.authors;
-      if (snapshot.job.status === 'failed') await this.reportFailure(entry, snapshot.job);
-      else {
-        this.emit(entry, snapshot.job);
-        if (snapshot.job.status !== 'ready') await this.runJob(entry, false);
-      }
+      this.emit(entry, snapshot.job);
+      if (snapshot.job.status !== 'ready') await this.runJob(entry, false);
     } else {
       await this.runJob(entry, true);
     }
@@ -527,8 +539,17 @@ export class GrabOrchestrator {
 
   async restorePersonalGrab(job: GrabJob, absToken?: string): Promise<GrabJob | null> {
     if (!isPersonalGrab(job.id) || job.id !== personalGrabId(job)) return null;
-    if (job.status === 'failed') return job;
     const scope = this.personal?.scope();
+    if (job.status === 'failed') {
+      if (!absToken || !scope) return job;
+      const prior = this.personalFallback(job.id, scope);
+      if (prior?.alternate_route !== 'spokarr' || prior.alternate_scope !== this.manual?.scope()) return job;
+      const snapshot = await this.inspectRemoteGrabState({
+        jobId: job.id, fallbackTitle: job.title, fallbackAuthors: [], asins: job.asins,
+        absToken, tracking: { triggeredScan: true },
+      }).catch(() => null);
+      return snapshot?.job.status === 'ready' ? snapshot.job : job;
+    }
     if (!scope || !this.personal?.canResume(job.id, scope)) {
       return { ...job, status: 'processing', libraryItemId: null, message: 'Local audiobook import is unavailable.' };
     }
@@ -948,7 +969,7 @@ export class GrabOrchestrator {
         !grab ||
         (grab.status === 'failed' &&
           grab.message !== LEGACY_GRAB_TIMEOUT_MESSAGE &&
-          item.recordingRequest !== undefined)
+          item.recordingRequest !== undefined && !isPersonalGrab(grab.id))
       ) {
         continue;
       }
@@ -1054,7 +1075,6 @@ export class GrabOrchestrator {
         );
         if (itemId) {
           const manifest = await this.abs.getAudioManifest(absToken, itemId).catch(() => null);
-          const narrators = (bookInfo.narrators ?? []).map(normalizeKey).filter(Boolean);
           const playback = manifest?.session;
           const runtime = (bookInfo.minutes ?? 0) * 60;
           const exactIdentity = manifest?.asin ? manifest.asin.toUpperCase() === primaryAsin :
@@ -1062,7 +1082,7 @@ export class GrabOrchestrator {
             normalizeKey(stripReleaseNoise(playback.title)) === normalizeKey(stripReleaseNoise(title)) &&
             (!authors.length || authors.every((author) => playback.authors?.some((name) => normalizeKey(name) === normalizeKey(author))));
           if (manifest?.id === itemId && playback && exactIdentity &&
-              (!narrators.length || normalizeKey(playback.narratorName ?? '') === narrators.join('')) &&
+              castMatches(bookInfo.narrators ?? [], manifest.narrators ?? []) &&
               (!runtime || playback.duration <= runtime + Math.max(60, runtime * 0.03)) &&
               completeTimeline(playback, [bookInfo], false)) {
             return snapshot('ready', 100, 'Ready to play!', itemId);
