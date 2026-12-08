@@ -117,7 +117,7 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
     await user.click(screen.getByRole('button', { name: /Import & Play/i }));
     expect(onGrabEdition).toHaveBeenCalledWith(
       'The Way of Kings',
-      book.editions[1]
+      book.editions[1], true
     );
   });
 

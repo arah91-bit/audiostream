@@ -184,10 +184,10 @@ export const api = {
     jsonFetch<GenreCatalogResponse>(
       `/api/genres/${encodeURIComponent(name)}`
     ),
-  startGrab: (title: string, asins: string[], book?: CatalogBook, source?: GrabJob['source'], play = true) =>
-    jsonFetch<{ job: GrabJob }>('/api/jobs/grab', {
+  startGrab: (title: string, asins: string[], book?: CatalogBook, source?: GrabJob['source'], play = true, allowLanguageFallback = false) =>
+    jsonFetch<{ job: GrabJob; resolvedBook?: CatalogBook }>('/api/jobs/grab', {
       method: 'POST',
-      body: JSON.stringify({ title, asins, ...(!play ? { play } : {}), ...(book ? { book } : {}), ...(source ? { source } : {}) }),
+      body: JSON.stringify({ title, asins, allowLanguageFallback, ...(!play ? { play } : {}), ...(book ? { book } : {}), ...(source ? { source } : {}) }),
     }),
   getJob: (jobId: string) =>
     jsonFetch<{ job: GrabJob }>(`/api/jobs/${encodeURIComponent(jobId)}`),

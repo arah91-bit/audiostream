@@ -43,6 +43,7 @@ import { registerOwnerRoutes } from './routes/owner.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBookmarkRoutes } from './routes/bookmarks.js';
 import { registerBrowseRoutes } from './routes/browse.js';
+import { languageAlternatives } from './services/language-alternatives.js';
 import { registerJobRoutes } from './routes/jobs.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { registerPlayerRoutes } from './routes/player.js';
@@ -288,15 +289,16 @@ export async function buildApp(
   registerOwnerRoutes(app, ownerAccess, requireOwner, db, absSettings);
   registerGroupingCorrectionRoutes(app, requireOwner, groupingCorrections, abs, spokarr, optionalCatalogs,
     () => configuration.snapshot().absApiKey ?? '');
+  const searchRecordings = async (title: string) => {
+    const [spokarrItems, additional] = await Promise.all([
+      spokarr.search(title, 50).catch(() => []),
+      searchOptionalCatalogs(optionalCatalogs, title),
+    ]);
+    return [...spokarrDiscoveryCandidates(spokarrItems), ...additional];
+  };
   registerRecordingRequestRoutes(
     app, recordingRequests, config, requireOwner, orchestrator,
-    async (title) => {
-      const [spokarrItems, additional] = await Promise.all([
-        spokarr.search(title, 50).catch(() => []),
-        searchOptionalCatalogs(optionalCatalogs, title),
-      ]);
-      return [...spokarrDiscoveryCandidates(spokarrItems), ...additional];
-    },
+    searchRecordings,
     () => configuration.snapshot().absApiKey ?? '',
   );
   registerOwnerConfigurationRoutes(app, configuration, requireOwner);
@@ -305,7 +307,8 @@ export async function buildApp(
   registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active(),
     new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections, () => configuration.snapshot().seriesMetadataSources);
   registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active(), groupingCorrections);
-  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, hardcover);
+  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, hardcover,
+    (original, id, ready) => languageAlternatives(original, qualityProfiles.forRoute(id), searchRecordings, ready));
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
   registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress, db);
   registerPreferencesRoutes(app, preferencesStore, config);

@@ -102,6 +102,7 @@ function candidates(
       libraryItemId: null,
     };
     return [{
+      workAliases: rows(work.matchingTitles).map(row => text(row.title)),
       language,
       book: {
         id: `hardcover::${workId}::${language ?? 'und'}`,
@@ -211,13 +212,14 @@ export class HardcoverClient {
     const lookups = matches.map((_, index) => `
       work${index}: books_by_pk(id: $id${index}) {
         id title subtitle
+        matchingTitles: editions(where: {title: {_eq: $lookupTitle}}, limit: 1) { title }
         editions(where: {reading_format_id: {_eq: ${audiobookFormat}}}, order_by: {id: asc}, limit: ${maxEditions}) {
           id title reading_format_id edition_format audio_seconds asin release_date
           language { code2 }
           contributions(limit: 25) { contribution author { name } }
         }
       }`).join('\n');
-    const detail = await this.request(token, `query AudioEditions(${parameters}) { ${lookups} }`, variables, signal);
+    const detail = await this.request(token, `query AudioEditions($lookupTitle: String!, ${parameters}) { ${lookups} }`, { ...variables, lookupTitle: title }, signal);
     return matches.flatMap(([id, authors], index) => {
       const work = detail[`work${index}`];
       return isObject(work) ? candidates(id, authors, work) : [];

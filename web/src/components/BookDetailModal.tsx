@@ -52,7 +52,7 @@ interface Props {
   onClose: () => void;
   launcher?: HTMLButtonElement;
   onPlayLibraryItem: (itemId: string) => void;
-  onGrabEdition: (title: string, edition: Edition) => void;
+  onGrabEdition: (title: string, edition: Edition, explicit?: boolean) => void;
   onSelectEdition?: () => void;
   onImportAndSave?: (title: string, edition: Edition) => void;
   onSelectAuthor?: (authorName: string) => void;
@@ -162,6 +162,7 @@ export function BookDetailModal({
   const editions = initialEdition && initialEditionIndex === -1
     ? [initialEdition, ...bookEditions]
     : bookEditions;
+  const [explicitEdition, setExplicitEdition] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(Math.max(0, initialEditionIndex));
   const [progressBusy, setProgressBusy] = useState<'finish' | 'reset' | null>(
     null
@@ -192,7 +193,8 @@ export function BookDetailModal({
     if (resolvedItemId) {
       onPlayLibraryItem(resolvedItemId);
     } else if (canImport) {
-      onGrabEdition(book.title, selected);
+      if (explicitEdition) onGrabEdition(book.title, selected, true);
+      else onGrabEdition(book.title, selected);
     }
   }
 
@@ -533,6 +535,7 @@ export function BookDetailModal({
                     type="button"
                     onClick={() => {
                       if (idx !== selectedIdx) onSelectEdition?.();
+                      setExplicitEdition(true);
                       setSelectedIdx(idx);
                     }}
                     className={`w-full text-left rounded-xl p-3 border transition cursor-pointer ${

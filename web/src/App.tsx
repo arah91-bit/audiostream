@@ -14,6 +14,7 @@ import {
 import {
   applyReadyGrabToBook,
   getEditionLibraryItemId,
+  isSameEdition,
   grabMatchesEdition,
   isAudiobookshelfAdmin,
   parseSeriesLabel,
@@ -1339,7 +1340,7 @@ function ListenerApp({
 
   function handlePlayQueueItem(
     item: PlayQueueItem,
-    options?: { expandPlayer?: boolean; libraryItemId?: string }
+    options?: { expandPlayer?: boolean; libraryItemId?: string; explicitEdition?: boolean }
   ) {
     setQueue((prev) => prev.filter((q) => q.book.id !== item.book.id));
     void api.removeFromQueue(item.book.id, true).catch(() => {});
@@ -1377,6 +1378,7 @@ function ListenerApp({
     void handleGrabEdition(item.book.title, item.edition, item.book, {
       playOnReady: options?.expandPlayer !== false,
       background: options?.expandPlayer === false,
+      explicitEdition: options?.explicitEdition,
       expandPlayer: options?.expandPlayer,
     });
   }
@@ -1675,6 +1677,7 @@ function ListenerApp({
     if (dismissedGrabsRef.current.get(book.id) === job.id) return;
     const now = Date.now();
     const savedBookForGrab = (candidate: CatalogBook) => {
+      if (grabMatchesEdition(job, book.defaultEdition) && !grabMatchesEdition(job, candidate.defaultEdition)) return applyReadyGrabToBook(book, job);
       const selected = job.source && (candidate.editions.find((edition) => grabMatchesEdition(job, edition)) ??
         book.editions.find((edition) => grabMatchesEdition(job, edition)));
       return applyReadyGrabToBook(selected ? { ...candidate, defaultEdition: selected } : candidate, job);
@@ -1883,6 +1886,7 @@ function ListenerApp({
     options?: {
       playOnReady?: boolean;
       background?: boolean;
+      explicitEdition?: boolean;
       expandPlayer?: boolean;
     }
   ) {
@@ -1908,13 +1912,16 @@ function ListenerApp({
     if (!background) grabIntent.current = null;
     const intent = beginGrabIntent(targetBook, !background && options?.playOnReady !== false);
     try {
-      const { job } = await api.startGrab(title, edition.asins, targetBook, source);
+      const allowFallback = !options?.explicitEdition && options?.playOnReady !== false && isSameEdition(edition, targetBook.defaultEdition);
+      const { job, resolvedBook } = await api.startGrab(title, edition.asins, targetBook, source, true, allowFallback);
+      const importingBook = resolvedBook ?? targetBook;
+      if (resolvedBook) setBookDetail(current => current?.book.id === targetBook.id ? { ...current, book: resolvedBook } : current);
       dismissedGrabsRef.current.delete(targetBook.id);
       const waiting = Boolean(intent && grabIntent.current === intent);
       const showProgress = !background && (waiting || (!intent && selectedBookRef.current?.id === targetBook.id));
       if (showProgress) setActiveGrab(job);
-      upsertSavedGrab(targetBook, job);
-      attachGrabEventSource(job, targetBook, {
+      upsertSavedGrab(importingBook, job);
+      attachGrabEventSource(job, importingBook, {
         ...options, intent, background: !showProgress,
       });
     } catch (err) {
@@ -2337,11 +2344,11 @@ function ListenerApp({
               void playLibraryItem(id, selectedBook);
             }
           }}
-          onGrabEdition={(title, ed) => {
+          onGrabEdition={(title, ed, explicit) => {
             if (selectedQueueItem) {
-              handlePlayQueueItem({ ...selectedQueueItem, edition: ed });
+              handlePlayQueueItem({ ...selectedQueueItem, edition: ed }, { explicitEdition: explicit });
             } else {
-              void handleGrabEdition(title, ed, selectedBook);
+              void handleGrabEdition(title, ed, selectedBook, { explicitEdition: explicit });
             }
           }}
           onImportAndSave={(title, ed) => {

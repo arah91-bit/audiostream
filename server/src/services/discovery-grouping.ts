@@ -10,6 +10,7 @@ import {
 
 /** Each adapter supplies a library copy or verified catalog editions. */
 export interface DiscoveryCandidate {
+  workAliases?: string[];
   book: CatalogBook;
   language?: string | null;
   /** Original source title when the adapter has removed release labels. */

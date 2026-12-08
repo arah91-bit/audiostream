@@ -1,5 +1,7 @@
+import type { DiscoveryCandidate } from '../services/discovery-grouping.js';
+import { personalGrabId } from '../services/personal-grab.js';
 import type { HardcoverClient } from '../clients/hardcover.js';
-import { isWorkRecording } from '@audiostream/shared';
+import { grabMatchesEdition, isWorkRecording } from '@audiostream/shared';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { CatalogBook, Edition, GrabJob } from '@audiostream/shared';
@@ -80,10 +82,11 @@ export function registerJobRoutes(
   recordingRequests: RecordingRequests,
   audiobookDb: AudiobookDbClient,
   hardcover: HardcoverClient,
+  alternatives: (candidate: DiscoveryCandidate, id: string, alreadyReady: (edition: Edition) => boolean) => Promise<DiscoveryCandidate[]>,
 ): void {
   const requireAuth = makeAuthGuard(config);
 
-  app.post<{ Body: { title?: string; asins?: string[]; book?: CatalogBook; source?: GrabJob['source']; play?: boolean } }>(
+  app.post<{ Body: { title?: string; asins?: string[]; book?: CatalogBook; source?: GrabJob['source']; play?: boolean; allowLanguageFallback?: boolean } }>(
     '/api/jobs/grab',
     { preHandler: requireAuth },
     async (request, reply) => {
@@ -129,11 +132,20 @@ export function registerJobRoutes(
       const workTitle = request.body?.book?.title;
       const query = external?.provider === 'hardcover' && typeof workTitle === 'string' && workTitle.length <= 256 ? workTitle : title;
       const identity = { asins, source };
+      const defaultEdition = request.body?.book?.defaultEdition;
+      const matchesDefault = source
+        ? Array.isArray(defaultEdition?.sources) && defaultEdition.sources.some(entry =>
+          entry?.provider === source.provider && entry.recordingId === source.recordingId &&
+          (!isWorkRecording(source) || (isWorkRecording(entry) && entry.workId === source.workId)))
+        : Array.isArray(defaultEdition?.asins) && defaultEdition.asins.length === asins.length &&
+          defaultEdition.asins.every((asin, index) => asin === asins[index]);
+      const allowFallback = request.body.allowLanguageFallback === true ||
+        (request.body.allowLanguageFallback === undefined && matchesDefault);
       const localRecordingKnown = orchestrator.hasPersonalRecording(identity);
-      const needsAsinEvidence = source === undefined && !localRecordingKnown &&
+      const needsAsinEvidence = source === undefined && (!localRecordingKnown || allowFallback) &&
         (orchestrator.canAcquirePersonal(identity) || orchestrator.canAcquirePublicTorbox() ||
           orchestrator.canAcquireTorbox());
-      const verified = external && !localRecordingKnown
+      const verified = external && (!localRecordingKnown || allowFallback)
         ? (await catalog.search(query).catch(() => [])).find(({ book }) =>
           book.defaultEdition.sources?.some((entry) => isWorkRecording(entry) && entry.provider === external.provider &&
             entry.workId === external.workId && entry.recordingId === external.recordingId)) ?? null
@@ -150,7 +162,7 @@ export function registerJobRoutes(
       // Preserve the listener's existing Saved card. Acquisition and recording
       // request identity always come from the validated selection and server evidence.
       const savedId = request.body?.book?.id;
-      const savedBook = typeof savedId === 'string' && savedId.trim() && savedId.length <= 500
+      let savedBook = typeof savedId === 'string' && savedId.trim() && savedId.length <= 500
         ? { ...targetBook, id: savedId } : targetBook;
       const userId = request.session!.user.id;
       const absToken = request.session!.absToken;
@@ -163,6 +175,26 @@ export function registerJobRoutes(
         },
         onStart: (started) => recordingRequests.startGrab(userId, savedBook, started),
       });
+      let resolvedBook: CatalogBook | undefined;
+      if (!job && verified && unavailableReason && allowFallback) {
+        const seen = new Set<string>([JSON.stringify(source ?? asins)]);
+        const ready = savedStore.list(userId).flatMap(item => item.unstartedGrab?.status === 'ready' && item.unstartedGrab.libraryItemId ? [item.unstartedGrab] : []);
+        for (const candidate of await alternatives(verified, personalGrabId(identity), edition => ready.some(job => grabMatchesEdition(job, edition)))) {
+          const edition = candidate.book.defaultEdition;
+          const alternateSource = edition.asins.length ? undefined : edition.sources?.find(s => isWorkRecording(s) || s.provider === 'librivox');
+          const key = JSON.stringify(alternateSource ?? edition.asins);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const replacement = { ...candidate.book, id: savedBook.id, defaultEdition: edition, editions: [edition, ...candidate.book.editions.filter(e => e.primaryAsin !== edition.primaryAsin)] };
+          job = await orchestrator.startRecording(edition.title, edition.asins, alternateSource, candidate, {
+            absToken, onStart: started => recordingRequests.startGrab(userId, replacement, started),
+          });
+          if (job) {
+            resolvedBook = savedBook = replacement;
+            break;
+          }
+        }
+      }
       if (!job) {
         const key = createHash('sha256').update(JSON.stringify(source ?? asins)).digest('hex');
         job = {
@@ -176,7 +208,7 @@ export function registerJobRoutes(
       } else {
         bindSavedGrabUpdates(orchestrator, savedStore, userId, savedBook, job.id, absToken);
       }
-      return { job };
+      return { job, ...(resolvedBook && { resolvedBook }) };
     }
   );
 
