@@ -1,6 +1,6 @@
 # Self-host AudioStream with Docker
 
-Set up the published **AudioStream Web v0.1.1**, sign in, and play a book from your library. The screenshots show a clean installation connected to test services.
+Set up the published **AudioStream Web v0.2.0**, sign in, and play a book from your library. The screenshots show a clean installation connected to test services.
 
 - [Install and play your first book](#install-and-play-your-first-book)
 - [Choose a Docker network and enable HTTPS](networking.md)

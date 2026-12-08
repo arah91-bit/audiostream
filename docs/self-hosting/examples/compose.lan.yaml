@@ -1,6 +1,6 @@
 services:
   audiostream:
-    image: ghcr.io/arah91-bit/audiostream:v0.1.1
+    image: ghcr.io/arah91-bit/audiostream:v0.2.0
     ports:
       - "${AUDIOSTREAM_PORT:-5058}:5058"
     volumes:
