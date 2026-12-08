@@ -122,7 +122,7 @@ it.each([
         return Response.json({ success: true, data: { torrent_id: 32, hash: release.infoHash.toUpperCase() } });
       }
       expect(url.pathname).toBe('/v1/api/torrents/mylist');
-      const entry = { id: 32, name: release.title, hash: release.infoHash.toUpperCase(), download_finished: finishTorrent,
+      const entry = { id: 32, name: release.title, hash: "a".repeat(40), alternative_hashes: [release.infoHash.toUpperCase()], download_finished: finishTorrent,
         progress: finishTorrent ? 1 : 0.5, files: [{ id: 1, size: audio.length, name: 'Book.mp3' }] };
       return Response.json({ success: true, data: url.searchParams.has('id') ? entry : additions ? [entry] : [] });
     }

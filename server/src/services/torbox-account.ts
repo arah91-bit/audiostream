@@ -45,6 +45,11 @@ function matchesHash(input: unknown, approvedHash: string): boolean {
   return typeof input === 'string' && input.toLowerCase() === approvedHash;
 }
 
+function identifiesTorrent(row: Record<string, unknown>, hash: string): boolean {
+  return matchesHash(row.hash, hash) || (Array.isArray(row.alternative_hashes) &&
+    row.alternative_hashes.some(value => matchesHash(value, hash)));
+}
+
 function torrent(input: unknown): AccountTorrent | null {
   const row = object(input);
   if (!row || !number(row.id) || typeof row.name !== 'string' || !row.name.trim() ||
@@ -256,6 +261,7 @@ interface PublicPlan {
   edition: Edition;
   torrentId?: number;
   queued?: boolean;
+  verifyNarrators?: boolean;
 }
 
 export type PublicTorboxLookup = 'matched' | 'missing' | 'unavailable';
@@ -313,7 +319,14 @@ export class TorboxPublic {
     if (!permitted(0)) return 'missing';
     const { releases, hasRejectedRows } = await new PublicProwlarr(this.settings(), this.stop.signal).search(query, permitted);
     const profile = this.qualityProfile?.(id);
-    const matching = releases.filter(row => matches(row.title, book, edition) && releaseLanguageAllowed(profile,row.title,edition.title,edition.language));
+    const credited = releases.filter(row => matches(row.title, book, edition) && releaseLanguageAllowed(profile,row.title,edition.title,edition.language));
+    // A title-and-author-only listing can be verified from the audio before publication.
+    const matching = credited.length ? credited : releases.filter(row => {
+      const fields = row.title.split(/\s+[-–—|]\s+/).map(words);
+      return fields.length === 2 && fields[0] === words(edition.title) && book.authors.length === 1 &&
+        fields[1] === words(book.authors[0]) && !partial.test(fields[0]) && !edition.isGraphicAudio &&
+        releaseLanguageAllowed(profile, row.title, edition.title, edition.language);
+    });
     const priorities = indexerPriorities(this.db, 'public');
     const compare = (a: PublicRelease, b: PublicRelease) => (profile
       ? compareQuality(labeledReleaseQuality(a.title), labeledReleaseQuality(b.title), profile) : 0) || priorities(a.indexerId) - priorities(b.indexerId);
@@ -322,7 +335,7 @@ export class TorboxPublic {
     if (scope !== this.scope() || (runnerUp && compare(release, runnerUp) === 0)) return 'unavailable';
     if (!release) return hasRejectedRows ? 'unavailable' : 'missing';
     const plan: PublicPlan = {
-      release, edition,
+      release, edition, verifyNarrators: !credited.length,
       metadata: { title: edition.title, authors: book.authors, narrators: edition.narrators,
         publisher: edition.publisher, asin: edition.asins.length === 1 ? edition.asins[0] : undefined },
     };
@@ -362,7 +375,7 @@ export class TorboxPublic {
 
   private async activeTorrent(token: string, hash: string, signal: AbortSignal): Promise<number | null> {
     const previous = (await this.client.list(token, signal, true)).map(object).filter((entry) =>
-      entry && matchesHash(entry.hash, hash) && number(entry.id));
+      entry && identifiesTorrent(entry, hash) && number(entry.id));
     if (previous.length > 1) throw new Error('The public torrent has ambiguous account entries.');
     const found = previous[0];
     if (found && number(found.id)) return found.id;
@@ -380,7 +393,7 @@ export class TorboxPublic {
       throw error;
     }
     if (number(added?.queued_id) || added?.queued === true) return null;
-    if (!added || !matchesHash(added.hash, hash) || !number(added.torrent_id)) {
+    if (!added || !identifiesTorrent(added, hash) || !number(added.torrent_id)) {
       throw new Error('TorBox did not confirm the selected public torrent.');
     }
     return added.torrent_id;
@@ -441,7 +454,7 @@ export class TorboxPublic {
           await delay(this.pollIntervalMs, undefined, { signal });
           continue;
         }
-        if (!raw || raw.id !== torrentId || !matchesHash(raw.hash, release.hash)) {
+        if (!raw || raw.id !== torrentId || !identifiesTorrent(raw, release.hash)) {
           throw new Error('TorBox did not return the selected public torrent.');
         }
         consecutiveLookupFailures = 0;
@@ -451,6 +464,7 @@ export class TorboxPublic {
           if (!files) throw new AcquisitionError('The public torrent did not provide a complete audiobook.');
           waitingForTorrent = false;
           const recording: StagedRecording = {
+            verifyNarrators: plan.verifyNarrators,
             minutes: edition.minutes,
             metadata,
             files: files.map(({ id, bytes, extension }) => ({

@@ -32,6 +32,7 @@ export interface StagedAudioFile {
 }
 
 export interface StagedRecording {
+  verifyNarrators?: boolean;
   files: StagedAudioFile[];
   minutes: number | null;
   metadata: {
@@ -191,7 +192,7 @@ export class StagedAudioPublisher {
         const file = `${String(number).padStart(6, '0')}${source.extension}`;
         update({ status: 'downloading', progress: Math.floor(100 * index / recording.files.length),
           message: `Downloading audio file ${number} of ${recording.files.length}…` });
-        const { duration, chapters } = await this.transfer(source, draft, file, number);
+        const { duration, chapters } = await this.transfer(source, draft, file, number, recording.verifyNarrators ? recording.metadata.narrators : undefined);
         publication.tracks.push({ file, duration });
         for (const chapter of chapters.length ? chapters : [{ title: `Part ${number}`, start: 0, end: duration }]) {
           publication.chapters.push({
@@ -221,7 +222,7 @@ export class StagedAudioPublisher {
     });
   }
 
-  private async transfer(source: StagedAudioFile, draft: string, file: string, number: number) {
+  private async transfer(source: StagedAudioFile, draft: string, file: string, number: number, narrators?: string[]) {
     const signal = AbortSignal.any([this.stop.signal, AbortSignal.timeout(30 * 60_000)]);
     if (!Number.isSafeInteger(source.bytes) || source.bytes <= 0 || source.bytes > 8 * 1024 ** 3) {
       throw new Error('Invalid audio file size.');
@@ -247,13 +248,20 @@ export class StagedAudioPublisher {
     const probe = ['-v', 'error', '-protocol_whitelist', 'file', '-of', 'json'];
     const demuxer = demuxers[source.extension];
     const { stdout } = await run('ffprobe', [
-      ...probe, '-f', demuxer, '-show_chapters', '-show_entries', 'format=duration:stream=index:stream_disposition=attached_pic', input,
+      ...probe, '-f', demuxer, '-show_chapters', '-show_entries', 'format=duration:format_tags=narrator,performer,composer,artist:stream=index:stream_disposition=attached_pic', input,
     ], { signal });
     const media = JSON.parse(stdout) as {
-      format: { duration: string };
+      format: { duration: string; tags?: Record<string, string> };
       streams?: { index: number; disposition?: {attached_pic?: number} }[];
       chapters?: { start_time: string; end_time: string; tags?: { title?: string } }[];
     };
+    if (narrators) {
+      const normalize = (value: string) => value.normalize('NFKC').trim().toLowerCase();
+      const credits = Object.values(media.format.tags ?? {}).flatMap(value => value.split(/[;,]/).map(normalize));
+      if (!narrators.length || !narrators.every(name => credits.includes(normalize(name)))) {
+        throw new AcquisitionError('The release omits the narrator and its audio credits do not confirm the selected recording.');
+      }
+    }
     const artwork = media.streams?.find(stream => stream.disposition?.attached_pic === 1);
     if (artwork && !await stat(path.join(draft, 'cover.jpg')).catch(absent)) {
       const coverPath = path.join(draft, 'cover.jpg');
