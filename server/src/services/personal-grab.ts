@@ -120,6 +120,34 @@ export class PersonalGrab {
     return Boolean(this.get(id, scope));
   }
 
+  async recoverCompleted(id: string, scope: string, update: Update): Promise<string | null> {
+    const row = this.get(id, scope);
+    if (!row || row.protocol || row.rejected_releases === '[]' || !searchSelection(this.db, 'personal')(0)) return null;
+    const settings = this.settings();
+    const recording = JSON.parse(row.recording) as LocalRecording;
+    for (const route of this.configuredRoutes(settings)) {
+      const routeScope = this.routeScope(settings, route);
+      // The first download is tagged with the job, installation and downloader identities.
+      const marker = 'audiostream-' + digest(JSON.stringify([id, scope, routeScope])).slice(0, 32);
+      const downloader = route.create(settings, route.config, this.stop.signal);
+      try {
+        const remoteId = await downloader.find(marker);
+        if (!remoteId) continue;
+        const files = (await downloader.inspect(remoteId))?.files;
+        if (!files?.length) continue;
+        const item = await this.publishers.get(route.protocol)!.acquire(id, async () =>
+          ({ ...recording, verifyNarrators: true, files }), update);
+        this.db.prepare('UPDATE personal_grabs SET protocol=?,route_scope=?,remote_id=?,verify_narrators=1 WHERE job_id=? AND scope=?')
+          .run(route.protocol, routeScope, remoteId, id, scope);
+        return item;
+      } catch {
+        // An inaccessible or incompatible old download must not interrupt the active alternative.
+        this.stop.signal.throwIfAborted();
+      }
+    }
+    return null;
+  }
+
   async verify(id: string, scope: string, itemId: string, token: string): Promise<boolean> {
     const row = this.get(id, scope);
     if (!row?.protocol) return false;

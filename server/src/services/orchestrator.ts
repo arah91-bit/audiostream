@@ -452,6 +452,11 @@ export class GrabOrchestrator {
       return item;
     };
     if (fallback?.alternate_scope) {
+      const recovered = await this.personal?.recoverCompleted(job.id, scope, update);
+      if (recovered && current()) {
+        this.db!.prepare('UPDATE personal_grab_fallbacks SET alternate_route=NULL, alternate_scope=NULL WHERE job_id=? AND scope=?').run(job.id, scope);
+        return recovered;
+      }
       if (!resumeRemote) {
         const item = await tryPublishedWork();
         if (item) return item;
