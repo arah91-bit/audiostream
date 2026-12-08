@@ -57,6 +57,13 @@ function absent(error: NodeJS.ErrnoException): null {
   throw error;
 }
 
+export function matchesCatalogRuntime(seconds: number, minutes: number): boolean {
+  const expected = minutes * 60;
+  const tolerance = Math.min(180, Math.max(60, expected * 0.01));
+  return Number.isFinite(seconds) && seconds > 0 && Number.isFinite(expected) && expected > 0 &&
+    Math.abs(seconds - expected) <= tolerance;
+}
+
 export class StagedAudioPublisher {
   private readonly stop = new AbortController();
   private readonly pending = new Map<string, Promise<string>>();
@@ -194,7 +201,7 @@ export class StagedAudioPublisher {
         }
         offset += duration;
       }
-      if (recording.minutes !== null && Math.abs(offset - recording.minutes * 60) > 60) {
+      if (recording.minutes !== null && !matchesCatalogRuntime(offset, recording.minutes)) {
         throw new Error('The audio duration does not match the selected recording.');
       }
       update({ status: 'processing', progress: 100, message: 'Publishing the verified recording…' });
