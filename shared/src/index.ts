@@ -348,7 +348,7 @@ export interface HomeRow {
 
 export interface HomeFeed {
   continueListening: LibraryItem[];
-  recommendationRows: HomeRow[];
+  listeningHistory: LibraryItem[];
   discoverRows: HomeRow[];
 }
 

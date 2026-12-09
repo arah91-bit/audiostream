@@ -2185,13 +2185,16 @@ function ListenerApp({
                   </section>
                 )}
 
-                {otherListening.length > 0 && (
-                  <section>
+                {[
+                  { title: 'In Progress', items: otherListening },
+                  { title: 'Listening History', items: home?.listeningHistory ?? [] },
+                ].map(({ title, items }) => items.length > 0 && (
+                  <section key={title} aria-label={title}>
                     <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
-                      In Progress
+                      {title}
                     </h2>
                     <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-                      {otherListening.map((item) => (
+                      {items.map((item) => (
                         <LibraryCard
                           key={item.id}
                           item={item}
@@ -2204,17 +2207,6 @@ function ListenerApp({
                       ))}
                     </div>
                   </section>
-                )}
-
-                {home?.recommendationRows?.map((row) => (
-                  <CatalogShelf
-                    key={row.id}
-                    title={row.title}
-                    items={row.items}
-                    onSelectBook={setSelectedBook}
-                    onSelectAuthor={handleSelectAuthor}
-                    onSelectSeries={handleSelectSeries}
-                  />
                 ))}
 
                 {home?.discoverRows.map((row) => (

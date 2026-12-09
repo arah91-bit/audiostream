@@ -85,7 +85,7 @@ class Fixture(BaseHTTPRequestHandler):
 
         simple = {
             "/api/version": {"version": "test"},
-            "/api/home": {"continueListening": [], "discoverRows": []},
+            "/api/home": {"continueListening": [], "listeningHistory": [], "discoverRows": []},
             "/api/browse": {"categories": []},
             "/api/saved": {"items": list(JOBS.values())},
             "/api/queue": {"items": [], "overridden": False},

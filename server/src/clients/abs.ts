@@ -321,7 +321,7 @@ export class AbsClient {
 
   async getHomeShelves(token: string): Promise<{
     continueListening: LibraryItem[];
-    recentlyAdded: LibraryItem[];
+    progress: Map<string, AbsUserProgress>;
   }> {
     const [shelvesRes, progressMap] = await Promise.all([
       fetch(`${this.baseUrl}/api/libraries/${this.libraryId}/personalized`, {
@@ -340,14 +340,11 @@ export class AbsClient {
 
     const continueRaw =
       shelves.find((s) => s.id === 'continue-listening')?.entities ?? [];
-    const recentRaw =
-      shelves.find((s) => s.id === 'recently-added')?.entities ?? [];
-
     return {
       continueListening: continueRaw.map((item) =>
         mapAbsItem(item, progressMap)
       ),
-      recentlyAdded: recentRaw.map((item) => mapAbsItem(item, progressMap)),
+      progress: progressMap,
     };
   }
 
@@ -479,12 +476,12 @@ export class AbsClient {
     }
   }
 
-  async getItem(token: string, itemId: string): Promise<LibraryItem | null> {
+  async getItem(token: string, itemId: string, progress?: Map<string, AbsUserProgress>): Promise<LibraryItem | null> {
     const [res, progressMap] = await Promise.all([
       fetch(`${this.baseUrl}/api/items/${itemId}?expanded=1`, {
         headers: this.headers(token),
       }),
-      this.getMeProgress(token),
+      progress ?? this.getMeProgress(token),
     ]);
     if (!res.ok) return null;
     const raw = (await res.json()) as AbsRawItem;
