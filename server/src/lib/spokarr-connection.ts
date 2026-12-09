@@ -34,6 +34,7 @@ const healthClient = new SpokarrClient('', '', '', 5000);
 
 export const spokarrConnection: InstallationConnection = {
   name: 'spokarr',
+  optional: true,
   fields: ['spokarrUrl', 'spokarrAdminUser', 'spokarrAdminPass'],
   async check({ spokarrUrl, spokarrAdminUser, spokarrAdminPass }) {
     try {

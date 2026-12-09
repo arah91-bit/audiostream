@@ -68,7 +68,8 @@ export function OwnerSetup() {
       {session === 'anonymous' && (
         <form className="mt-5 space-y-5" onSubmit={claim}>
           <div className="space-y-3 text-[var(--text-secondary)]">
-            <p>Run this command on the Docker host to generate a one-time owner code that lasts 10 minutes.</p>
+            <p>For a new installation, open the AudioStream container in Docker Desktop. In Files, open /app/data/first-run-code.txt and copy the code. It lasts 10 minutes. Restart the container to renew an unused first-run code.</p>
+            <p>For terminal setup or owner recovery, generate a fresh code on the Docker host.</p>
             <pre className="whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-sm text-[var(--text-primary)]"><code>{issueCodeCommand}</code></pre>
           </div>
           <div className="flex flex-col gap-2">

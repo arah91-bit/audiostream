@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { OwnerAccess } from '../lib/owner-access.js';
 import { buildApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
@@ -41,6 +42,25 @@ function claim(code: string) {
 function session(headers: Record<string, string>) {
   return app.inject({ url: '/api/owner/session', headers });
 }
+
+it('renews the private first-run code until claimed and preserves owner access across restarts', async () => {
+  const path = join(directory, 'first-run-code.txt');
+  const owner = new OwnerAccess(config.dbPath);
+  try {
+    owner.prepareFirstRunFile(path);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    const first = readFileSync(path, 'utf8').trim();
+    owner.prepareFirstRunFile(path);
+    expect((await claim(first)).statusCode).toBe(401);
+    const result = await claim(readFileSync(path, 'utf8').trim());
+    expect(result.statusCode).toBe(204);
+    owner.prepareFirstRunFile(path);
+    expect(existsSync(path)).toBe(false);
+    expect(owner.hasAccess(result.cookies[0]?.value)).toBe(true);
+  } finally {
+    owner.close();
+  }
+});
 
 it('claims access once through the browser using a host-issued code', async () => {
   expect((await session({})).statusCode).toBe(401);
@@ -309,7 +329,7 @@ it('verifies the owner-selected audiobook library and keeps listener playback an
   expect(fetch).toHaveBeenCalledTimes(before);
 }, 10_000);
 
-it('requires both individually verified dependencies for initial setup readiness', async () => {
+it('enables the player with a verified library before optional imports are configured', async () => {
   const headers = { authorization: 'Bearer ' + host('establish') };
   const url = '/api/owner/configuration';
   const patch = (payload: Record<string, string>) => app.inject({ method: 'PATCH', url, headers, payload });
@@ -330,7 +350,7 @@ it('requires both individually verified dependencies for initial setup readiness
     connections: { audiobookshelf: { status: 'unconfigured' }, spokarr: { status: 'unconfigured' } },
   });
   expect((await patch({ absUrl: 'http://books.test', absLibraryId: 'audiobooks', absApiKey: 'check-key' })).json())
-    .toMatchObject({ ready: false, connections: { audiobookshelf: { status: 'connected' } } });
+    .toMatchObject({ ready: true, connections: { audiobookshelf: { status: 'connected' } } });
   expect((await patch({ spokarrUrl: 'http://spokarr.test', spokarrAdminUser: 'service', spokarrAdminPass: 'password' })).json())
     .toMatchObject({ ready: true, connections: { spokarr: { status: 'connected' } } });
 });

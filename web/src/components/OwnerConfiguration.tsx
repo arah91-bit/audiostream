@@ -215,7 +215,7 @@ export function OwnerConfiguration() {
       {configuration && section === 'overview' && (
         <footer className="space-y-3 border-t border-[var(--border-subtle)] pt-5">
           <p id="setup-readiness" role="status" className="text-sm text-[var(--text-secondary)]">
-            {configuration.ready ? 'Setup ready' : 'Verify Audiobookshelf and Spokarr to continue.'}
+            {configuration.ready ? 'Setup ready' : 'Open Library & pairing and verify Audiobookshelf to continue.'}
           </p>
           <button
             type="button"

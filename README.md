@@ -13,7 +13,7 @@ AudioStream lets you find, save, and play audiobooks from a browser or phone. Au
 
 Search by title to find recordings in your library and any catalogs your owner has enabled. Choose the narrator or edition you want, then save it, play a library copy, or import an available recording. If the discovery feed is empty, Browse can show a **Your library** shelf from Audiobookshelf.
 
-Unified discovery is included in **AudioStream Web v0.3.0**. Follow the [Docker quick start](docs/self-hosting/README.md) to install it, or [find and play your first audiobook](https://github.com/arah91-bit/audiostream/wiki/Find-and-play-your-first-audiobook) on an existing server.
+Unified discovery is included in **AudioStream Web v0.3.1**. Follow the [Docker quick start](docs/self-hosting/README.md) to install it, or [find and play your first audiobook](https://github.com/arah91-bit/audiostream/wiki/Find-and-play-your-first-audiobook) on an existing server.
 
 ## From Browse to Now Playing
 

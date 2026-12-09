@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, writeFileSync, rmSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isAudiobookshelfAdmin } from '@audiostream/shared';
@@ -37,6 +37,26 @@ export class OwnerAccess {
       );
     `);
     this.db.prepare('INSERT OR IGNORE INTO owner_access (id) VALUES (1)').run();
+  }
+
+  /** Only Docker host users can read this first-run code. Existing owners use normal recovery. */
+  prepareFirstRunFile(path: string): void {
+    const code = randomBytes(18).toString('base64url');
+    const result = this.db.prepare(`
+      UPDATE owner_access SET code_hash = ?, code_expires_at = ?
+      WHERE id = 1 AND token_hash IS NULL
+    `).run(hash(code), Date.now() + CODE_LIFETIME_MS);
+    if (!result.changes) {
+      rmSync(path, { force: true });
+      return;
+    }
+    const temporary = path + '.' + randomBytes(12).toString('hex');
+    try {
+      writeFileSync(temporary, code + '\n', { mode: 0o600, flag: 'wx' });
+      renameSync(temporary, path);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
   }
 
   issueCode(): string {
