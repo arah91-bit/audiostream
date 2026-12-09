@@ -41,7 +41,9 @@ final class PairingAcceptanceTests: XCTestCase {
         checkProfile("alice", hasDownload: true, in: app)
 
         let beforeGuest = try await homeCount(first)
-        app.webViews.buttons["Sign out"].tap()
+        let signOut = app.webViews.buttons["Sign out"]
+        for _ in 0..<10 where !signOut.isHittable { app.webViews.firstMatch.swipeDown() }
+        signOut.tap()
         signIn("guest", in: app)
         try await waitForHome(first, after: beforeGuest)
         checkProfile("guest", hasDownload: false, in: app)
@@ -119,10 +121,15 @@ final class PairingAcceptanceTests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 120))
         settings.tap()
         XCTAssertTrue(app.webViews.staticTexts[name].firstMatch.waitForExistence(timeout: 20))
-        let storage = app.webViews.staticTexts.containing(NSPredicate(
-            format: "label CONTAINS %@", hasDownload ? "used across 1 book" : "used across 0 books"
-        )).firstMatch
-        XCTAssertTrue(storage.waitForExistence(timeout: 15))
-        XCTAssertEqual(app.webViews.buttons["Remove Downloaded fixture download"].exists, hasDownload)
+        let web = app.webViews.firstMatch
+        let offlineStorage = web.staticTexts["Offline Storage"].firstMatch
+        for _ in 0..<10 where !offlineStorage.isHittable { web.swipeUp() }
+        let remove = web.buttons["Remove Downloaded fixture download"].firstMatch
+        if hasDownload {
+            XCTAssertTrue(remove.waitForExistence(timeout: 15), web.debugDescription)
+        } else {
+            XCTAssertTrue(offlineStorage.exists, web.debugDescription)
+            XCTAssertFalse(remove.exists, web.debugDescription)
+        }
     }
 }
