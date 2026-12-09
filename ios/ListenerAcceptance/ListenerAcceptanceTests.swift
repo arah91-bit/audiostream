@@ -7,19 +7,19 @@ final class ListenerAcceptanceTests: XCTestCase {
     private func openListener() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
-        let server = app.textFields["https://audiostream.example.com"]
-        if !server.waitForExistence(timeout: 10) {
-            XCTAssertTrue(app.webViews.buttons["Browse"].firstMatch.waitForExistence(timeout: 120))
-            return app
-        }
-        server.tap()
-        server.typeText(address)
-        tap(app.buttons["Continue"])
+        // Open the acquisition fixture even if another XCTest paired a different server.
+        var link = URLComponents()
+        link.scheme = "audiostream"
+        link.host = "pair"
+        link.queryItems = [URLQueryItem(name: "url", value: address)]
+        app.open(link.url!)
         tap(app.alerts.buttons["Pair using HTTP"])
 
         let username = app.textFields["Username"]
-        XCTAssertTrue(username.waitForExistence(timeout: 15))
+        if !username.waitForExistence(timeout: 15) {
+            XCTAssertTrue(app.webViews.buttons["Browse"].firstMatch.waitForExistence(timeout: 120))
+            return app
+        }
         username.tap()
         username.typeText("alice")
         let password = app.secureTextFields["Password"]
