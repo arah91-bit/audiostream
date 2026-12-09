@@ -290,7 +290,7 @@ export function registerLibraryRoutes(
       const token = request.session!.absToken;
       const [spokarrByGenre, absSearchRaw, absLibraryRaw, progressMap] =
         await Promise.all([
-          spokarr.search('', 250, { genre }).catch(() => []),
+          spokarr.search('', 250, { genre, continueGenre: true }).catch(() => []),
           abs.searchLibrary(token, genre).catch(() => []),
           abs.getLibraryItems?.(token).catch(() => []) ?? Promise.resolve([]),
           abs.getMeProgress(token).catch(() => new Map()),
