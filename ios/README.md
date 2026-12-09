@@ -9,7 +9,7 @@ On macOS with Xcode and Node.js installed, run these commands from the repositor
 ```sh
 npm ci
 xcodebuild -project ios/AudioStream.xcodeproj -scheme AudioStream \
-  -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+  -sdk iphonesimulator -configuration Debug CODE_SIGN_IDENTITY=- build
 ```
 
 The [iPhone build workflow](../.github/workflows/ios.yml) produces a simulator app and an unsigned device IPA. Use `AudioStream-iPhone-Unsigned.ipa` in a sideloading tool that can sign an IPA for your iPhone. The simulator app runs in Xcode’s iOS Simulator.

@@ -46,12 +46,12 @@ jobs:
           swiftc ios/AudioStream/ListeningTime.swift ios/tests/ListeningTimeTests.swift \
             -o "$RUNNER_TEMP/audiostream-listening-tests"
           "$RUNNER_TEMP/audiostream-listening-tests"
-      - name: Build unsigned iPhone simulator app
+      - name: Build iPhone simulator app
         run: |
           xcodebuild -version
           xcodebuild -project ios/AudioStream.xcodeproj -scheme AudioStream \
             -sdk iphonesimulator -configuration Debug -derivedDataPath "$RUNNER_TEMP/audiostream" \
-            CODE_SIGNING_ALLOWED=NO build
+            CODE_SIGN_IDENTITY=- build
       - name: Package simulator app
         run: |
           app="$RUNNER_TEMP/audiostream/Build/Products/Debug-iphonesimulator/AudioStream.app"
@@ -118,7 +118,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$AUDIOSTREAM_SIMULATOR" \
             -derivedDataPath "$RUNNER_TEMP/audiostream" -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/ListenerAcceptance.xcresult" \
-            CODE_SIGNING_ALLOWED=NO test
+            CODE_SIGN_IDENTITY=- test
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'workflow_dispatch'
         with:
