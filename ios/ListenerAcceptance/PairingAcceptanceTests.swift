@@ -2,7 +2,7 @@ import XCTest
 
 final class PairingAcceptanceTests: XCTestCase {
     @MainActor
-    func testChangeServerAndRestoreOriginalListener() throws {
+    func testChangeServerAndRestoreOriginalListener() async throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         let first = "http://127.0.0.1:18998"
@@ -11,6 +11,7 @@ final class PairingAcceptanceTests: XCTestCase {
         app.open(link)
         confirm(first, in: app)
         signIn("alice", in: app)
+        try await waitForHome(first, after: 0)
         checkProfile("alice", in: app)
 
         let change = app.webViews.buttons["Change server"]
@@ -24,14 +25,34 @@ final class PairingAcceptanceTests: XCTestCase {
         app.buttons["Continue"].tap()
         confirm(second, in: app)
         signIn("bob", in: app)
+        try await waitForHome(second, after: 0)
         checkProfile("bob", in: app)
 
+        let beforeRestart = try await homeCount(second)
         app.terminate()
         app.launch()
+        try await waitForHome(second, after: beforeRestart)
         checkProfile("bob", in: app)
+        let beforeReturn = try await homeCount(first)
         app.open(link)
         confirm(first, in: app)
+        try await waitForHome(first, after: beforeReturn)
         checkProfile("alice", in: app)
+    }
+
+    private func homeCount(_ address: String) async throws -> Int {
+        let url = try XCTUnwrap(URL(string: address + "/fixture/authenticated-home-count"))
+        let (data, _) = try await URLSession.shared.data(from: url)
+        return try JSONDecoder().decode(Int.self, from: data)
+    }
+
+    private func waitForHome(_ address: String, after previousCount: Int) async throws {
+        let deadline = Date().addingTimeInterval(150)
+        repeat {
+            if try await homeCount(address) > previousCount { return }
+            try await Task.sleep(for: .seconds(1))
+        } while Date() < deadline
+        XCTFail("The listener did not load Home using the account cookie for " + address)
     }
 
     @MainActor
@@ -60,7 +81,7 @@ final class PairingAcceptanceTests: XCTestCase {
 
     @MainActor
     private func checkProfile(_ name: String, in app: XCUIApplication) {
-        let settings = app.webViews.buttons["Settings"]
+        let settings = app.webViews.firstMatch.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 120))
         settings.tap()
         XCTAssertTrue(app.webViews.staticTexts[name].firstMatch.waitForExistence(timeout: 20))

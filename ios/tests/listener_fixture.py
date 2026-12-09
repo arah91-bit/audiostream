@@ -5,7 +5,7 @@ import io
 import json
 import re
 import wave
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 DURATION = 90
@@ -83,6 +83,10 @@ class Fixture(BaseHTTPRequestHandler):
             return self.json({"user": user}, headers={
                 "Set-Cookie": f"{cookie}; Path=/; HttpOnly; Max-Age=1800"
             })
+        if path == "/fixture/authenticated-home-count":
+            return self.json(self.server.authenticated_home_count)
+        if path == "/api/home" and self.headers.get("Cookie") == cookie:
+            self.server.authenticated_home_count += 1
         if path == "/api/auth/me":
             if self.headers.get("Cookie") == cookie:
                 return self.json({"user": user})
@@ -181,6 +185,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=18997)
     parser.add_argument("--username", default="alice")
     args = parser.parse_args()
-    with HTTPServer(("127.0.0.1", args.port), Fixture) as server:
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
+        server.authenticated_home_count = 0
         server.username = args.username
         server.serve_forever()
