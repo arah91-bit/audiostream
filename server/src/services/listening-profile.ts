@@ -72,10 +72,15 @@ function matchesInterest(book: CatalogBook, { kind, value }: Interest) {
 }
 
 function interestShelf({ kind, value, seed, works }: Interest): BrowseSection {
+  const title = kind === 'Author' ? `More from ${value}`
+    : kind === 'Series' ? `More in ${value}` : `Explore ${value}`;
   return {
-    kind: 'personalized', id: `related-${kind}-${normalizeKey(value)}`,
-    title: works > 1 ? `${kind}: ${value} · Based on ${works} books you listened to`
-      : `Because you listened to ${seed.title} · ${kind}: ${value}`, items: [],
+    kind: 'personalized',
+    id: `related-${kind}-${normalizeKey(value)}`,
+    title,
+    reason: works > 1 ? `Inspired by ${works} books you’ve listened to`
+      : `Because you listened to ${seed.title}`,
+    items: [],
   };
 }
 
@@ -85,7 +90,7 @@ export function explainRetainedShelf(row: BrowseSection, interests: Interest[]):
   if (interest && row.items.every(book => matchesInterest(book, interest))) {
     return { ...interestShelf(interest), items: row.items };
   }
-  return { ...row, kind: 'discovery', id: 'previous-' + row.id, title: 'Earlier discoveries' };
+  return { ...row, kind: 'discovery', id: 'previous-' + row.id, title: 'Earlier discoveries', reason: undefined };
 }
 
 export async function relatedBookSections(profile: ReturnType<typeof buildListeningProfile>,

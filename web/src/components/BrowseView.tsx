@@ -198,12 +198,15 @@ export function BrowseView({
           )}
           {sections.map((section) => (
             <section key={section.id}>
-              {section.kind === 'discovery' && (
-                <p className="text-xs font-medium text-[var(--text-secondary)]">Discovery picks</p>
-              )}
-              <h3 className="text-lg font-bold text-[var(--text-primary)] mb-3">
-                {section.title}
-              </h3>
+              <header className="mb-3">
+                {section.kind === 'discovery' && (
+                  <p className="text-xs font-medium text-[var(--text-secondary)]">Discovery picks</p>
+                )}
+                <h3 className="text-lg font-bold text-[var(--text-primary)]">{section.title}</h3>
+                {section.reason && (
+                  <p className="mt-0.5 text-sm text-[var(--text-secondary)]">{section.reason}</p>
+                )}
+              </header>
               <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
                 {section.items.map((book) => (
                   <div key={book.id} className="w-36 sm:w-40 shrink-0">

@@ -328,8 +328,10 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
       expect(establishedFeed.sections.flatMap(row => row.items.map(book => book.title))).not.toContain('Engaging Hearts');
       const first = await browse('fleet');
       expect(first).toHaveLength(1);
-      expect(first[0].title).toContain('Engaging the Enemy');
-      expect(first[0].title).toContain('Fleet Battles');
+      expect(first[0]).toMatchObject({
+        title: 'Explore Fleet Battles',
+        reason: 'Because you listened to Engaging the Enemy',
+      });
       expect(first[0].items.map(book => book.title).sort()).toEqual(['Last Pursuit', 'Victory at Dawn']);
       owned = pursuit;
       const second = await browse('fleet');
@@ -363,9 +365,9 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     apps.push(app);
     const feed = (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } })).json<BrowseFeed>();
     const picks = feed.sections.filter(row => row.kind === 'personalized');
-    expect(picks.map(row => row.title)).toEqual([
-      expect.stringMatching(/Romance.*2 books|2 books.*Romance/),
-      expect.stringContaining('Engaging the Enemy'),
+    expect(picks).toMatchObject([
+      { title: 'Explore Romance', reason: 'Inspired by 2 books you’ve listened to' },
+      { title: 'Explore Military Science Fiction', reason: 'Because you listened to Engaging the Enemy' },
     ]);
     expect(picks[0].items.length).toBeGreaterThanOrEqual(picks[1].items.length);
     const books = picks.flatMap(row => row.items);
@@ -677,7 +679,9 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
       spokarr: { search: async () => catalog } as unknown as SpokarrClient });
     apps.push(app);
     const response = await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } });
-    const picks = response.json<BrowseFeed>().sections.flatMap(row => row.items);
+    const { sections } = response.json<BrowseFeed>();
+    expect(sections.map(({ title }) => title)).toEqual(['More in Voyages', 'More from Ada']);
+    const picks = sections.flatMap(row => row.items);
     expect(picks.map(book => book.title).sort()).toEqual(['Distant', 'Library exclusive', 'Voyages']);
     expect(picks.find(book => book.title === 'Distant')).toMatchObject({ inLibrary: false, libraryItemId: null });
     expect(picks.find(book => book.title === 'Voyages')?.defaultEdition.primaryAsin).toBe('VOL2');
