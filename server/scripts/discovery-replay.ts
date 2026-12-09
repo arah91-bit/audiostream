@@ -37,10 +37,11 @@ export async function replayWindow(history: Listen[], snapshots: Snapshot[], cut
 
   const items = new Map<string, Snapshot>();
   for (const item of snapshots.filter(s => s.at <= cutoff).sort((a, b) => a.at - b.at)) items.set(item.id, item);
-  const library = [...items.values()].map(item => ({ id: item.id, media: { metadata: item.metadata } }));
+  const library = [...items.values()].map(item => ({ id: item.id, media: { metadata: { ...item.metadata, asin: item.metadata.asin || item.id } } }));
   const catalog = [...items.values()].map(item => {
     const meta = normalizeAbsMetadata(item.metadata);
-    return { asin: item.id, title: meta.title, authors: meta.authors, series: meta.series, genres: meta.genres };
+    return { asin: meta.asin || item.id, title: meta.title, subtitle: meta.subtitle, language: item.metadata.language,
+      authors: meta.authors, series: meta.series, genres: meta.genres };
   }).sort((a, b) => a.title.localeCompare(b.title) || a.asin.localeCompare(b.asin));
   const seconds = new Map<string, number>();
   for (const s of prior) seconds.set(s.id, (seconds.get(s.id) ?? 0) + s.seconds);
@@ -56,7 +57,7 @@ export async function replayWindow(history: Listen[], snapshots: Snapshot[], cut
   const query = tokens(seed.metadata.title ?? '');
   const matches = catalog.map(book => ({ book, score: [...tokens(book.title)].filter(word => query.has(word)).length }))
     .filter(hit => hit.score > 0).sort((a, b) => b.score - a.score).slice(0, 20);
-  const title = groupCatalogBooks(matches.map(hit => hit.book)).filter(book => !profile.excludedIds.has(book.id))
+  const title = groupCatalogBooks(matches.map(hit => hit.book)).filter(book => !seen.has(book.id))
     .slice(0, 15).map(book => book.id);
   const key = workKey(target);
   return { target: key, title, forYou, available: [...items.values()].some(item => workKey(item) === key) };

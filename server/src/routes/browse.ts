@@ -21,6 +21,7 @@ import {
   TtlCache,
 } from '../lib/pagination.js';
 import {
+  browseCatalogBooks,
   dedupeAbsItems,
   filterGenreCatalogInputs,
   mergeDiscoverySearch,
@@ -29,7 +30,7 @@ import {
 } from '../services/catalog.js';
 import { correctShelfBooks } from '../services/discovery-grouping.js';
 import { groupCatalogBooks } from '../services/grouping.js';
-import { buildListeningProfile, explainRetainedShelf, relatedBookSections } from '../services/listening-profile.js';
+import { buildListeningProfile, excludedFromBrowse, explainRetainedShelf, relatedBookSections } from '../services/listening-profile.js';
 import { rankBookEditions } from '../services/quality-ranking.js';
 
 export const BROWSE_CATEGORIES: BrowseCategory[] = [
@@ -53,6 +54,7 @@ export function registerBrowseRoutes(
   db: DatabaseSync,
   activeQualityProfile?: () => QualityProfile,
   groupingCorrections?: GroupingCorrectionStore,
+  selectedLibrary = () => config.absLibraryId,
 ): void {
   const requireAuth = makeAuthGuard(config);
   const rank = (items: CatalogBook[]) => {
@@ -64,7 +66,7 @@ export function registerBrowseRoutes(
 
   app.get('/api/browse', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
-    const listener = JSON.stringify([config.absSessionServer?.() ?? config.absUrl, request.session!.user.id]);
+    const listener = JSON.stringify([config.absSessionServer?.() ?? config.absUrl, selectedLibrary(), request.session!.user.id]);
     const previous = feeds.get(listener);
     let complete = true;
     function fallback<T>(value: T) {
@@ -77,7 +79,7 @@ export function registerBrowseRoutes(
     ]);
 
     const evidenceAvailable = complete;
-    const profile = buildListeningProfile(absItems, seconds, progress);
+    const profile = buildListeningProfile(absItems, seconds, progress, groupingCorrections);
     const discoverRaw = profile.interests.length ? [] : await spokarr.discover().catch(fallback([]));
     const absCandidates = toAbsMatchCandidates(absItems);
 
@@ -91,15 +93,14 @@ export function registerBrowseRoutes(
         firstShelf.set(recording.asin, index);
       }
     });
-    const grouped = groupCatalogBooks([...recordings.values()], absCandidates);
-    const books = rank(correctShelfBooks(grouped, groupingCorrections));
+    const books = recordings.size ? rank(browseCatalogBooks(absItems, [...recordings.values()], groupingCorrections)) : [];
     const rows = discoverRaw.map(({ id, title }) => ({
       id, title, kind: 'discovery' as const, items: [] as CatalogBook[],
     }));
     for (const book of books) {
-      const index = Math.min(...book.editions.flatMap(edition =>
-        edition.asins.map(asin => firstShelf.get(asin)!)));
-      rows[index].items.push(book);
+      const index = Math.min(...[book.defaultEdition, ...book.editions].flatMap(edition =>
+        edition.asins.map(asin => firstShelf.get(asin) ?? Infinity)));
+      if (Number.isFinite(index)) rows[index].items.push(book);
     }
     const sections = rows.filter(row => row.items.length > 0);
 
@@ -109,10 +110,11 @@ export function registerBrowseRoutes(
     }
 
     const related = await relatedBookSections(profile, absItems, spokarr, groupingCorrections, previous?.sections.length ? 72 : 60).catch(fallback([]));
-    const seen = new Set(profile.excludedIds);
+    const seen = new Set<string>();
+    const isExcluded = (book: CatalogBook) => excludedFromBrowse(book, profile.excludedIds);
     const selected = (profile.interests.length ? related : sections).map(section => {
       const items = section.items.filter(book => {
-        if (seen.has(book.id) || (book.libraryItemId && seen.has(`abs::${book.libraryItemId}`))) return false;
+        if (seen.has(book.id) || isExcluded(book)) return false;
         seen.add(book.id);
         return true;
       });
@@ -141,9 +143,6 @@ export function registerBrowseRoutes(
         const items = rank(row.items.map(old => current.get(old.id) ?? refreshAvailability(old)));
         for (const book of items) {
           if ((row.id === 'library' || book.id.startsWith('abs::')) && !book.inLibrary) profile.excludedIds.add(book.id);
-          if (book.editions.some(e => e.libraryItemId && profile.excludedIds.has('abs::' + e.libraryItemId))) {
-            profile.excludedIds.add(book.id);
-          }
         }
         return explainRetainedShelf({ ...row, items }, profile.interests);
       });
@@ -151,12 +150,12 @@ export function registerBrowseRoutes(
     if (!complete) {
       if (previous?.sections.length) {
         feed.sections = previous.sections.map(row => ({
-          ...row, items: row.items.filter(book => !profile.excludedIds.has(book.id)),
+          ...row, items: row.items.filter(book => !isExcluded(book)),
         })).filter(row => row.items.length);
       }
       return feed;
     }
-    feed.sections = feeds.update(listener, previous, profile.totalSeconds, feed.sections, profile.excludedIds);
+    feed.sections = feeds.update(listener, previous, profile.totalSeconds, feed.sections, isExcluded);
     return feed;
   });
 
@@ -178,7 +177,7 @@ export function registerBrowseRoutes(
       const pagination = parsePaginationParams(request.query);
       const sort = parseCatalogSortOption(request.query?.sort);
       const allItems = await categoryCache.getOrLoad(
-        `${token}:${category.id}`,
+        JSON.stringify([config.absSessionServer?.() ?? config.absUrl, selectedLibrary(), token, category.id]),
         async () => {
           const [spokarrRaw, absSearchRaw, absLibraryRaw] = await Promise.all([
             spokarr

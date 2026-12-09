@@ -104,6 +104,23 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     expect((await visit(second, 'bob')).every(id => id.includes('third'))).toBe(true);
   });
 
+  it('starts a fresh feed and listening baseline when the selected library changes', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'browse-library-'));
+    for (const library of ['first', 'second']) {
+      const config = { ...makeTestConfig(), absLibraryId: library };
+      const item = { id: library, media: { metadata: { title: library } } };
+      const abs = { getLibraryItems: async () => [item], getListeningSeconds: async () => new Map(),
+        getMeProgress: async () => new Map() } as unknown as AbsClient;
+      const db = openDatabase(join(directory, 'listener.sqlite'));
+      const app = await buildApp({ config, db, abs, spokarr: { discover: async () => [{ id: 'new', title: 'New',
+        items: [{ asin: library, title: 'Pick ' + library }] }] } as unknown as SpokarrClient });
+      if (library === 'first') app.addHook('onClose', async () => rmSync(directory, { recursive: true, force: true }));
+      apps.push(app);
+      const response = await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } });
+      expect(response.json<BrowseFeed>().sections.flatMap(row => row.items.map(book => book.title))).toEqual(['Pick ' + library]);
+    }
+  });
+
   it('preserves sparse picks and earned credit through a failed provider refresh', async () => {
     const config = makeTestConfig();
     let hours = 4;
@@ -120,13 +137,13 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     const visit = async () => (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } }))
       .json<BrowseFeed>().sections.flatMap(row => row.items.map(book => book.title));
     const original = await visit();
-    hours += 4;
+    hours += 8;
     search.mockRejectedValueOnce(new Error('rate limited'));
     expect(await visit()).toEqual(original);
-    search.mockResolvedValue(picks(['Fourth']));
+    search.mockResolvedValue(picks(Array.from({ length: 72 }, (_, i) => 'New ' + i)));
     const retried = await visit();
-    expect(retried).toContain('Fourth');
-    expect(retried.filter(title => original.includes(title))).toHaveLength(2);
+    expect(retried).toHaveLength(60);
+    expect(retried.filter(title => original.includes(title))).toEqual([]);
     expect(await visit()).toEqual(retried);
   });
 
@@ -148,11 +165,28 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     expect(await visit()).toEqual([['Old', 'old'], ['Other', null]]);
     titles = ['Fresh'];
     library.splice(0, 1, { id: 'other', media: { metadata: { title: 'Other', asin: 'Other' } } });
-    expect(await visit()).toEqual([['Old', null], ['Other', 'other']]);
+    expect(await visit()).toEqual([['Old', null], ['Other', 'other'], ['Fresh', null]]);
     progress.set('other', { currentTime: 32 });
     discover.mockRejectedValueOnce(new Error('upstream unavailable'));
-    expect(await visit()).toEqual([['Old', null]]);
     expect(await visit()).toEqual([['Old', null], ['Fresh', null]]);
+    expect(await visit()).toEqual([['Old', null], ['Fresh', null]]);
+  });
+
+  it('keeps a retained catalog pick separate from a newly owned different series installment', async () => {
+    const config = makeTestConfig();
+    const local = { id: 'vol-one', media: { metadata: { title: 'Voyages', authorName: 'Ada',
+      asin: 'VOL1', series: [{ name: 'Voyages', sequence: '1' }] } } };
+    const abs = { getLibraryItems: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([local]),
+      getListeningSeconds: async () => new Map(), getMeProgress: async () => new Map() } as unknown as AbsClient;
+    const discover = vi.fn().mockResolvedValueOnce([{ id: 'new', title: 'New', items: [
+      { title: 'Voyages', authors: ['Ada'], asin: 'VOL2', series: [{ title: 'Voyages', seq: '2' }] },
+    ] }]).mockResolvedValue([{ id: 'new', title: 'New', items: [{ title: 'Unrelated', asin: 'U' }] }]);
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr: { discover } as unknown as SpokarrClient });
+    apps.push(app);
+    const visit = async () => (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } }))
+      .json<BrowseFeed>().sections.flatMap(row => row.items).find(book => book.title === 'Voyages');
+    expect((await visit())?.libraryItemId).toBeNull();
+    expect((await visit())?.libraryItemId).toBeNull();
   });
 
   it('introduces verified personal picks gradually and keeps their explanations current', async () => {
@@ -275,7 +309,7 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
       { id: 'current', genre: 'Romance', title: 'Currently Reading', seconds: 0 },
     ];
     const abs = {
-      getLibraryItems: async () => library.map(({ id, genre, title }) => ({ id, media: { metadata: { title, genres: [genre] } } })),
+      getLibraryItems: async () => library.map(({ id, genre, title }) => ({ id, media: { metadata: { title, asin: id, genres: [genre] } } })),
       getListeningSeconds: async () => new Map(library.map(book => [book.id, book.seconds])),
       getMeProgress: async () => new Map([['current', { currentTime: 120 }], ['rose', { isFinished: true }]]),
     } as unknown as AbsClient;
@@ -571,14 +605,41 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     const dcc = body.sections[0].items.find(
       (b) => b.title === 'Dungeon Crawler Carl'
     );
-    expect(dcc?.inLibrary).toBe(true);
-    expect(dcc?.libraryItemId).toBe('abs-dcc-1');
+    expect(dcc?.inLibrary).toBe(false);
+    expect(dcc?.libraryItemId).toBeNull();
 
     const phm = body.sections[0].items.find(
       (b) => b.title === 'Project Hail Mary'
     );
     expect(phm?.inLibrary).toBe(false);
     expect(phm?.libraryItemId).toBeNull();
+  });
+
+  it('uses Search work boundaries, includes related library-only works and excludes playback on any Edition', async () => {
+    const config = makeTestConfig();
+    const catalog = [
+      { asin: 'VOL1', title: 'Voyages', authors: ['Ada'], series: [{ title: 'Voyages', seq: '1' }] },
+      { asin: 'VOL2', title: 'Voyages', authors: ['Ada'], series: [{ title: 'Voyages', seq: '2' }] },
+      { asin: 'REMOTE', title: 'Distant', authors: ['Ada'], status: { state: 'available', absId: 'private' } },
+      { asin: 'ALIAS1', title: 'Returning: A Novel', authors: ['Ada'] },
+      { asin: 'ALIAS2', title: 'Returning', subtitle: 'A Novel', authors: ['Ada'] },
+    ];
+    const local = [
+      { id: 'played', media: { metadata: { title: 'Voyages', authorName: 'Ada', asin: 'VOL1', series: [{ name: 'Voyages', sequence: '1' }] } } },
+      { id: 'local', media: { metadata: { title: 'Library exclusive', authorName: 'Ada' } } },
+      { id: 'copy-a', media: { metadata: { title: 'Returning', authorName: 'Ada', asin: 'ALIAS2' } } },
+      { id: 'copy-z', media: { metadata: { title: 'Returning: A Novel', authorName: 'Ada', asin: 'ALIAS1' } } },
+    ];
+    const abs = { getLibraryItems: async () => local, getListeningSeconds: async () => new Map([['played', 3600]]),
+      getMeProgress: async () => new Map([['copy-z', { currentTime: 30 }]]) } as unknown as AbsClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs,
+      spokarr: { search: async () => catalog } as unknown as SpokarrClient });
+    apps.push(app);
+    const response = await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } });
+    const picks = response.json<BrowseFeed>().sections.flatMap(row => row.items);
+    expect(picks.map(book => book.title).sort()).toEqual(['Distant', 'Library exclusive', 'Voyages']);
+    expect(picks.find(book => book.title === 'Distant')).toMatchObject({ inLibrary: false, libraryItemId: null });
+    expect(picks.find(book => book.title === 'Voyages')?.defaultEdition.primaryAsin).toBe('VOL2');
   });
 
   it('labels discovery and places a work on its first shelf with all Editions', async () => {

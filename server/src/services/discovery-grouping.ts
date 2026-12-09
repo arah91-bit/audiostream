@@ -77,8 +77,10 @@ function workTitle(book: CatalogBook) {
 
 function sameWork(a: DiscoveryCandidate, b: DiscoveryCandidate): boolean {
   const author = workAuthor(a.book.authors[0]);
-  if (!author || author === 'unknownauthor' || author !== workAuthor(b.book.authors[0])) {
-    return false;
+  const otherAuthor = workAuthor(b.book.authors[0]);
+  if (!author || author === 'unknownauthor' || author !== otherAuthor) {
+    const asins = new Set(editionsOf(a.book).flatMap(edition => edition.asins));
+    if (!editionsOf(b.book).some(edition => edition.asins.some(asin => asins.has(asin)))) return false;
   }
 
   const languageA = workLanguage(a.language);
@@ -201,7 +203,7 @@ function affectedKeys(rules: GroupingRules): Set<string> {
   return new Set([...rules.keys(), ...[...rules.values()].flatMap((pairs) => [...pairs.keys()])]);
 }
 
-function collectWorks(candidates: DiscoveryCandidate[], readRules?: GroupingCorrectionStore['read']) {
+function collectWorks(candidates: DiscoveryCandidate[], readRules?: GroupingCorrectionStore['read'], catalogOrder?: Map<string, number>) {
   const keys = new Map<DiscoveryCandidate, string[]>();
   for (const candidate of candidates) {
     keys.set(candidate, editionsOf(candidate.book).flatMap(recordingKeys));
@@ -260,17 +262,24 @@ function collectWorks(candidates: DiscoveryCandidate[], readRules?: GroupingCorr
     else groups.push(component);
   }
 
+  // Browse keeps provider ordering independent of which recordings the listener owns.
+  if (catalogOrder) {
+    const order = new Map(groups.map(group => [group, Math.min(...group.filter(candidate => candidate.sourceTitle)
+      .flatMap(({ book }) => editionsOf(book).flatMap(edition => edition.asins.map(asin => catalogOrder.get(asin) ?? Infinity))))]));
+    groups.sort((a, b) => order.get(a)! - order.get(b)!);
+  }
   const usedIds = new Set<string>();
   return groups.map((group) => {
     const book = mergeWork(group);
     const memberKeys = [...new Set(group.flatMap((candidate) => keys.get(candidate)!))].sort();
     // Corrected cards get their own keys so an existing Saved entry cannot
     // be replaced by the newly selected default Edition.
+    const representative = (catalogOrder && group.find(candidate => candidate.sourceTitle)?.book) || book;
     let id = memberKeys.some((key) => affected.has(key))
       ? `corrected::${identity(memberKeys)}`
-      : book.id;
+      : representative.id;
     if (usedIds.has(id)) {
-      const edition = book.defaultEdition;
+      const edition = representative.defaultEdition;
       const baseId = `${id}::${edition.id ?? edition.libraryItemId ?? edition.primaryAsin}`;
       id = baseId;
       for (let suffix = 2; usedIds.has(id); suffix += 1) id = `${baseId}::${suffix}`;
@@ -281,9 +290,9 @@ function collectWorks(candidates: DiscoveryCandidate[], readRules?: GroupingCorr
 }
 
 export function groupDiscoveryBooks(
-  candidates: DiscoveryCandidate[], store?: GroupingCorrectionStore,
+  candidates: DiscoveryCandidate[], store?: GroupingCorrectionStore, catalogOrder?: Map<string, number>,
 ): CatalogBook[] {
-  return collectWorks(candidates, store?.read.bind(store)).map(({ book }) => book);
+  return collectWorks(candidates, store?.read.bind(store), catalogOrder).map(({ book }) => book);
 }
 
 /** Apply only explicit corrections whose recording identities occur in the same shelf. */

@@ -612,14 +612,16 @@ function ListenerApp({
   ]);
 
   useEffect(() => {
-    if (!user || activeTab !== 'browse' || browseFeed !== null) return;
+    if (activeTab !== 'browse') return;
+    let current = true;
     setLoadingBrowse(true);
     api
       .browse()
-      .then(setBrowseFeed)
+      .then(feed => { if (current) setBrowseFeed(feed); })
       .catch(() => {})
-      .finally(() => setLoadingBrowse(false));
-  }, [user, activeTab, browseFeed]);
+      .finally(() => { if (current) setLoadingBrowse(false); });
+    return () => { current = false; };
+  }, [activeTab]);
 
   useEffect(() => {
     const reqId = ++categoryRequestIdRef.current;
