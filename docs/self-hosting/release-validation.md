@@ -37,6 +37,12 @@ Use the same listener on both clients and a disposable acquisition fixture. Choo
 - **Android and Chromium.** An Android 16 emulator and Chromium exercised alternate Edition selection, acquisition progress, foreground native autoplay, cancellation during preparation, uninterrupted existing playback, and the shared ready notice. The Chromium client's playback API returned the newer position after an Android rewind. [Android acceptance](https://github.com/arah91-bit/audiostream/issues/97)
 - **iPhone.** The native Swift checks, unsigned simulator and device builds, and simulator launch passed in the [iPhone build](https://github.com/arah91-bit/audiostream/actions/runs/47903076799). The [first interactive simulator run](https://github.com/arah91-bit/audiostream/actions/runs/47911402140) reached the login form and stopped at an ambiguous Sign in selector. The test now targets the form’s button. The [retry](https://github.com/arah91-bit/audiostream/actions/runs/47916771265) timed out after launching the simulator app and before starting XCTest. The [extended simulator run](https://github.com/arah91-bit/audiostream/actions/runs/48080702967) tracks the interactive journey.
 
+## Book details accessibility
+
+On the Android 16 `sr_test` emulator, TalkBack 16.0 was active in the packaged app built from `0fe9c73`. A double tap opened the *Fixture 1* details sheet. UI Automator exposed the named dialog, author, Editions, queue action and Play action. Background navigation was absent from the accessibility tree. Focus stayed inside the sheet for 18 Tab presses and 18 Shift+Tab presses. Escape closed the sheet and returned focus to the *Fixture 1* card.
+
+The emulator reported that text-to-speech was not ready. The spoken TalkBack announcement and the VoiceOver journey on an iPhone still need verification. [Book details accessibility acceptance](https://github.com/arah91-bit/audiostream/issues/72)
+
 ## Repeatable regression tests
 
 Run these commands from the repository root with Node.js 22, FFmpeg, FFprobe, and GNU Coreutils 9.4 or newer installed.
