@@ -189,6 +189,47 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     expect((await visit())?.libraryItemId).toBeNull();
   });
 
+  it('keeps a library-only recommendation in place when its catalog recording appears', async () => {
+    const config = makeTestConfig();
+    const library = [
+      { id: 'seed', media: { metadata: { title: 'Seed', authorName: 'Ada' } } },
+      { id: 'local', media: { metadata: { title: 'Voyages', authorName: 'Ada' } } },
+    ];
+    const abs = { getLibraryItems: async () => library, getListeningSeconds: async () => new Map([['seed', 2400]]),
+      getMeProgress: async () => new Map() } as unknown as AbsClient;
+    const search = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([
+      { asin: 'C1', title: 'Voyages', authors: ['Ada'] }, { asin: 'C2', title: 'Expeditions', authors: ['Ada'] },
+    ]);
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr: { search } as unknown as SpokarrClient });
+    apps.push(app);
+    const visit = async () => (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } }))
+      .json<BrowseFeed>().sections.flatMap(row => row.items);
+    expect((await visit()).map(book => book.id)).toEqual(['abs::local']);
+    const refreshed = await visit();
+    expect(refreshed.map(book => book.title)).toEqual(['Voyages', 'Expeditions']);
+    expect(refreshed[0].editions.flatMap(edition => edition.asins)).toContain('C1');
+    expect((await visit()).map(book => book.id)).toEqual(refreshed.map(book => book.id));
+  });
+
+  it('reopens Browse with grouped recommendations from a 1,500-work library', async () => {
+    const config = makeTestConfig();
+    const library = Array.from({ length: 1500 }, (_, index) => ({
+      id: String(index), media: { metadata: { title: 'Field Notes ' + index, authorName: 'Ada' } },
+    }));
+    const abs = { getLibraryItems: async () => library, getListeningSeconds: async () => new Map([['0', 2400]]),
+      getMeProgress: async () => new Map() } as unknown as AbsClient;
+    const spokarr = { search: async () => [{ asin: 'REMOTE', title: 'Field Notes 1499: A Novel', authors: ['Ada'] }] } as unknown as SpokarrClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+    const visit = async () => (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } }))
+      .json<BrowseFeed>().sections.flatMap(row => row.items);
+    const initial = await visit();
+    expect(initial).toHaveLength(60);
+    expect(initial[0]).toMatchObject({ libraryItemId: '1499' });
+    expect(initial[0].editions.some(edition => edition.primaryAsin === 'REMOTE')).toBe(true);
+    expect(await visit()).toEqual(initial);
+  });
+
   it('introduces verified personal picks gradually and keeps their explanations current', async () => {
     const config = makeTestConfig();
     let genre = 'Fantasy';
