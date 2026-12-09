@@ -16,6 +16,7 @@ import {
   editionId,
   extractPartInfo,
   groupCatalogBooks,
+  libraryMatch,
   normalizeKey,
   type AbsMatchCandidate,
 } from './grouping.js';
@@ -156,6 +157,28 @@ export function toAbsMatchCandidates(items: AbsRawItem[]): AbsMatchCandidate[] {
     });
   }
   return candidates;
+}
+
+/** Refresh Play targets on retained Browse picks outside the current catalog result window. */
+export function retainedBookAvailability(candidates: AbsMatchCandidate[]) {
+  const match = libraryMatch(candidates);
+  const ids = new Set(candidates.map(item => item.id));
+  return (book: CatalogBook): CatalogBook => {
+    const editions = (book.editions.length ? book.editions : [book.defaultEdition]).map(edition => {
+      let libraryItemId = edition.libraryItemId;
+      if (!libraryItemId || !ids.has(libraryItemId)) {
+        const key = catalogBookId(edition.title, book.authors[0] ?? '');
+        libraryItemId = edition.partCount > 1 ? null : match(edition.primaryAsin, key, extractPartInfo(edition.title));
+      }
+      return { ...edition, libraryItemId };
+    });
+    const libraryItemId = editions.find(edition => edition.libraryItemId)?.libraryItemId ?? null;
+    const defaultEdition = editions.find(edition => edition.id === book.defaultEdition.id) ?? editions[0];
+    return {
+      ...book, editions, defaultEdition, libraryItemId, inLibrary: Boolean(libraryItemId),
+      coverUrl: libraryItemId ? '/api/covers/' + libraryItemId : defaultEdition.coverUrl,
+    };
+  };
 }
 
 export function buildUnmatchedAbsCatalogBook(item: AbsRawItem): CatalogBook {

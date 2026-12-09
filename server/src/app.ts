@@ -307,7 +307,7 @@ export async function buildApp(
   registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
   registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active(),
     new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections, () => configuration.snapshot().seriesMetadataSources);
-  registerBrowseRoutes(app, abs, spokarr, config, () => qualityProfiles.active(), groupingCorrections);
+  registerBrowseRoutes(app, abs, spokarr, config, db, () => qualityProfiles.active(), groupingCorrections);
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, hardcover,
     (original, id, ready) => languageAlternatives(original, qualityProfiles.forRoute(id), searchRecordings, ready, bilingualTitle));
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);

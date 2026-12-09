@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { BrowseFeed, BrowseCategoryResponse, SearchCatalogResponse } from '@audiostream/shared';
@@ -42,6 +45,173 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
       const app = apps.pop();
       await app?.close();
     }
+  });
+
+  it('persists a listening baseline, carries fractions, and caps concurrent rotations', async () => {
+    const config = makeTestConfig();
+    let hours = 48;
+    let prefix = 'Original';
+    const abs = {
+      getLibraryItems: async () => [{ id: 'seed', media: { metadata: { title: 'Old favorite', genres: ['History'] } } }],
+      getListeningSeconds: async () => new Map([['seed', hours * 3600]]),
+      getMeProgress: async () => new Map(),
+    } as unknown as AbsClient;
+    const spokarr = {
+      discover: async () => [],
+      search: async () => Array.from({ length: 60 }, (_, i) => ({
+        asin: prefix + i, title: prefix + ' ' + i, genres: ['History'],
+      })),
+    } as unknown as SpokarrClient;
+    const directory = mkdtempSync(join(tmpdir(), 'browse-'));
+    const dbPath = join(directory, 'listener.sqlite');
+    const db = openDatabase(dbPath);
+    const visit = async (app: FastifyInstance, user = 'alice') => {
+      const res = await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config, user) } });
+      expect(res.statusCode).toBe(200);
+      return res.json<BrowseFeed>().sections.flatMap(row => row.items.map(book => book.id));
+    };
+    const first = await buildApp({ config, db, abs, spokarr });
+    first.addHook('onClose', async () => rmSync(directory, { recursive: true, force: true }));
+    apps.push(first);
+    const original = await visit(first);
+    expect(original).toHaveLength(60);
+    const second = await buildApp({ config, db: openDatabase(dbPath), abs, spokarr });
+    apps.push(second);
+    prefix = 'Next';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 30 * 24 * 3600 * 1000);
+      expect(await visit(second)).toEqual(original);
+    } finally {
+      vi.useRealTimers();
+    }
+    hours += 1;
+    expect(await visit(second)).toEqual(original);
+    hours += 10;
+    const [a, b] = await Promise.all([visit(first), visit(second)]);
+    expect(a).toEqual(b);
+    const survivors = a.filter(id => original.includes(id));
+    expect(survivors).toHaveLength(55);
+    expect(survivors).toEqual(original.filter(id => a.includes(id)));
+    prefix = 'Third';
+    hours += 1;
+    const fractional = await visit(second);
+    expect(fractional.filter(id => !a.includes(id))).toHaveLength(1);
+    hours += 40;
+    const capped = await visit(first);
+    expect(capped.filter(id => !fractional.includes(id))).toHaveLength(12);
+    expect(await visit(second)).toEqual(capped);
+    expect((await visit(second, 'bob')).every(id => id.includes('third'))).toBe(true);
+  });
+
+  it('preserves sparse picks and earned credit through a failed provider refresh', async () => {
+    const config = makeTestConfig();
+    let hours = 4;
+    const abs = {
+      getLibraryItems: async () => [{ id: 'seed', media: { metadata: { title: 'Origin', genres: ['History'] } } }],
+      getListeningSeconds: async () => new Map([['seed', hours * 3600]]),
+      getMeProgress: async () => new Map(),
+    } as unknown as AbsClient;
+    const picks = (titles: string[]) => titles.map(title => ({ asin: title, title, genres: ['History'] }));
+    const search = vi.fn().mockResolvedValue(picks(['First', 'Second', 'Third']));
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs,
+      spokarr: { discover: async () => [], search } as unknown as SpokarrClient });
+    apps.push(app);
+    const visit = async () => (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } }))
+      .json<BrowseFeed>().sections.flatMap(row => row.items.map(book => book.title));
+    const original = await visit();
+    hours += 4;
+    search.mockRejectedValueOnce(new Error('rate limited'));
+    expect(await visit()).toEqual(original);
+    search.mockResolvedValue(picks(['Fourth']));
+    const retried = await visit();
+    expect(retried).toContain('Fourth');
+    expect(retried.filter(title => original.includes(title))).toHaveLength(2);
+    expect(await visit()).toEqual(retried);
+  });
+
+  it('keeps older picks playable and eligible when they leave the discovery response', async () => {
+    const config = makeTestConfig();
+    const library = [{ id: 'old', media: { metadata: { title: 'Old', asin: 'Old' } } }];
+    const progress = new Map<string, { currentTime: number }>();
+    const abs = {
+      getLibraryItems: async () => library,
+      getListeningSeconds: async () => new Map(),
+      getMeProgress: async () => progress,
+    } as unknown as AbsClient;
+    let titles = ['Old', 'Other'];
+    const discover = vi.fn(async () => [{ id: 'popular', title: 'Popular', items: titles.map(title => ({ asin: title, title })) }]);
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr: { discover } as unknown as SpokarrClient });
+    apps.push(app);
+    const visit = async () => (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } }))
+      .json<BrowseFeed>().sections.flatMap(row => row.items.map(book => [book.title, book.libraryItemId]));
+    expect(await visit()).toEqual([['Old', 'old'], ['Other', null]]);
+    titles = ['Fresh'];
+    library.splice(0, 1, { id: 'other', media: { metadata: { title: 'Other', asin: 'Other' } } });
+    expect(await visit()).toEqual([['Old', null], ['Other', 'other']]);
+    progress.set('other', { currentTime: 32 });
+    discover.mockRejectedValueOnce(new Error('upstream unavailable'));
+    expect(await visit()).toEqual([['Old', null]]);
+    expect(await visit()).toEqual([['Old', null], ['Fresh', null]]);
+  });
+
+  it('introduces verified personal picks gradually and keeps their explanations current', async () => {
+    const config = makeTestConfig();
+    let genre = 'Fantasy';
+    let hours = 0;
+    const abs = {
+      getLibraryItems: async () => [{ id: 'seed', media: { metadata: { title: 'Seed', genres: [genre] } } }],
+      getListeningSeconds: async () => new Map([['seed', hours * 3600]]),
+      getMeProgress: async () => new Map(),
+    } as unknown as AbsClient;
+    const spokarr = {
+      discover: async () => [{ id: 'popular', title: 'Popular', items: ['One', 'Two'].map(title => ({ title, asin: title })) }],
+      search: async () => [{ asin: genre, title: genre + ' book', genres: [genre] }],
+    } as unknown as SpokarrClient;
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
+    apps.push(app);
+    const visit = async () => (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } })).json<BrowseFeed>();
+    expect((await visit()).sections.map(row => row.kind)).toEqual(['discovery']);
+    hours = 2;
+    expect((await visit()).sections.map(row => row.kind)).toEqual(['discovery', 'personalized']);
+    genre = 'History';
+    const changed = await visit();
+    expect(changed.sections.flatMap(row => row.items.map(book => book.title))).toContain('Fantasy book');
+    expect(changed.sections.some(row => row.kind === 'personalized' && row.title.includes('Fantasy'))).toBe(false);
+  });
+
+  it('discards a delayed visit that finishes after newer playback and library evidence', async () => {
+    const config = makeTestConfig();
+    let hours = 2;
+    const abs = {
+      getLibraryItems: async () => [{ id: 'seed', media: { metadata: { title: 'Origin', genres: ['History'] } } }],
+      getListeningSeconds: async () => new Map([['seed', hours * 3600]]),
+      getMeProgress: async () => new Map(),
+    } as unknown as AbsClient;
+    const picks = (titles: string[]) => titles.map(title => ({ asin: title, title, genres: ['History'] }));
+    const search = vi.fn().mockResolvedValue(picks(['One', 'Two', 'Three']));
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs,
+      spokarr: { discover: async () => [], search } as unknown as SpokarrClient });
+    apps.push(app);
+    const visit = async () => (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } }))
+      .json<BrowseFeed>().sections.flatMap(row => row.items.map(book => book.title));
+    const original = await visit();
+    let started!: () => void;
+    const pending = new Promise<void>(resolve => { started = resolve; });
+    let finish!: () => void;
+    search.mockImplementationOnce(() => new Promise(resolve => {
+      started();
+      finish = () => resolve(picks(['Stale']));
+    }));
+    const delayed = visit();
+    await pending;
+    hours += 2;
+    search.mockResolvedValue(picks(['Fresh']));
+    const updated = await visit();
+    expect(updated.filter(title => !original.includes(title))).toEqual(['Fresh']);
+    finish();
+    expect(await delayed).toEqual(updated);
+    expect(await visit()).toEqual(updated);
   });
 
   it('explains fleet-battle recommendations from this listener’s sustained playback regardless of ownership', async () => {

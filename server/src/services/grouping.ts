@@ -130,10 +130,7 @@ export interface AbsMatchCandidate {
   asin?: string | null;
 }
 
-export function groupCatalogBooks(
-  spokarrBooks: SpokarrBook[],
-  absMatches: AbsMatchCandidate[] = []
-): CatalogBook[] {
+export function libraryMatch(absMatches: AbsMatchCandidate[]) {
   const absByKey = new Map<string, string>();
   const absByAsin = new Map<string, string>();
   for (const item of absMatches) {
@@ -149,6 +146,15 @@ export function groupCatalogBooks(
     }
   }
 
+  return (asin: string, groupKey: string, part: ReturnType<typeof extractPartInfo>) =>
+    absByAsin.get(asin.trim().toUpperCase()) ?? absByKey.get(partMatchKey(groupKey, part)) ?? null;
+}
+
+export function groupCatalogBooks(
+  spokarrBooks: SpokarrBook[],
+  absMatches: AbsMatchCandidate[] = []
+): CatalogBook[] {
+  const match = libraryMatch(absMatches);
   const bookGroups = new Map<string, SpokarrBook[]>();
   for (const b of spokarrBooks) {
     const baseTitle = stripReleaseNoise(b.title);
@@ -194,9 +200,7 @@ export function groupCatalogBooks(
       // Multipart catalog status can refer to a separate import of just one part.
       const absId = isMultipart ? null :
         absIdFromSpokarr ??
-        absByAsin.get(first.asin.trim().toUpperCase()) ??
-        absByKey.get(partMatchKey(groupKey, part)) ??
-        null;
+        match(first.asin, groupKey, part);
 
       const orderedParts = isMultipart
         ? parts.filter((entry, index) =>

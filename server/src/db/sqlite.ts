@@ -19,6 +19,9 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec('PRAGMA foreign_keys = ON;');
 
   db.exec(`
+    CREATE TABLE IF NOT EXISTS browse_feeds (
+      listener TEXT PRIMARY KEY, baseline REAL NOT NULL, revision INTEGER NOT NULL, sections TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS listening_events (
       user_id TEXT NOT NULL, session_id TEXT NOT NULL, changed_at INTEGER NOT NULL,
       item_id TEXT NOT NULL, seconds REAL NOT NULL, received_at INTEGER NOT NULL,
