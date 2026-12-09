@@ -235,31 +235,53 @@ function collectWorks(candidates: DiscoveryCandidate[], readRules?: GroupingCorr
     correctionBetween(keys.get(a)!, keys.get(b)!, rules);
   // Anchor works to authorized LibraryItems before optional provider editions arrive.
   const ordered = [...recordings].sort((a, b) => Number(b.book.inLibrary) - Number(a.book.inLibrary));
-  const explicitGroups: DiscoveryCandidate[][] = [];
+  const explicitGroups = new Set<DiscoveryCandidate[]>();
+  const correctedGroups = new Set<DiscoveryCandidate[]>();
   for (const candidate of ordered) {
-    const matches = explicitGroups.filter((group) =>
+    if (!keys.get(candidate)!.some(key => affected.has(key))) {
+      explicitGroups.add([candidate]);
+      continue;
+    }
+    const matches = [...correctedGroups].filter((group) =>
       group.some((other) => correction(other, candidate) === 'combine') &&
       group.every((other) => correction(other, candidate) !== 'separate'));
     const first = matches[0];
     if (!first) {
-      explicitGroups.push([candidate]);
+      const group = [candidate];
+      explicitGroups.add(group);
+      correctedGroups.add(group);
       continue;
     }
     first.push(candidate);
     for (const group of matches.slice(1)) {
       if (first.every((a) => group.every((b) => correction(a, b) !== 'separate'))) {
         first.push(...group);
-        explicitGroups.splice(explicitGroups.indexOf(group), 1);
+        explicitGroups.delete(group);
+        correctedGroups.delete(group);
       }
     }
   }
 
   const groups: DiscoveryCandidate[][] = [];
+  const groupsByTitle = new Map<string, DiscoveryCandidate[][]>();
   for (const component of explicitGroups) {
-    const matches = groups.filter((group) => group.every((a) => component.every((b) =>
+    // Matching requires every pair to agree, including the two first members.
+    // Index each spelling sameWork can compare, then check the full group.
+    const { full, base, subtitle } = workTitle(component[0].book);
+    const titles = new Set([full, base, base + subtitle]);
+    const possible = new Set([...titles].flatMap(title => groupsByTitle.get(title) ?? []));
+    const matches = [...possible].filter(group => group.every(a => component.every(b =>
       correction(a, b) !== 'separate' && sameWork(a, b))));
-    if (matches.length === 1) matches[0].push(...component);
-    else groups.push(component);
+    if (matches.length === 1) {
+      matches[0].push(...component);
+    } else {
+      groups.push(component);
+      for (const title of titles) {
+        const bucket = groupsByTitle.get(title) ?? [];
+        bucket.push(component);
+        groupsByTitle.set(title, bucket);
+      }
+    }
   }
 
   // Browse keeps provider ordering independent of which recordings the listener owns.

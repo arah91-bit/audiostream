@@ -138,9 +138,26 @@ export function registerBrowseRoutes(
     }
     if (previous) {
       const current = new Map(feed.sections.flatMap(row => row.items.map(book => [book.id, book] as const)));
+      const currentByCopy = new Map<string, CatalogBook>();
+      const copyIds = (book: CatalogBook) => [book, book.defaultEdition, ...book.editions]
+        .flatMap(copy => copy.libraryItemId ? [copy.libraryItemId] : []);
+      for (const book of current.values()) {
+        for (const copy of copyIds(book)) currentByCopy.set(copy, book);
+      }
+      const retained = new Set<string>();
       const refreshAvailability = retainedBookAvailability(absCandidates);
       previous.sections = previous.sections.map(row => {
-        const items = rank(row.items.map(old => current.get(old.id) ?? refreshAvailability(old)));
+        const items = rank(row.items.flatMap(old => {
+          let book = current.get(old.id);
+          if (!book) {
+            const refreshed = refreshAvailability(old);
+            const matches = new Set(copyIds(refreshed).map(id => currentByCopy.get(id)).filter(match => match !== undefined));
+            book = matches.size === 1 ? [...matches][0] : refreshed;
+          }
+          if (retained.has(book.id)) return [];
+          retained.add(book.id);
+          return [book];
+        }));
         for (const book of items) {
           if ((row.id === 'library' || book.id.startsWith('abs::')) && !book.inLibrary) profile.excludedIds.add(book.id);
         }
