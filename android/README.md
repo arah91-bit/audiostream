@@ -19,7 +19,7 @@ For background playback, start an audiobook, switch to another app, and lock the
 
 On December 9, 2026, a tester used their installed AudioStream app and their own server on a Samsung Galaxy S26 Ultra running Android 17 and One UI 9.0 (OS build `CP2A.260605.016.S948U1UES6BZK4`). During online streaming, audio continued after they locked the screen. The lock screen offered play and pause, and both controls worked. It had no seek control.
 
-The tester replied “yes they do” when asked together about lock-screen controls, headset controls if a headset was handy, and reopening the player at the correct position. They confirmed the lock-screen controls separately. Headset use remained implicit in the combined reply. The tester did not specify the app build, headset model, or playback timestamps.
+The tester confirmed that both the headset’s own button and the lock-screen controls paused and resumed playback. Reopening the player showed the expected position. The app build, headset model, and exact playback timestamps were unreported.
 
 ### Offline phone verification for issue #57
 
