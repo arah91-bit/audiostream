@@ -44,6 +44,56 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     }
   });
 
+  it('explains fleet-battle recommendations from this listener’s sustained playback regardless of ownership', async () => {
+    const config = makeTestConfig();
+    const seed = { id: 'seed', media: { metadata: { title: 'Engaging the Enemy', genres: ['Fleet Battles'] } } };
+    const fleet = { asin: 'FLEET', title: 'Victory at Dawn', authors: ['V. Dawn'], genres: ['Fleet Battles'] };
+    const pursuit = { asin: 'PURSUIT', title: 'Last Pursuit', authors: ['R. Sky'], genres: ['Fleet Battles'] };
+    const collision = { asin: 'LOVE', title: 'Engaging Hearts', authors: ['R. Love'], genres: ['Romance'] };
+    let owned = fleet;
+    const abs = new AbsClient(config.absUrl, config.absLibraryId);
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/items')) return Response.json({ results: [seed,
+        { id: 'owned', media: { metadata: { title: owned.title, authorName: owned.authors[0], asin: owned.asin } } },
+      ], total: 2 });
+      if (url.pathname === '/api/me') return Response.json({ mediaProgress: [
+        { libraryItemId: 'seed', currentTime: 30000, isFinished: true },
+      ] });
+      if (url.pathname === '/api/me/listening-sessions') {
+        const sustained = new Headers(init?.headers).get('authorization') === 'Bearer token-fleet';
+        const session = { id: 'session', mediaType: 'book', libraryItemId: 'seed', timeListening: sustained ? 3600 : 120 };
+        // Two overlapping device reports describe the same ten minutes.
+        const overlap = { ...session, timeListening: 610, startedAt: 10000, updatedAt: 620000 };
+        const reports = sustained ? [session] : [
+          ...Array.from({ length: 10 }, () => session),
+          overlap, { ...overlap, id: 'second-device' },
+        ];
+        return Response.json({ sessions: [...reports, { ...session, id: 'offline', timeListening: null }], numPages: 1 });
+      }
+      throw new Error(String(input));
+    });
+    try {
+      const app = await buildApp({ config, db: openDatabase(':memory:'), abs,
+        spokarr: { discover: async () => [], search: async () => [fleet, collision, pursuit] } as unknown as SpokarrClient });
+      apps.push(app);
+      const browse = async (user: string) => (await app.inject({ url: '/api/browse',
+        headers: { cookie: authCookie(config, user) } })).json<BrowseFeed>().sections.filter(row => row.kind === 'personalized');
+      const first = await browse('fleet');
+      expect(first).toHaveLength(1);
+      expect(first[0].title).toContain('Engaging the Enemy');
+      expect(first[0].title).toContain('Fleet Battles');
+      expect(first[0].items.map(book => book.title).sort()).toEqual(['Last Pursuit', 'Victory at Dawn']);
+      owned = pursuit;
+      const second = await browse('fleet');
+      expect(second[0].items.map(book => book.id)).toEqual(first[0].items.map(book => book.id));
+      expect(second[0].items.find(book => book.inLibrary)?.title).toBe('Last Pursuit');
+      expect(await browse('sampler')).toEqual([]);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it('marks the 501st Audiobookshelf item owned and opens its LibraryItem', async () => {
     const config = makeTestConfig();
     const target = {

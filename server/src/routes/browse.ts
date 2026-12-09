@@ -26,6 +26,7 @@ import {
 } from '../services/catalog.js';
 import { correctShelfBooks } from '../services/discovery-grouping.js';
 import { groupCatalogBooks } from '../services/grouping.js';
+import { buildListeningProfile, relatedBookSections } from '../services/listening-profile.js';
 import { rankBookEditions } from '../services/quality-ranking.js';
 
 export const BROWSE_CATEGORIES: BrowseCategory[] = [
@@ -58,9 +59,11 @@ export function registerBrowseRoutes(
 
   app.get('/api/browse', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
-    const [discoverRaw, absItems] = await Promise.all([
+    const [discoverRaw, absItems, seconds, progress] = await Promise.all([
       spokarr.discover().catch(() => []),
       abs.getLibraryItems(token).catch(() => []),
+      Promise.resolve().then(() => abs.getListeningSeconds(token)).catch(() => new Map()),
+      Promise.resolve().then(() => abs.getMeProgress(token)).catch(() => new Map()),
     ]);
 
     const absCandidates = toAbsMatchCandidates(absItems);
@@ -92,9 +95,25 @@ export function registerBrowseRoutes(
       if (items.length) sections.push({ kind: 'discovery', id: 'library', title: 'Your library', items });
     }
 
+    const profile = buildListeningProfile(absItems, seconds, progress);
+    const related = await relatedBookSections(profile, absItems, spokarr, groupingCorrections).catch(() => []);
+    const seen = new Set(profile.excludedIds);
+    const selected = [...related, ...sections].map(section => {
+      const items = section.items.filter(book => {
+        if (seen.has(book.id) || (book.libraryItemId && seen.has(`abs::${book.libraryItemId}`))) return false;
+        seen.add(book.id);
+        return true;
+      });
+      return { ...section, items: rank(items) };
+    });
+    let remaining = 60;
     const feed: BrowseFeed = {
       categories: BROWSE_CATEGORIES,
-      sections,
+      sections: selected.flatMap(section => {
+        const items = section.items.slice(0, remaining);
+        remaining -= items.length;
+        return items.length ? [{ ...section, items }] : [];
+      }),
     };
     return feed;
   });
