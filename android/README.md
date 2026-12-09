@@ -46,3 +46,5 @@ sha256sum "$out/AudioStream-Android.apk"
 ```
 
 Compare the reported signer certificate SHA-256 with the maintainer's release certificate. Attach the verified APK to the intended GitHub release, then update the Android link in the project installation table to that asset. On a phone, follow the installation link, install, open the app, and pair with the owner dashboard QR code. Android requires matching signing certificates for an in-place update. Use a separate test device for verification if the debug preview is already in use.
+
+The [public 0.1.2 APK](https://github.com/arah91-bit/audiostream/releases/tag/android-v0.1.2) downloaded through the installation-page link matched SHA-256 `010cbbefa27d18c1ae9ea6c80164bd194c4aeed9dfdc36aa614658eb6ba60a7a`. On a clean Android 16 emulator it upgraded the public 0.1.1 APK in place. The installed package reported version code 3, opened the server pairing link, signed in, and displayed both fixture books.
