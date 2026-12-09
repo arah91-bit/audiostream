@@ -19,6 +19,10 @@ For background playback, start an audiobook, switch to another app, and lock the
 
 On December 9, 2026, a tester using their installed AudioStream app and their own server on a Samsung Galaxy S26 Ultra confirmed that audiobook audio continued with the screen locked. Asked whether pause and resume worked from the lock screen and, if a headset was handy, from the headset, and whether the player reopened at the correct position, the tester replied “yes they do.” The reply covered those checks together and left headset use implicit. The tester reported Android 17 with One UI 9.0. The app build, headset model, and playback timestamps were unspecified. This session used online streaming.
 
+### Offline phone verification for issue #57
+
+On the same Galaxy S26 Ultra running Android 17 and One UI 9.0, the tester downloaded a new book, went offline, closed AudioStream, and reopened it. The downloaded book played and chapter seeking worked. The app build was unspecified.
+
 ### Build and verify a release APK
 
 From the repository root, run `npm ci`. In the Android directory, build and test the release variant. These commands use Android SDK Build Tools 36.0.0 and an existing project release keystore. Set `ANDROID_HOME`, `RELEASE_KEYSTORE` (absolute path), and `RELEASE_KEY_ALIAS` in your shell. The signer prompts for passwords.
