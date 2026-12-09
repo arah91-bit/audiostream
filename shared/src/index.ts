@@ -466,6 +466,7 @@ export interface BrowseCategory {
 }
 
 export interface BrowseSection {
+  kind?: 'discovery' | 'personalized';
   id: string;
   title: string;
   items: CatalogBook[];

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { BrowseCategoryResponse, SearchCatalogResponse } from '@audiostream/shared';
+import type { BrowseFeed, BrowseCategoryResponse, SearchCatalogResponse } from '@audiostream/shared';
 import { buildApp } from '../app.js';
 import { AbsClient } from '../clients/abs.js';
 import { SpokarrClient, type SpokarrBook, type SpokarrDiscoverRow } from '../clients/spokarr.js';
@@ -299,6 +299,32 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     );
     expect(phm?.inLibrary).toBe(false);
     expect(phm?.libraryItemId).toBeNull();
+  });
+
+  it('labels discovery and places a work on its first shelf with all Editions', async () => {
+    const config = makeTestConfig();
+    const first = { asin: 'B000000001', title: 'Elantris', authors: ['Brandon Sanderson'] };
+    const second = { ...first, asin: 'B000000002', title: 'Elantris (Dramatized Adaptation)' };
+    const other = { asin: 'B000000003', title: 'Other Work', authors: ['Another Author'] };
+    const app = await buildApp({
+      config, db: openDatabase(':memory:'),
+      abs: { getLibraryItems: async () => [] } as unknown as AbsClient,
+      spokarr: { discover: async () => [
+        { id: 'new', title: 'New', items: [first] },
+        { id: 'trending', title: 'Trending', items: [first, other, second] },
+      ] } as unknown as SpokarrClient,
+    });
+    apps.push(app);
+    const res = await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } });
+    expect(res.statusCode).toBe(200);
+    const { sections } = res.json<BrowseFeed>();
+    expect(sections.map(section => section.items.map(book => book.title))).toEqual([
+      ['Elantris'], ['Other Work'],
+    ]);
+    expect(sections[0].items[0].editions.flatMap(edition => edition.asins).sort()).toEqual([
+      first.asin, second.asin,
+    ]);
+    expect(sections).toEqual([expect.objectContaining({ kind: 'discovery' }), expect.objectContaining({ kind: 'discovery' })]);
   });
 
   it('serves genre/category-filtered CatalogBook lists grouped, ranked, and annotated with inLibrary', async () => {

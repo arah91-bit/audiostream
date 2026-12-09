@@ -764,8 +764,8 @@ describe('App phone-first shell, navigation, and themes', () => {
       if (url === '/api/saved/cat-1/imports/job-1/ready-notice') {
         return new Response(JSON.stringify({ claimed: true }), { status: 200 });
       }
-      if (url === '/api/home') {
-        return new Response(JSON.stringify(unownedHome), { status: 200 });
+      if (url === '/api/browse') {
+        return Response.json({ categories: [], sections: unownedHome.discoverRows });
       }
       return baseImpl(input, init);
     });
@@ -773,6 +773,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
     const bookTrigger = await screen.findByRole('button', {
       name: /The Way of Kings/i,
     });
@@ -1086,6 +1087,7 @@ function stubBrowseFetch() {
     sections: [
       {
         id: 'top-picks',
+        kind: 'discovery',
         title: 'Top Picks',
         items: [ownedBook, unownedBook],
       },
@@ -1154,6 +1156,10 @@ describe('Catalog-First Browse tab', () => {
       screen.getByPlaceholderText(/search any audiobook/i)
     ).toBeInTheDocument();
 
+    expect(screen.getByRole('heading', { name: 'For You' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Genres' })).toBeInTheDocument();
+    expect(screen.getByText('Discovery picks')).toBeInTheDocument();
+
     // Genre chips & discover section load from /api/browse
     expect(
       await screen.findByRole('button', { name: 'Fantasy' })
@@ -1168,6 +1174,38 @@ describe('Catalog-First Browse tab', () => {
     // Only owned book has the subtle green inLibrary checkmark
     const checks = screen.getAllByLabelText('In library');
     expect(checks).toHaveLength(1);
+  });
+
+  it('returns to For You when Browse is reopened after visiting a genre', async () => {
+    stubBrowseFetch();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
+    await user.click(await screen.findByRole('button', { name: 'Fantasy' }));
+    await screen.findByText('The Name of the Wind');
+    await user.click(screen.getByRole('button', { name: 'Home' }));
+    await user.click(screen.getByRole('button', { name: 'Browse' }));
+    expect(await screen.findByRole('heading', { name: 'For You' })).toBeInTheDocument();
+    expect(screen.getByText('Project Hail Mary')).toBeInTheDocument();
+  });
+
+  it('plays a For You LibraryItem immediately', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const upstream = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/player/item-99/play' && init?.method === 'POST') {
+        return Response.json({ session: { ...makePlaybackSession(), libraryItemId: 'item-99', title: 'The Way of Kings' } });
+      }
+      return upstream(input, init);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
+    await user.click(await screen.findByRole('button', { name: /The Way of Kings/i }));
+    const details = await screen.findByRole('dialog', { name: /The Way of Kings/i });
+    await user.click(within(details).getByRole('button', { name: 'Play' }));
+    const player = await screen.findByRole('dialog', { name: /now playing/i });
+    expect(within(player).getByText('The Way of Kings')).toBeInTheDocument();
   });
 
   it('filters catalog by genre chip and opens CatalogBook detail sheet on tap', async () => {
