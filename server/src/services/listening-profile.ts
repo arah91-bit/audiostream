@@ -1,34 +1,38 @@
 import type { BrowseSection, CatalogBook } from '@audiostream/shared';
-import { normalizeAbsMetadata, type AbsRawItem, type AbsUserProgress } from '../clients/abs.js';
+import { type AbsRawItem, type AbsUserProgress } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { GroupingCorrectionStore } from '../db/grouping-correction-store.js';
-import { toAbsMatchCandidates } from './catalog.js';
-import { correctShelfBooks } from './discovery-grouping.js';
-import { catalogBookId, groupCatalogBooks, normalizeKey, stripReleaseNoise } from './grouping.js';
+import { browseCatalogBooks, mergeDiscoverySearch } from './catalog.js';
+import { normalizeKey } from './grouping.js';
 
-type Work = ReturnType<typeof normalizeAbsMetadata> & { id: string; seconds: number };
+type Work = Pick<CatalogBook, 'title' | 'series' | 'authors'> & { genres: string[]; seconds: number };
+
+export function excludedFromBrowse(book: CatalogBook, excluded: Set<string>) {
+  const played = (id: string | null) => Boolean(id && excluded.has(`abs::${id}`));
+  return excluded.has(book.id) || played(book.libraryItemId) || [book.defaultEdition, ...book.editions].some(edition =>
+    played(edition.libraryItemId) || (edition.id?.startsWith('edition::abs::') && excluded.has(edition.id.slice('edition::'.length))));
+}
 
 export function buildListeningProfile(items: AbsRawItem[], secondsByItem: Map<string, number>,
-  progress: Map<string, AbsUserProgress>) {
-  const works = new Map<string, Work>();
+  progress: Map<string, AbsUserProgress>, corrections?: GroupingCorrectionStore) {
+  const works: Work[] = [];
   const excludedIds = new Set<string>();
   let totalSeconds = 0;
   for (const item of items) {
-    const meta = normalizeAbsMetadata(item.media?.metadata);
-    const id = catalogBookId(stripReleaseNoise(meta.title), meta.authors[0] ?? '');
     const seconds = secondsByItem.get(item.id) ?? 0;
     const checkpoint = progress.get(item.id);
     if (seconds || checkpoint?.isFinished || checkpoint?.currentTime || checkpoint?.progress) {
-      excludedIds.add(id);
       excludedIds.add(`abs::${item.id}`);
     }
-    if (!seconds) continue;
     totalSeconds += seconds;
-    const existing = works.get(id);
-    if (existing) existing.seconds += seconds;
-    else works.set(id, { ...meta, id, seconds });
   }
-  return { interests: listeningInterests([...works.values()]), excludedIds, totalSeconds };
+  for (const book of mergeDiscoverySearch(items.filter(item => secondsByItem.get(item.id)), [], [], corrections)) {
+    const ids = new Set([book.defaultEdition, ...book.editions].map(edition =>
+      edition.libraryItemId ?? edition.id?.replace(/^edition::abs::/, '')));
+    const seconds = [...ids].reduce((sum, id) => sum + (id ? secondsByItem.get(id) ?? 0 : 0), 0);
+    works.push({ ...book, genres: book.genres ?? [], seconds });
+  }
+  return { interests: listeningInterests(works), excludedIds, totalSeconds };
 }
 
 type Interest = {
@@ -55,7 +59,7 @@ function listeningInterests(works: Work[]): Interest[] {
       interests.set(key, interest);
     };
     work.series.forEach(series => record('Series', series.title));
-    work.authors.forEach(author => record('Author', author));
+    work.authors.filter(author => normalizeKey(author) !== 'unknownauthor').forEach(author => record('Author', author));
     work.genres.forEach(genre => record('Subject', genre));
   }
   return [...interests.values()].sort((a, b) => b.works - a.works || b.seconds - a.seconds).slice(0, 12);
@@ -91,9 +95,8 @@ export async function relatedBookSections(profile: ReturnType<typeof buildListen
   const results = await Promise.all(interests.map(({ kind, value }) => kind === 'Subject'
     ? catalog.search('', limit, { genre: value }) : catalog.search(value, limit)));
   const recordings = new Map(results.flat().map(recording => [recording.asin, recording]));
-  const books = correctShelfBooks(groupCatalogBooks([...recordings.values()], toAbsMatchCandidates(library)), corrections)
-    .filter(book => !profile.excludedIds.has(book.id) &&
-      !(book.libraryItemId && profile.excludedIds.has(`abs::${book.libraryItemId}`)));
+  const books = browseCatalogBooks(library, [...recordings.values()], corrections)
+    .filter(book => !excludedFromBrowse(book, profile.excludedIds));
   const shelves = interests.map(interest => ({
     section: interestShelf(interest),
     candidates: books.filter(book => matchesInterest(book, interest)).values(),

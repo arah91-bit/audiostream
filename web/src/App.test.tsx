@@ -1189,6 +1189,36 @@ describe('Catalog-First Browse tab', () => {
     expect(screen.getByText('Project Hail Mary')).toBeInTheDocument();
   });
 
+  it('keeps cached picks while refreshing Browse and ignores a late response from a previous visit', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const upstream = fetchMock.getMockImplementation()!;
+    let visit = 0;
+    let finish!: () => void;
+    fetchMock.mockImplementation(async (input, init) => {
+      const response = await upstream(input, init);
+      if (input !== '/api/browse' || ++visit === 1) return response;
+      const feed: BrowseFeed = await response.json();
+      feed.sections[0].title = visit === 2 ? 'Obsolete picks' : 'Current picks';
+      if (visit === 2) await new Promise<void>(resolve => { finish = resolve; });
+      return Response.json(feed);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const browse = await screen.findByRole('button', { name: 'Browse' });
+    const home = screen.getByRole('button', { name: 'Home' });
+    await user.click(browse);
+    await screen.findByText('Top Picks');
+    await user.click(home);
+    await user.click(browse);
+    expect(screen.getByText('Top Picks')).toBeInTheDocument();
+    await user.click(home);
+    await user.click(browse);
+    await screen.findByText('Current picks');
+    await act(async () => finish());
+    expect(screen.queryByText('Obsolete picks')).toBeNull();
+    expect(screen.getByText('Current picks')).toBeInTheDocument();
+  });
+
   it('plays a For You LibraryItem immediately', async () => {
     const { fetchMock } = stubBrowseFetch();
     const upstream = fetchMock.getMockImplementation()!;

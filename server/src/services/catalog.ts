@@ -16,7 +16,6 @@ import {
   editionId,
   extractPartInfo,
   groupCatalogBooks,
-  libraryMatch,
   normalizeKey,
   type AbsMatchCandidate,
 } from './grouping.js';
@@ -119,6 +118,11 @@ export function mergeDiscoverySearch(
     .map((book) => ({ ...book, progress: book.progress ?? null }));
 }
 
+export function browseCatalogBooks(library: AbsRawItem[], recordings: SpokarrBook[], corrections?: GroupingCorrectionStore) {
+  const order = new Map(recordings.map((recording, index) => [recording.asin, index]));
+  return groupDiscoveryBooks(discoverySearchCandidates(library, recordings, []), corrections, order);
+}
+
 export function discoverySearchCandidates(
   absItems: AbsRawItem[],
   spokarrItems: SpokarrBook[],
@@ -161,14 +165,14 @@ export function toAbsMatchCandidates(items: AbsRawItem[]): AbsMatchCandidate[] {
 
 /** Refresh Play targets on retained Browse picks outside the current catalog result window. */
 export function retainedBookAvailability(candidates: AbsMatchCandidate[]) {
-  const match = libraryMatch(candidates);
+  const byAsin = new Map(candidates.filter(item => item.asin).map(item => [item.asin!.trim().toUpperCase(), item.id]));
   const ids = new Set(candidates.map(item => item.id));
   return (book: CatalogBook): CatalogBook => {
     const editions = (book.editions.length ? book.editions : [book.defaultEdition]).map(edition => {
       let libraryItemId = edition.libraryItemId;
       if (!libraryItemId || !ids.has(libraryItemId)) {
-        const key = catalogBookId(edition.title, book.authors[0] ?? '');
-        libraryItemId = edition.partCount > 1 ? null : match(edition.primaryAsin, key, extractPartInfo(edition.title));
+        libraryItemId = edition.partCount === 1 && edition.asins.length
+          ? byAsin.get(edition.primaryAsin.trim().toUpperCase()) ?? null : null;
       }
       return { ...edition, libraryItemId };
     });
