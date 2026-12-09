@@ -1,5 +1,6 @@
 """Disposable loopback acquisition server adapted from the Android acceptance fixture."""
 
+import argparse
 import io
 import json
 import re
@@ -8,7 +9,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 DURATION = 90
-USER = {"id": "alice", "username": "alice", "type": "user"}
 JOBS = {}
 CLAIMS = {}
 PLAYS = {}
@@ -74,13 +74,18 @@ class Fixture(BaseHTTPRequestHandler):
             item = match[1]
             JOBS[item]["job"].update(status="ready", progress=100, message="Ready", libraryItemId=item)
             return self.json(JOBS[item])
+        username = self.server.username
+        user = {"id": username, "username": username, "type": "user"}
+        cookie = f"audiostream_session={username}"
         if path == "/api/auth/login" and post:
-            return self.json({"user": USER}, headers={
-                "Set-Cookie": "audiostream_session=alice; Path=/; HttpOnly; Max-Age=1800"
+            if body.get("username") != username or body.get("password") != "fixture":
+                return self.json({"error": "Invalid credentials"}, 401)
+            return self.json({"user": user}, headers={
+                "Set-Cookie": f"{cookie}; Path=/; HttpOnly; Max-Age=1800"
             })
         if path == "/api/auth/me":
-            if self.headers.get("Cookie") == "audiostream_session=alice":
-                return self.json({"user": USER})
+            if self.headers.get("Cookie") == cookie:
+                return self.json({"user": user})
             return self.json({"error": "Sign in"}, 401)
 
         simple = {
@@ -172,4 +177,10 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    HTTPServer(("127.0.0.1", 18997), Fixture).serve_forever()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=18997)
+    parser.add_argument("--username", default="alice")
+    args = parser.parse_args()
+    with HTTPServer(("127.0.0.1", args.port), Fixture) as server:
+        server.username = args.username
+        server.serve_forever()

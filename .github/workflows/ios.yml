@@ -20,6 +20,12 @@ on:
       - 'tsconfig.base.json'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
+    inputs:
+      acceptance:
+        description: Simulator acceptance journey
+        type: choice
+        options: [all, acquisition, pairing]
+        default: all
 
 permissions:
   contents: read
@@ -102,19 +108,28 @@ jobs:
             /UIKitApplication:app[.]audiostream[.]listener/ && $1 ~ /^[0-9]+$/ { running=1 }
             END { exit !running }'
           echo "AUDIOSTREAM_SIMULATOR=$device" >> "$GITHUB_ENV"
-      - name: Exercise iPhone acquisition and native playback
+      - name: Exercise iPhone listener acceptance
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 25
         run: |
           python3 ios/tests/listener_fixture.py > "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
           fixture=$!
-          trap 'kill "$fixture"; cat "$RUNNER_TEMP/listener-fixture.log"' EXIT
+          python3 ios/tests/listener_fixture.py --port 18998 --username alice >> "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
+          alice=$!
+          python3 ios/tests/listener_fixture.py --port 18999 --username bob >> "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
+          bob=$!
+          trap 'kill "$fixture" "$alice" "$bob"; cat "$RUNNER_TEMP/listener-fixture.log"' EXIT
           for attempt in {1..20}; do
             if curl --silent --fail http://127.0.0.1:18997/fixture/state >/dev/null; then break; fi
             sleep 1
           done
           curl --silent --show-error --fail http://127.0.0.1:18997/fixture/state >/dev/null
-          xcodebuild -project ios/AudioStream.xcodeproj -scheme ListenerAcceptance \
+          case "${{ inputs.acceptance }}" in
+            pairing) filter=(-only-testing:ListenerAcceptance/PairingAcceptanceTests) ;;
+            acquisition) filter=(-only-testing:ListenerAcceptance/ListenerAcceptanceTests) ;;
+            *) filter=() ;;
+          esac
+          xcodebuild "${filter[@]}" -project ios/AudioStream.xcodeproj -scheme ListenerAcceptance \
             -destination "platform=iOS Simulator,id=$AUDIOSTREAM_SIMULATOR" \
             -derivedDataPath "$RUNNER_TEMP/audiostream" -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/ListenerAcceptance.xcresult" \
