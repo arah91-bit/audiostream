@@ -96,7 +96,8 @@ final class ListenerAcceptanceTests: XCTestCase {
     @MainActor
     private func startImport(_ item: String, in app: XCUIApplication, chooseSecondEdition: Bool = false) async throws {
         let web = app.webViews.firstMatch
-        tap(web.buttons["Browse"])
+        // WKWebView can take over a minute to expose the listener on a cold simulator.
+        tap(web.buttons["Browse"], timeout: 120)
         let title = "Fixture \(item)"
         let searchLabel = NSPredicate(format: "label == %@ OR placeholderValue == %@",
                                       "Search audiobooks", "Search any audiobook…")
