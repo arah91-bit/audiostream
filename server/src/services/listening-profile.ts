@@ -28,36 +28,75 @@ export function buildListeningProfile(items: AbsRawItem[], secondsByItem: Map<st
     if (existing) existing.seconds += seconds;
     else works.set(id, { ...meta, id, seconds });
   }
-  return { works: [...works.values()], excludedIds, totalSeconds };
+  return { interests: listeningInterests([...works.values()]), excludedIds, totalSeconds };
+}
+
+type Interest = {
+  kind: 'Series' | 'Author' | 'Subject';
+  value: string;
+  seed: Work;
+  works: number;
+  seconds: number;
+};
+
+function listeningInterests(works: Work[]): Interest[] {
+  const interests = new Map<string, Interest>();
+  for (const work of works) {
+    if (work.seconds < 1200) continue;
+    const counted = new Set<string>();
+    const record = (kind: Interest['kind'], value: string) => {
+      const normalized = normalizeKey(value);
+      const key = kind + ':' + normalized;
+      if (!normalized || counted.has(key)) return;
+      counted.add(key);
+      const interest = interests.get(key) ?? { kind, value, seed: work, works: 0, seconds: 0 };
+      interest.works++;
+      interest.seconds += Math.min(work.seconds, 3600);
+      interests.set(key, interest);
+    };
+    work.series.forEach(series => record('Series', series.title));
+    work.authors.forEach(author => record('Author', author));
+    work.genres.forEach(genre => record('Subject', genre));
+  }
+  return [...interests.values()].sort((a, b) => b.works - a.works || b.seconds - a.seconds).slice(0, 12);
 }
 
 export async function relatedBookSections(profile: ReturnType<typeof buildListeningProfile>,
   library: AbsRawItem[], catalog: SpokarrClient, corrections?: GroupingCorrectionStore): Promise<BrowseSection[]> {
-  const seed = profile.works.filter(work => work.seconds >= 1200)
-    .sort((a, b) => b.seconds - a.seconds || a.id.localeCompare(b.id))[0];
-  if (!seed) return [];
-  const relationships = [
-    ...seed.series.map(series => ({ kind: 'Series', value: series.title })),
-    ...seed.authors.map(value => ({ kind: 'Author', value })),
-    ...seed.genres.map(value => ({ kind: 'Subject', value })),
-  ].slice(0, 12);
-  const results = await Promise.all(relationships.map(({ kind, value }) => kind === 'Subject'
+  const { interests } = profile;
+  if (!interests.length) return [];
+  const results = await Promise.all(interests.map(({ kind, value }) => kind === 'Subject'
     ? catalog.search('', 60, { genre: value }) : catalog.search(value, 60)));
   const recordings = new Map(results.flat().map(recording => [recording.asin, recording]));
-  const books = correctShelfBooks(groupCatalogBooks([...recordings.values()], toAbsMatchCandidates(library)), corrections);
-  const seen = new Set(profile.excludedIds);
-  const sections: BrowseSection[] = [];
-  for (const { kind, value } of relationships) {
-    const items = books.filter(book => {
-      if (seen.has(book.id) || (book.libraryItemId && seen.has(`abs::${book.libraryItemId}`))) return false;
+  const books = correctShelfBooks(groupCatalogBooks([...recordings.values()], toAbsMatchCandidates(library)), corrections)
+    .filter(book => !profile.excludedIds.has(book.id) &&
+      !(book.libraryItemId && profile.excludedIds.has(`abs::${book.libraryItemId}`)));
+  const shelves = interests.map(({ kind, value, seed, works }) => {
+    const candidates = books.filter(book => {
       const values = kind === 'Series' ? book.series.map(series => series.title)
         : kind === 'Author' ? book.authors : book.genres ?? [];
       return values.some(candidate => normalizeKey(candidate) === normalizeKey(value));
     });
-    if (!items.length) continue;
-    items.forEach(book => seen.add(book.id));
-    sections.push({ kind: 'personalized', id: `related-${seed.id}-${kind}-${normalizeKey(value)}`,
-      title: `Because you listened to ${seed.title} · ${kind}: ${value}`, items });
+    const section: BrowseSection = { kind: 'personalized', id: `related-${kind}-${normalizeKey(value)}`,
+      title: works > 1 ? `${kind}: ${value} · Based on ${works} books you listened to`
+        : `Because you listened to ${seed.title} · ${kind}: ${value}`, items: [] };
+    return { section, candidates: candidates.values() };
+  });
+  // Take one unseen work per interest per pass so large shelves leave room for other interests.
+  const seen = new Set<string>();
+  let added = true;
+  while (added && seen.size < 60) {
+    added = false;
+    for (const { section, candidates } of shelves) {
+      for (const book of candidates) {
+        if (seen.has(book.id)) continue;
+        seen.add(book.id);
+        section.items.push(book);
+        added = true;
+        break;
+      }
+      if (seen.size === 60) break;
+    }
   }
-  return sections;
+  return shelves.map(shelf => shelf.section).filter(section => section.items.length);
 }

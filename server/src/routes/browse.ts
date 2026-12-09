@@ -98,7 +98,7 @@ export function registerBrowseRoutes(
     const profile = buildListeningProfile(absItems, seconds, progress);
     const related = await relatedBookSections(profile, absItems, spokarr, groupingCorrections).catch(() => []);
     const seen = new Set(profile.excludedIds);
-    const selected = [...related, ...sections].map(section => {
+    const selected = (profile.interests.length ? related : sections).map(section => {
       const items = section.items.filter(book => {
         if (seen.has(book.id) || (book.libraryItemId && seen.has(`abs::${book.libraryItemId}`))) return false;
         seen.add(book.id);

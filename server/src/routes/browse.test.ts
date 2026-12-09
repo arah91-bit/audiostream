@@ -75,10 +75,12 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     });
     try {
       const app = await buildApp({ config, db: openDatabase(':memory:'), abs,
-        spokarr: { discover: async () => [], search: async () => [fleet, collision, pursuit] } as unknown as SpokarrClient });
+        spokarr: { discover: async () => [{ id: 'general', title: 'Popular', items: [collision] }], search: async () => [fleet, collision, pursuit] } as unknown as SpokarrClient });
       apps.push(app);
       const browse = async (user: string) => (await app.inject({ url: '/api/browse',
         headers: { cookie: authCookie(config, user) } })).json<BrowseFeed>().sections.filter(row => row.kind === 'personalized');
+      const establishedFeed = (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config, 'fleet') } })).json<BrowseFeed>();
+      expect(establishedFeed.sections.flatMap(row => row.items.map(book => book.title))).not.toContain('Engaging Hearts');
       const first = await browse('fleet');
       expect(first).toHaveLength(1);
       expect(first[0].title).toContain('Engaging the Enemy');
@@ -92,6 +94,38 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     } finally {
       fetchMock.mockRestore();
     }
+  });
+
+  it('represents recurring interests alongside a single long listen across sixty distinct picks', async () => {
+    const config = makeTestConfig();
+    const library = [
+      { id: 'fleet', genre: 'Military Science Fiction', title: 'Engaging the Enemy', seconds: 180000 },
+      { id: 'rose', genre: 'Romance', title: 'First Rose', seconds: 1800 },
+      { id: 'bloom', genre: 'Romance', title: 'Second Bloom', seconds: 1800 },
+      { id: 'current', genre: 'Romance', title: 'Currently Reading', seconds: 0 },
+    ];
+    const abs = {
+      getLibraryItems: async () => library.map(({ id, genre, title }) => ({ id, media: { metadata: { title, genres: [genre] } } })),
+      getListeningSeconds: async () => new Map(library.map(book => [book.id, book.seconds])),
+      getMeProgress: async () => new Map([['current', { currentTime: 120 }], ['rose', { isFinished: true }]]),
+    } as unknown as AbsClient;
+    const search = async (_query: string, _limit: number, { genre }: { genre: string }) => [
+      ...library.filter(book => book.genre === genre).map(book => ({ asin: book.id, title: book.title, genres: [genre] })),
+      ...Array.from({ length: 60 }, (_, i) => ({ asin: genre + i, title: genre + ' pick ' + i, genres: [genre] })),
+    ];
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs,
+      spokarr: { discover: async () => [], search } as unknown as SpokarrClient });
+    apps.push(app);
+    const feed = (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } })).json<BrowseFeed>();
+    const picks = feed.sections.filter(row => row.kind === 'personalized');
+    expect(picks.map(row => row.title)).toEqual([
+      expect.stringMatching(/Romance.*2 books|2 books.*Romance/),
+      expect.stringContaining('Engaging the Enemy'),
+    ]);
+    expect(picks[0].items.length).toBeGreaterThanOrEqual(picks[1].items.length);
+    const books = picks.flatMap(row => row.items);
+    expect(new Set(books.map(book => book.id)).size).toBe(60);
+    expect(books.some(book => library.some(seed => seed.title === book.title))).toBe(false);
   });
 
   it('marks the 501st Audiobookshelf item owned and opens its LibraryItem', async () => {
