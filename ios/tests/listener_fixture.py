@@ -98,6 +98,12 @@ class Fixture(BaseHTTPRequestHandler):
         if path == "/api/auth/me":
             return self.json({"user": account(signed_in)}) if signed_in else self.json({"error": "Sign in"}, 401)
 
+        if path == "/api/home" and self.server.pairing_fixture:
+            return self.json({
+                "continueListening": [{"id": "1", "title": "Downloaded fixture", "duration": DURATION,
+                                       "authorName": "Fixture Author", "progress": {"currentTime": 30}}],
+                "listeningHistory": [], "discoverRows": [],
+            })
         simple = {
             "/api/version": {"version": "test"},
             "/api/home": {"continueListening": [], "listeningHistory": [], "discoverRows": []},
@@ -110,11 +116,6 @@ class Fixture(BaseHTTPRequestHandler):
         if path == "/api/search":
             query = parse_qs(url.query).get("q", [""])[0]
             match = re.fullmatch(r"Fixture ([123])", query)
-            if query == "Downloaded fixture":
-                found = book("1")
-                found.update(title=query, libraryItemId="1", inLibrary=True)
-                found["defaultEdition"]["libraryItemId"] = "1"
-                return self.json({"items": [found], "hasMore": False})
             return self.json({"items": [book(match[1])] if match else [], "hasMore": False})
         if path == "/api/jobs/grab" and post:
             item = body["book"]["id"]
@@ -199,8 +200,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=18997)
     parser.add_argument("--username", default="alice")
+    parser.add_argument("--pairing-fixture", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
         server.authenticated_home_count = 0
+        server.pairing_fixture = args.pairing_fixture
         server.username = args.username
         server.serve_forever()

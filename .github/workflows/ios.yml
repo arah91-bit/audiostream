@@ -117,9 +117,9 @@ jobs:
         run: |
           python3 ios/tests/listener_fixture.py > "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
           fixture=$!
-          python3 ios/tests/listener_fixture.py --port 18998 --username alice >> "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
+          python3 ios/tests/listener_fixture.py --pairing-fixture --port 18998 --username alice >> "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
           alice=$!
-          python3 ios/tests/listener_fixture.py --port 18999 --username bob >> "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
+          python3 ios/tests/listener_fixture.py --pairing-fixture --port 18999 --username bob >> "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
           bob=$!
           trap 'kill "$fixture" "$alice" "$bob"; cat "$RUNNER_TEMP/listener-fixture.log"' EXIT
           for attempt in {1..20}; do
