@@ -171,7 +171,8 @@ final class ListenerWebView {
         try {
             if (isListenerApi(path)) {
                 String query = uri.getEncodedQuery();
-                String range = header(request, "Range");
+                String range = path.startsWith("/api/player/download/") ? header(request, "X-AudioStream-Range") : null;
+                if (range == null) range = header(request, "Range");
                 String ifRange = header(request, "If-Range");
                 HttpURLConnection upstream = account.client.openResponse("GET",
                         query == null ? path : path + "?" + query, null,
