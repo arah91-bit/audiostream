@@ -42,7 +42,7 @@ describe('GET /api/home (app.inject)', () => {
     }
   });
 
-  it('rejects unauthenticated requests and returns continueListening + discoverRows without recentlyAdded', async () => {
+  it('rejects unauthenticated requests and opens Home without querying catalog discovery', async () => {
     const config = makeTestConfig();
     const abs = {
       getHomeShelves: vi.fn().mockResolvedValue({
@@ -68,25 +68,7 @@ describe('GET /api/home (app.inject)', () => {
     } as unknown as AbsClient;
 
     const spokarr = {
-      discover: vi.fn().mockResolvedValue([
-        {
-          id: 'epic-fantasy',
-          title: 'Epic Fantasy',
-          items: [
-            {
-              asin: 'B003ZWFO7E',
-              title: 'The Way of Kings',
-              authors: ['Brandon Sanderson'],
-              series: [{ title: 'The Stormlight Archive', seq: '1' }],
-              minutes: 2700,
-              abridged: false,
-              region: 'us',
-              release: '2010-08-31',
-              status: { state: 'available', absId: 'abs-wok' },
-            },
-          ],
-        },
-      ]),
+      discover: vi.fn().mockResolvedValue([]),
       search: vi.fn().mockResolvedValue([]),
     } as unknown as SpokarrClient;
 
@@ -111,13 +93,8 @@ describe('GET /api/home (app.inject)', () => {
     expect(body).not.toHaveProperty('recentlyAdded');
     expect(body.continueListening).toEqual([]);
     expect(body).not.toHaveProperty('recommendationRows');
-    expect(body.discoverRows).toHaveLength(1);
-    expect(body.discoverRows[0].title).toBe('Epic Fantasy');
-    expect(body.discoverRows[0].items[0]).toMatchObject({
-      title: 'The Way of Kings',
-      inLibrary: true,
-      libraryItemId: 'abs-wok',
-    });
+    expect(body.discoverRows).toEqual([]);
+    expect(spokarr.discover).not.toHaveBeenCalled();
   });
 
   it('returns listening history without catalog searches when discovery is unavailable', async () => {

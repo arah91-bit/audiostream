@@ -36,6 +36,7 @@ final class ListenerAcceptanceTests: XCTestCase {
         let app = openListener()
         try await startImport("1", in: app, chooseSecondEdition: true)
         closeBook(in: app)
+        tap(app.webViews.buttons["Settings"])
         tap(app.webViews.buttons["Saved"])
         let savedImport = app.webViews.buttons.matching(NSPredicate(
             format: "label CONTAINS %@ AND label CONTAINS %@", "Fixture 1", "Downloading 15%"

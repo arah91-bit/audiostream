@@ -1,5 +1,4 @@
 import {
-  Bookmark,
   Compass,
   Headphones,
   Home,
@@ -26,7 +25,7 @@ export function BottomNav({
       aria-label="Primary"
       className="fixed bottom-0 inset-x-0 z-30 pb-[env(safe-area-inset-bottom)] border-t border-[var(--border-subtle)] bg-[var(--bg-nav)] backdrop-blur-xl"
     >
-      <div className={`mx-auto grid h-16 max-w-lg items-center px-2 ${hasSession ? 'grid-cols-4' : 'grid-cols-5'}`}>
+      <div className={`mx-auto grid h-16 max-w-lg items-center px-2 ${hasSession ? 'grid-cols-3' : 'grid-cols-4'}`}>
         <NavButton
           label="Home"
           active={activeTab === 'home'}
@@ -48,14 +47,8 @@ export function BottomNav({
           />
         )}
         <NavButton
-          label="Saved"
-          active={activeTab === 'saved'}
-          onClick={() => onSelectTab('saved')}
-          icon={<Bookmark className="size-5" />}
-        />
-        <NavButton
           label="Settings"
-          active={activeTab === 'settings'}
+          active={activeTab === 'settings' || activeTab === 'saved'}
           onClick={() => onSelectTab('settings')}
           icon={<Settings className="size-5" />}
         />

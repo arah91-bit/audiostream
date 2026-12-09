@@ -364,6 +364,7 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
       spokarr: { discover: async () => [], search } as unknown as SpokarrClient });
     apps.push(app);
     const feed = (await app.inject({ url: '/api/browse', headers: { cookie: authCookie(config) } })).json<BrowseFeed>();
+    expect(feed.categories.slice(0, 2).map(category => category.id)).toEqual(['romance', 'sci-fi']);
     const picks = feed.sections.filter(row => row.kind === 'personalized');
     expect(picks).toMatchObject([
       { title: 'Explore Romance', reason: 'Inspired by 2 books you’ve listened to' },

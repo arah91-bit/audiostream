@@ -38,7 +38,6 @@ import {
   sortSeriesCatalogBooks,
 } from '../services/catalog.js';
 import type { QualityProfile } from '@audiostream/shared';
-import { correctShelfBooks } from '../services/discovery-grouping.js';
 import { rankBookEditions } from '../services/quality-ranking.js';
 import { buildHomeFeed } from '../services/home-feed.js';
 
@@ -65,11 +64,7 @@ export function registerLibraryRoutes(
 
   app.get('/api/home', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
-    const feed = await buildHomeFeed(abs, spokarr, token);
-    return {
-      ...feed,
-      discoverRows: feed.discoverRows.map((row) => ({ ...row, items: rank(correctShelfBooks(row.items, groupingCorrections)) })),
-    };
+    return buildHomeFeed(abs, token);
   });
 
   app.get<{

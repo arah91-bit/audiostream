@@ -29,7 +29,7 @@ import {
   toAbsMatchCandidates,
 } from '../services/catalog.js';
 import { correctShelfBooks } from '../services/discovery-grouping.js';
-import { groupCatalogBooks } from '../services/grouping.js';
+import { groupCatalogBooks, normalizeKey } from '../services/grouping.js';
 import { buildListeningProfile, excludedFromBrowse, explainRetainedShelf, relatedBookSections } from '../services/listening-profile.js';
 import { rankBookEditions } from '../services/quality-ranking.js';
 
@@ -45,6 +45,24 @@ export const BROWSE_CATEGORIES: BrowseCategory[] = [
   { id: 'graphic-audio', label: 'GraphicAudio', query: 'GraphicAudio' },
   { id: 'classics', label: 'Classics', query: 'classics' },
 ];
+
+const genreAliases: Partial<Record<string, string[]>> = {
+  'sci-fi': ['sci fi', 'scifi'],
+  mystery: ['mystery', 'thriller'],
+};
+
+function genresForListener(profile: ReturnType<typeof buildListeningProfile>): BrowseCategory[] {
+  const subjects = profile.interests.filter(interest => interest.kind === 'Subject');
+  const preferred = new Set<BrowseCategory>();
+  for (const { value } of subjects) {
+    const subject = normalizeKey(value);
+    for (const category of BROWSE_CATEGORIES) {
+      const names = [category.query, category.label, ...(genreAliases[category.id] ?? [])];
+      if (names.some(name => subject.includes(normalizeKey(name)))) preferred.add(category);
+    }
+  }
+  return [...preferred, ...BROWSE_CATEGORIES.filter(category => !preferred.has(category))];
+}
 
 export function registerBrowseRoutes(
   app: FastifyInstance,
@@ -122,7 +140,7 @@ export function registerBrowseRoutes(
     });
     let remaining = previous?.sections.length ? 72 : 60;
     const feed: BrowseFeed = {
-      categories: BROWSE_CATEGORIES,
+      categories: genresForListener(profile),
       sections: selected.flatMap(section => {
         const items = section.items.slice(0, remaining);
         remaining -= items.length;
