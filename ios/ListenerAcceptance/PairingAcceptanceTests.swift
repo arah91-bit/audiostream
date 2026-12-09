@@ -12,7 +12,8 @@ final class PairingAcceptanceTests: XCTestCase {
         confirm(first, in: app)
         signIn("alice", in: app)
         try await waitForHome(first, after: 0)
-        checkProfile("alice", in: app)
+        downloadBook(in: app)
+        checkProfile("alice", hasDownload: true, in: app)
 
         let change = app.webViews.buttons["Change server"]
         for _ in 0..<12 where !change.isHittable { app.webViews.firstMatch.swipeUp() }
@@ -26,18 +27,51 @@ final class PairingAcceptanceTests: XCTestCase {
         confirm(second, in: app)
         signIn("bob", in: app)
         try await waitForHome(second, after: 0)
-        checkProfile("bob", in: app)
+        checkProfile("bob", hasDownload: false, in: app)
 
         let beforeRestart = try await homeCount(second)
         app.terminate()
         app.launch()
         try await waitForHome(second, after: beforeRestart)
-        checkProfile("bob", in: app)
+        checkProfile("bob", hasDownload: false, in: app)
         let beforeReturn = try await homeCount(first)
         app.open(link)
         confirm(first, in: app)
         try await waitForHome(first, after: beforeReturn)
-        checkProfile("alice", in: app)
+        checkProfile("alice", hasDownload: true, in: app)
+
+        let beforeGuest = try await homeCount(first)
+        app.webViews.buttons["Sign out"].tap()
+        signIn("guest", in: app)
+        try await waitForHome(first, after: beforeGuest)
+        checkProfile("guest", hasDownload: false, in: app)
+    }
+
+    @MainActor
+    private func downloadBook(in app: XCUIApplication) {
+        let web = app.webViews.firstMatch
+        let browse = web.buttons["Browse"]
+        XCTAssertTrue(browse.waitForExistence(timeout: 120))
+        browse.tap()
+        let label = NSPredicate(format: "label == %@ OR placeholderValue == %@",
+                                "Search audiobooks", "Search any audiobook…")
+        let searchField = web.searchFields.matching(label).firstMatch
+        let search = searchField.waitForExistence(timeout: 3)
+            ? searchField : web.textFields.matching(label).firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
+        search.tap()
+        search.typeText("Downloaded fixture")
+        let book = web.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Downloaded fixture")).firstMatch
+        XCTAssertTrue(book.waitForExistence(timeout: 15))
+        book.tap()
+        let download = web.buttons["Download"]
+        XCTAssertTrue(download.waitForExistence(timeout: 15))
+        download.tap()
+        XCTAssertTrue(web.buttons["Available offline"].waitForExistence(timeout: 60))
+        let close = web.buttons["Close"].firstMatch
+        close.tap()
+        if !close.waitForNonExistence(timeout: 3) { close.tap() }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
     }
 
     private func homeCount(_ address: String) async throws -> Int {
@@ -80,10 +114,15 @@ final class PairingAcceptanceTests: XCTestCase {
     }
 
     @MainActor
-    private func checkProfile(_ name: String, in app: XCUIApplication) {
+    private func checkProfile(_ name: String, hasDownload: Bool, in app: XCUIApplication) {
         let settings = app.webViews.firstMatch.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 120))
         settings.tap()
         XCTAssertTrue(app.webViews.staticTexts[name].firstMatch.waitForExistence(timeout: 20))
+        let storage = app.webViews.staticTexts.containing(NSPredicate(
+            format: "label CONTAINS %@", hasDownload ? "used across 1 book" : "used across 0 books"
+        )).firstMatch
+        XCTAssertTrue(storage.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.webViews.buttons["Remove Downloaded fixture download"].exists, hasDownload)
     }
 }
