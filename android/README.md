@@ -21,7 +21,9 @@ On December 9, 2026, a tester using their installed AudioStream app and their ow
 
 ### Offline phone verification for issue #57
 
-On the same Galaxy S26 Ultra running Android 17 and One UI 9.0, the tester downloaded a new book, went offline, closed AudioStream, and reopened it. The downloaded book played and chapter seeking worked. The app build was unspecified.
+On the same Galaxy S26 Ultra running Android 17 and One UI 9.0, the tester downloaded a new book, went offline, closed AudioStream, and reopened it. The downloaded book played and chapter seeking worked. After interrupting a download and reconnecting, the tester tapped **Resume download** and it finished. Reconnecting alone left it paused. The app build was unspecified.
+
+On a clean Android 16 emulator, the published 0.1.1 APK (version code 2) installed, opened the dashboard pairing link, and signed in to a disposable server. After the server expired the session, the app reopened and played a downloaded three-minute book. The tester sought to chapter 3 at 2:00, paused, and rewound to 1:45. A second account on the original server and the original account on a second server had no copy or pending update. Signing back in to the original account and server synchronized 105.898 seconds. After another session expiry, playback reached 3:00 and stopped. Signing back in synchronized 180 seconds with the finished flag set.
 
 ### Build and verify a release APK
 
