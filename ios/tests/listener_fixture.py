@@ -1,14 +1,14 @@
 """Disposable loopback acquisition server adapted from the Android acceptance fixture."""
 
+import argparse
 import io
 import json
 import re
 import wave
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 DURATION = 90
-USER = {"id": "alice", "username": "alice", "type": "user"}
 JOBS = {}
 CLAIMS = {}
 PLAYS = {}
@@ -74,14 +74,29 @@ class Fixture(BaseHTTPRequestHandler):
             item = match[1]
             JOBS[item]["job"].update(status="ready", progress=100, message="Ready", libraryItemId=item)
             return self.json(JOBS[item])
+        def account(name):
+            # Separate installations may assign the same ID to different listeners.
+            return {"id": "primary" if name == self.server.username else name,
+                    "username": name, "type": "user"}
+
+        def cookie_for(name):
+            return f"audiostream_session={self.server.server_port}-{name}"
+
+        names = [self.server.username, "guest"]
         if path == "/api/auth/login" and post:
-            return self.json({"user": USER}, headers={
-                "Set-Cookie": "audiostream_session=alice; Path=/; HttpOnly; Max-Age=1800"
+            name = body.get("username")
+            if name not in names or body.get("password") != "fixture":
+                return self.json({"error": "Invalid credentials"}, 401)
+            return self.json({"user": account(name)}, headers={
+                "Set-Cookie": f"{cookie_for(name)}; Path=/; HttpOnly; Max-Age=1800"
             })
+        if path == "/fixture/authenticated-home-count":
+            return self.json(self.server.authenticated_home_count)
+        signed_in = next((name for name in names if self.headers.get("Cookie") == cookie_for(name)), None)
+        if path == "/api/home" and signed_in:
+            self.server.authenticated_home_count += 1
         if path == "/api/auth/me":
-            if self.headers.get("Cookie") == "audiostream_session=alice":
-                return self.json({"user": USER})
-            return self.json({"error": "Sign in"}, 401)
+            return self.json({"user": account(signed_in)}) if signed_in else self.json({"error": "Sign in"}, 401)
 
         simple = {
             "/api/version": {"version": "test"},
@@ -95,6 +110,11 @@ class Fixture(BaseHTTPRequestHandler):
         if path == "/api/search":
             query = parse_qs(url.query).get("q", [""])[0]
             match = re.fullmatch(r"Fixture ([123])", query)
+            if query == "Downloaded fixture":
+                found = book("1")
+                found.update(title=query, libraryItemId="1", inLibrary=True)
+                found["defaultEdition"]["libraryItemId"] = "1"
+                return self.json({"items": [found], "hasMore": False})
             return self.json({"items": [book(match[1])] if match else [], "hasMore": False})
         if path == "/api/jobs/grab" and post:
             item = body["book"]["id"]
@@ -119,13 +139,16 @@ class Fixture(BaseHTTPRequestHandler):
             if body.get("started"):
                 JOBS.pop(item, None)
             return self.json({"claimed": claimed})
-        if post and (match := re.fullmatch(r"/api/player/([123])/play", path)):
+        download = re.fullmatch(r"/api/player/([123])/download-session", path) if not post else None
+        playback = re.fullmatch(r"/api/player/([123])/play", path) if post else None
+        if match := download or playback:
             item = match[1]
-            PLAYS[item] = PLAYS.get(item, 0) + 1
-            if not body.get("deferReadyAcknowledgement"):
+            if playback:
+                PLAYS[item] = PLAYS.get(item, 0) + 1
+            if playback and not body.get("deferReadyAcknowledgement"):
                 JOBS.pop(item, None)
             return self.json({"session": {
-                "sessionId": f"session-{item}", "libraryItemId": item, "title": f"Fixture {item}",
+                "sessionId": f"session-{item}", "libraryItemId": item, "title": "Downloaded fixture" if download else f"Fixture {item}",
                 "authorName": "Fixture Author",
                 "currentTime": PROGRESS.get(item, {}).get("currentTime", 30),
                 "duration": DURATION,
@@ -151,7 +174,7 @@ class Fixture(BaseHTTPRequestHandler):
                     "lastUpdate": winner["changedAt"],
                 },
             })
-        if re.fullmatch(r"/api/player/stream/[123]/fixture.wav", path):
+        if re.fullmatch(r"/api/player/(?:stream|download)/[123]/fixture.wav", path):
             match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
             start, end = 0, len(AUDIO) - 1
             if match:
@@ -164,6 +187,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "Content-Range": f"bytes {start}-{end}/{len(AUDIO)}",
                 "Content-Type": "audio/wav",
                 "Accept-Ranges": "bytes",
+                "ETag": '"fixture-audio"',
             })
         self.json({}, 404)
 
@@ -172,4 +196,11 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    HTTPServer(("127.0.0.1", 18997), Fixture).serve_forever()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=18997)
+    parser.add_argument("--username", default="alice")
+    args = parser.parse_args()
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
+        server.authenticated_home_count = 0
+        server.username = args.username
+        server.serve_forever()
