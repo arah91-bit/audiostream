@@ -27,6 +27,8 @@ On the same Galaxy S26 Ultra running Android 17 and One UI 9.0, the tester downl
 
 On a clean Android 16 emulator, the published 0.1.1 APK (version code 2) installed, opened the dashboard pairing link, and signed in to a disposable server. After the server expired the session, the app reopened and played a downloaded three-minute book. The tester sought to chapter 3 at 2:00, paused, and rewound to 1:45. A second account on the original server and the original account on a second server had no copy or pending update. Signing back in to the original account and server synchronized 105.898 seconds. After another session expiry, playback reached 3:00 and stopped. Signing back in synchronized 180 seconds with the finished flag set.
 
+On the same Android 16 emulator with WebView 133, a 7,223,614-byte track paused at 57% after the fixture interrupted its second range. Android 0.1.1 could request that range again but failed to save it. After an in-place upgrade to the signed 0.1.2 APK (version code 3), tapping **Resume download** fetched only bytes 4,194,304 through 7,223,613 and the book showed **Available offline**. After the session expired and the app restarted, the tester played the saved book and sought to chapter 3, where playback advanced past 2:03.
+
 ### Build and verify a release APK
 
 From the repository root, run `npm ci`. In the Android directory, build and test the release variant. These commands use Android SDK Build Tools 36.0.0 and an existing project release keystore. Set `ANDROID_HOME`, `RELEASE_KEYSTORE` (absolute path), and `RELEASE_KEY_ALIAS` in your shell. The signer prompts for passwords.

@@ -1,3 +1,5 @@
+import { nativeListener, iosListener } from '../androidListener';
+
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
 interface TrackTransfer {
@@ -26,6 +28,9 @@ export async function resumeTrack(
   { cache, url, trackUrl, signature, requireListener, report }: TrackTransfer
 ): Promise<{ bytes: number; body: Response; checkpoints: string[] }> {
   const checkpoints: string[] = [];
+  // Android WebView applies a standard Range offset again to intercepted response bodies.
+  // Its local bridge translates this private header into Range on the upstream request.
+  const rangeHeader = nativeListener && !iosListener ? 'X-AudioStream-Range' : 'Range';
   const request = { credentials: 'include', cache: 'no-store' } as const;
   let total = 0;
   let validator: string | null = null;
@@ -116,7 +121,7 @@ export async function resumeTrack(
 
   async function retryWithoutValidator() {
     // An open range and a full response both provide one representation.
-    const response = await fetch(url, { ...request, headers: { Range: 'bytes=0-' } });
+    const response = await fetch(url, { ...request, headers: { [rangeHeader]: 'bytes=0-' } });
     const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range') ?? '');
     const length = Number(range?.[2]);
     if (response.status === 206 && Number.isSafeInteger(length) && length > 0 && Number(range?.[1]) === length - 1) {
@@ -149,7 +154,7 @@ export async function resumeTrack(
       continue;
     }
 
-    const headers: Record<string, string> = { Range: `bytes=${start}-${start + CHUNK_BYTES - 1}` };
+    const headers: Record<string, string> = { [rangeHeader]: `bytes=${start}-${start + CHUNK_BYTES - 1}` };
     if (validator) headers['If-Range'] = validator;
     const response = await fetch(url, { ...request, headers });
     requireListener();
