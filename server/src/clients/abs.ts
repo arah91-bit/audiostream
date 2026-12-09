@@ -346,10 +346,11 @@ export class AbsClient {
     return seconds;
   }
 
-  async getMeProgress(token: string): Promise<Map<string, AbsUserProgress>> {
+  async getMeProgress(token: string, requireSuccess = false): Promise<Map<string, AbsUserProgress>> {
     const res = await fetch(`${this.baseUrl}/api/me`, {
       headers: this.headers(token),
     });
+    if (!res.ok && requireSuccess) throw new Error(`Listening progress unavailable (${res.status})`);
     if (!res.ok) return new Map();
     const data = (await res.json()) as {
       mediaProgress?: AbsUserProgress[];
@@ -497,13 +498,14 @@ export class AbsClient {
     return payload.library ?? payload;
   }
 
-  async getLibraryItems(token: string, pageSize = 500, signal?: AbortSignal): Promise<AbsRawItem[]> {
+  async getLibraryItems(token: string, pageSize = 500, signal?: AbortSignal, requireSuccess = false): Promise<AbsRawItem[]> {
     const items = new Map<string, AbsRawItem>();
     for (let page = 0; ; page += 1) {
       const res = await fetch(
         `${this.baseUrl}/api/libraries/${this.libraryId}/items?limit=${pageSize}&page=${page}`,
         { headers: this.headers(token), signal }
       );
+      if (!res.ok && requireSuccess) throw new Error(`Library items unavailable (${res.status})`);
       if (!res.ok) return [...items.values()];
       const { results = [], total } = (await res.json()) as {
         results?: AbsRawItem[];

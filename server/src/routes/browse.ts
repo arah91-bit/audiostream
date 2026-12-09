@@ -1,3 +1,5 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { BrowseFeedStore } from '../db/browse-feed-store.js';
 import type { FastifyInstance } from 'fastify';
 import {
   parseCatalogSortOption,
@@ -22,11 +24,12 @@ import {
   dedupeAbsItems,
   filterGenreCatalogInputs,
   mergeDiscoverySearch,
+  retainedBookAvailability,
   toAbsMatchCandidates,
 } from '../services/catalog.js';
 import { correctShelfBooks } from '../services/discovery-grouping.js';
 import { groupCatalogBooks } from '../services/grouping.js';
-import { buildListeningProfile, relatedBookSections } from '../services/listening-profile.js';
+import { buildListeningProfile, explainRetainedShelf, relatedBookSections } from '../services/listening-profile.js';
 import { rankBookEditions } from '../services/quality-ranking.js';
 
 export const BROWSE_CATEGORIES: BrowseCategory[] = [
@@ -47,6 +50,7 @@ export function registerBrowseRoutes(
   abs: AbsClient,
   spokarr: SpokarrClient,
   config: AppConfig,
+  db: DatabaseSync,
   activeQualityProfile?: () => QualityProfile,
   groupingCorrections?: GroupingCorrectionStore,
 ): void {
@@ -55,17 +59,26 @@ export function registerBrowseRoutes(
     const profile = activeQualityProfile?.();
     return profile ? items.map((book) => rankBookEditions(book, profile)) : items;
   };
+  const feeds = new BrowseFeedStore(db);
   const categoryCache = new TtlCache<CatalogBook[]>();
 
   app.get('/api/browse', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
-    const [discoverRaw, absItems, seconds, progress] = await Promise.all([
-      spokarr.discover().catch(() => []),
-      abs.getLibraryItems(token).catch(() => []),
-      Promise.resolve().then(() => abs.getListeningSeconds(token)).catch(() => new Map()),
-      Promise.resolve().then(() => abs.getMeProgress(token)).catch(() => new Map()),
+    const listener = JSON.stringify([config.absSessionServer?.() ?? config.absUrl, request.session!.user.id]);
+    const previous = feeds.get(listener);
+    let complete = true;
+    function fallback<T>(value: T) {
+      return () => { complete = false; return value; };
+    }
+    const [absItems, seconds, progress] = await Promise.all([
+      abs.getLibraryItems(token, 500, undefined, true).catch(fallback([])),
+      Promise.resolve().then(() => abs.getListeningSeconds(token)).catch(fallback(new Map())),
+      Promise.resolve().then(() => abs.getMeProgress(token, true)).catch(fallback(new Map())),
     ]);
 
+    const evidenceAvailable = complete;
+    const profile = buildListeningProfile(absItems, seconds, progress);
+    const discoverRaw = profile.interests.length ? [] : await spokarr.discover().catch(fallback([]));
     const absCandidates = toAbsMatchCandidates(absItems);
 
     // Group once across the feed so later shelves can contribute Editions.
@@ -83,20 +96,19 @@ export function registerBrowseRoutes(
     const rows = discoverRaw.map(({ id, title }) => ({
       id, title, kind: 'discovery' as const, items: [] as CatalogBook[],
     }));
-    for (const book of books.slice(0, 60)) {
+    for (const book of books) {
       const index = Math.min(...book.editions.flatMap(edition =>
         edition.asins.map(asin => firstShelf.get(asin)!)));
       rows[index].items.push(book);
     }
     const sections = rows.filter(row => row.items.length > 0);
 
-    if (!sections.length && absItems.length) {
+    if (!profile.interests.length && !sections.length && absItems.length) {
       const items = rank(mergeDiscoverySearch(absItems.slice(0, 24), [], [], groupingCorrections));
       if (items.length) sections.push({ kind: 'discovery', id: 'library', title: 'Your library', items });
     }
 
-    const profile = buildListeningProfile(absItems, seconds, progress);
-    const related = await relatedBookSections(profile, absItems, spokarr, groupingCorrections).catch(() => []);
+    const related = await relatedBookSections(profile, absItems, spokarr, groupingCorrections, previous?.sections.length ? 72 : 60).catch(fallback([]));
     const seen = new Set(profile.excludedIds);
     const selected = (profile.interests.length ? related : sections).map(section => {
       const items = section.items.filter(book => {
@@ -106,7 +118,7 @@ export function registerBrowseRoutes(
       });
       return { ...section, items: rank(items) };
     });
-    let remaining = 60;
+    let remaining = previous?.sections.length ? 72 : 60;
     const feed: BrowseFeed = {
       categories: BROWSE_CATEGORIES,
       sections: selected.flatMap(section => {
@@ -115,6 +127,36 @@ export function registerBrowseRoutes(
         return items.length ? [{ ...section, items }] : [];
       }),
     };
+    if (!complete) {
+      const latest = feeds.get(listener);
+      if (!evidenceAvailable || latest?.revision !== previous?.revision) {
+        feed.sections = latest?.sections ?? feed.sections;
+        return feed;
+      }
+    }
+    if (previous) {
+      const current = new Map(feed.sections.flatMap(row => row.items.map(book => [book.id, book] as const)));
+      const refreshAvailability = retainedBookAvailability(absCandidates);
+      previous.sections = previous.sections.map(row => {
+        const items = rank(row.items.map(old => current.get(old.id) ?? refreshAvailability(old)));
+        for (const book of items) {
+          if ((row.id === 'library' || book.id.startsWith('abs::')) && !book.inLibrary) profile.excludedIds.add(book.id);
+          if (book.editions.some(e => e.libraryItemId && profile.excludedIds.has('abs::' + e.libraryItemId))) {
+            profile.excludedIds.add(book.id);
+          }
+        }
+        return explainRetainedShelf({ ...row, items }, profile.interests);
+      });
+    }
+    if (!complete) {
+      if (previous?.sections.length) {
+        feed.sections = previous.sections.map(row => ({
+          ...row, items: row.items.filter(book => !profile.excludedIds.has(book.id)),
+        })).filter(row => row.items.length);
+      }
+      return feed;
+    }
+    feed.sections = feeds.update(listener, previous, profile.totalSeconds, feed.sections, profile.excludedIds);
     return feed;
   });
 
