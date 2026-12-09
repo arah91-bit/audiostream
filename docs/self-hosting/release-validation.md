@@ -20,7 +20,7 @@ The browse-route fixture reached result 251 in order across three listener pages
 | --- | --- | --- |
 | Audiobookshelf | Library discovery and playback | Library-only Doctorow check above. |
 | Spokarr | Audiobook discovery and acquisition | The multipart check used controlled Spokarr responses and a real Audiobookshelf scan. One item contained three ordered MP3/M4B tracks, with chapter offsets at 0, 2, and 4 seconds. [Complete import](https://github.com/arah91-bit/audiostream/issues/78) |
-| AudiobookDB | Verified audiobook discovery | Title-only search and Saved worked for *The Tainted Cup*. Spokarr also returned it. A live title found independently of both the library and Spokarr remains unverified. [AudiobookDB acceptance](https://github.com/arah91-bit/audiostream/issues/79) |
+| AudiobookDB | Verified audiobook discovery | Title-only search in a disposable AudioStream instance found George MacDonald Fraser’s *The General Danced at Dawn*, read by David Monteath. Saved retained the author and recording (`audiobookdb::WrW6z3TYm9VF`). The same title returned zero books in the live Audiobookshelf library and zero products from Spokarr’s configured catalog search. [AudiobookDB acceptance](https://github.com/arah91-bit/audiostream/issues/79) |
 | Audnexus | Verified audiobook discovery | Title-only search and Saved worked for *Project Hail Mary* narrated by Ray Porter with other catalogs disabled. [Audnexus setup and hosted service status](operations.md#enable-audnexus-search) |
 | LibriVox | Verified audiobook discovery and direct acquisition | Title-only search distinguished solo and ensemble projects for *Pride and Prejudice* and saved the selected project. A separate acquisition used real Archive.org audio, published two ordered tracks into one playable Audiobookshelf item, and reused the same item after restart with Spokarr disabled. [LibriVox discovery](https://github.com/arah91-bit/audiostream/issues/81) · [LibriVox import](https://github.com/arah91-bit/audiostream/issues/87) |
 | Hardcover | Verified audiobook discovery for eligible audio editions | With other catalogs disabled, title-only search returned Ray Porter's *Project Hail Mary* and excluded a print-only control. [Hardcover acceptance](https://github.com/arah91-bit/audiostream/issues/82) |
@@ -36,6 +36,12 @@ Use the same listener on both clients and a disposable acquisition fixture. Choo
 
 - **Android and Chromium.** An Android 16 emulator and Chromium exercised alternate Edition selection, acquisition progress, foreground native autoplay, cancellation during preparation, uninterrupted existing playback, and the shared ready notice. The Chromium client's playback API returned the newer position after an Android rewind. [Android acceptance](https://github.com/arah91-bit/audiostream/issues/97)
 - **iPhone.** The native Swift checks, unsigned simulator and device builds, and simulator launch passed in the [iPhone build](https://github.com/arah91-bit/audiostream/actions/runs/47903076799). The [first interactive simulator run](https://github.com/arah91-bit/audiostream/actions/runs/47911402140) reached the login form and stopped at an ambiguous Sign in selector. The test now targets the form’s button. The [retry](https://github.com/arah91-bit/audiostream/actions/runs/47916771265) timed out after launching the simulator app and before starting XCTest. The [extended simulator run](https://github.com/arah91-bit/audiostream/actions/runs/48080702967) tracks the interactive journey.
+
+## Book details accessibility
+
+On the Android 16 `sr_test` emulator, TalkBack 16.0 was active in the packaged app built from `0fe9c73`. A double tap opened the *Fixture 1* details sheet. UI Automator exposed the named dialog, author, Editions, queue action and Play action. Background navigation was absent from the accessibility tree. Focus stayed inside the sheet for 18 Tab presses and 18 Shift+Tab presses. Escape closed the sheet and returned focus to the *Fixture 1* card.
+
+The emulator reported that text-to-speech was not ready. The spoken TalkBack announcement and the VoiceOver journey on an iPhone still need verification. [Book details accessibility acceptance](https://github.com/arah91-bit/audiostream/issues/72)
 
 ## Repeatable regression tests
 
