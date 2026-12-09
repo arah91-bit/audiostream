@@ -74,6 +74,20 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
           return new Response(null, { headers: { 'Set-Cookie': 'spokarr_session=fixture' } });
         case '/api/search':
           return Response.json(genreResults);
+        case '/api/config':
+          return Response.json({ region: 'us' });
+        case '/1.0/catalog/products/B000000501':
+          return Response.json({ product: { category_ladders: [{ ladder: [{ id: '18580607011', name: 'Fantasy' }] }] } });
+        case '/1.0/catalog/products': {
+          expect(url.host).toBe('api.audible.com');
+          expect(url.searchParams.get('category_id')).toBe('18580607011');
+          const page = Number(url.searchParams.get('page'));
+          const books = page === 4 ? genreResults.slice(200) : page === 5
+            ? [genreResults[249], { asin: 'NEXT000251', title: 'Beyond the Window' }] : [];
+          return Response.json({ products: books.map(book => ({
+            asin: book.asin, title: book.title, content_delivery_type: 'SinglePartBook', language: 'english',
+          })) });
+        }
         case '/api/libraries/lib-1/search':
           return Response.json({ book: [] });
         case '/api/libraries/lib-1/items': {
@@ -112,11 +126,17 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
       expect(cold.statusCode).toBe(200);
       const [book] = cold.json<BrowseCategoryResponse>().items;
       expect(book).toMatchObject({ inLibrary: true, libraryItemId: 'owned-501' });
-      expect(upstreamCalls.splice(0).sort()).toEqual([
+      expect(cold.json<BrowseCategoryResponse>().total).toBe(251);
+      const coldCallCount = upstreamCalls.length;
+      expect(upstreamCalls.splice(0).map(call => call.startsWith('api.audible.com') ? call.split('?')[0] : call).sort()).toEqual([
         'abs.test/api/libraries/lib-1/items?limit=500&page=0',
         'abs.test/api/libraries/lib-1/items?limit=500&page=1',
         'abs.test/api/libraries/lib-1/search?q=fantasy&limit=25',
+        'api.audible.com/1.0/catalog/products',
+        'api.audible.com/1.0/catalog/products',
+        'api.audible.com/1.0/catalog/products/B000000501',
         'spokarr.test/api/auth/login',
+        'spokarr.test/api/config',
         'spokarr.test/api/search?limit=250&genre=fantasy',
       ]);
 
@@ -125,6 +145,12 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
       const cachedMs = performance.now() - cachedStart;
       expect(cached.statusCode).toBe(200);
       expect(cached.json()).toEqual(cold.json());
+      const titles = [];
+      for (const offset of [0, 100, 200]) {
+        const page = await app.inject({ url: url + '?limit=100&offset=' + offset, headers });
+        titles.push(...page.json<BrowseCategoryResponse>().items.map(book => book.title));
+      }
+      expect(titles).toEqual([...genreResults.map(book => book.title), 'Beyond the Window']);
       expect(upstreamCalls).toEqual([]);
 
       const item = await app.inject({ method: 'GET', url: `/api/items/${book.libraryItemId}`, headers });
@@ -133,7 +159,7 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
       expect(upstreamCalls.sort()).toEqual(['abs.test/api/items/owned-501?expanded=1', 'abs.test/api/me']);
 
       console.info(
-        `501-item ownership fixture: cold ${coldMs.toFixed(2)} ms (5 upstream calls), ` +
+        `251-genre / 501-library fixture: cold ${coldMs.toFixed(2)} ms (${coldCallCount} upstream calls), ` +
         `cached ${cachedMs.toFixed(2)} ms (0 upstream calls)`
       );
     } finally {
@@ -365,7 +391,7 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(searchMock).toHaveBeenCalledWith('', 250, { genre: 'fantasy' });
+    expect(searchMock).toHaveBeenCalledWith('', 250, { genre: 'fantasy', continueGenre: true });
 
     const body = res.json() as {
       category: { id: string; label: string };

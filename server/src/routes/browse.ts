@@ -107,7 +107,7 @@ export function registerBrowseRoutes(
         async () => {
           const [spokarrRaw, absSearchRaw, absLibraryRaw] = await Promise.all([
             spokarr
-              .search('', 250, { genre: category.query })
+              .search('', 250, { genre: category.query, continueGenre: true })
               .catch(() => []),
             abs.searchLibrary(token, category.query).catch(() => []),
             abs.getLibraryItems(token).catch(() => []),

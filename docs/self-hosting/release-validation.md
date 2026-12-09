@@ -8,6 +8,12 @@ Use this checklist to validate an upgrade on a disposable copy of an existing in
 2. Open the upgrade copy twice. Compare Saved records, Play Queue entries, and embedded acquisition snapshots with the pre-upgrade copy. Check that `PRAGMA quick_check` returns `ok` and `PRAGMA foreign_key_check` returns no rows. The existing-installation snapshot retained 7 Saved records, 6 queue entries, and 3 embedded acquisition snapshots across both starts. Both integrity checks passed. The v0.2.0 candidate repeated this check on the pre-upgrade backup and repeated the Doctorow playback check below.
 3. With only Audiobookshelf connected, sign in as a listener and search by title alone for Cory Doctorow’s *The Reverse Centaur’s Guide to Life After AI*. Open the matching library copy and play it. A disposable Audiobookshelf instance with the existing no-ASIN recording mounted read-only returned it in AudioStream search and served audio with HTTP 206. [Library-only acceptance](https://github.com/arah91-bit/audiostream/issues/77)
 
+## Large genre and library fixture
+
+Spokarr caps genre search at 250 books. Its public catalog source, Audible, accepts zero-based pages of 50 products. A live US Fantasy check returned distinct first ASINs on pages 4 and 5, and repeated the final window for higher page numbers. AudioStream uses the Spokarr region and the last matching ASIN to continue that ranking. If it cannot establish the boundary, it keeps the Spokarr results. [Spokarr search handler](https://github.com/BlugDeg/Spokarr/blob/ba1895a18640ef9719c8eb8c10ff69b73af7cb15/server.mjs) · [Audible Fantasy page 5](https://api.audible.com/1.0/catalog/products?category_id=18580607011&products_sort_by=BestSellers&num_results=50&page=5)
+
+The browse-route fixture reached result 251 in order across three listener pages, dropped a repeated ASIN at the upstream boundary, and opened the owned LibraryItem at Audiobookshelf position 501. One local run took 82.28 ms cold with nine mocked upstream calls and 2.77 ms cached with zero calls. These timings measure route processing against fixtures.
+
 ## Source capabilities and live checks
 
 | Source | Capability | Live evidence |
