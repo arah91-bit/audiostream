@@ -2076,6 +2076,10 @@ function ListenerApp({
   function handleSelectTab(tab: NavTab) {
     cancelGrabAutoplay();
     setCatalogView(null);
+    if (tab === 'browse') {
+      setQuery('');
+      setActiveCategory(null);
+    }
     setActiveTab(tab);
   }
 
@@ -2153,7 +2157,7 @@ function ListenerApp({
                 )}
                 <button
                   type="button"
-                  onClick={() => setActiveTab('browse')}
+                  onClick={() => handleSelectTab('browse')}
                   aria-label="Search catalog"
                   className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                 >

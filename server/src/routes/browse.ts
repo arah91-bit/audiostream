@@ -9,7 +9,7 @@ import {
   type QualityProfile,
 } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
-import type { SpokarrClient } from '../clients/spokarr.js';
+import type { SpokarrBook, SpokarrClient } from '../clients/spokarr.js';
 import type { GroupingCorrectionStore } from '../db/grouping-correction-store.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
@@ -65,17 +65,31 @@ export function registerBrowseRoutes(
 
     const absCandidates = toAbsMatchCandidates(absItems);
 
-    const sections = discoverRaw
-      .map((row) => ({
-        id: row.id,
-        title: row.title,
-        items: rank(correctShelfBooks(groupCatalogBooks(row.items, absCandidates), groupingCorrections)),
-      }))
-      .filter((row) => row.items.length > 0);
+    // Group once across the feed so later shelves can contribute Editions.
+    const recordings = new Map<string, SpokarrBook>();
+    const firstShelf = new Map<string, number>();
+    discoverRaw.forEach((row, index) => {
+      for (const recording of row.items) {
+        if (recordings.has(recording.asin)) continue;
+        recordings.set(recording.asin, recording);
+        firstShelf.set(recording.asin, index);
+      }
+    });
+    const grouped = groupCatalogBooks([...recordings.values()], absCandidates);
+    const books = rank(correctShelfBooks(grouped, groupingCorrections));
+    const rows = discoverRaw.map(({ id, title }) => ({
+      id, title, kind: 'discovery' as const, items: [] as CatalogBook[],
+    }));
+    for (const book of books.slice(0, 60)) {
+      const index = Math.min(...book.editions.flatMap(edition =>
+        edition.asins.map(asin => firstShelf.get(asin)!)));
+      rows[index].items.push(book);
+    }
+    const sections = rows.filter(row => row.items.length > 0);
 
     if (!sections.length && absItems.length) {
       const items = rank(mergeDiscoverySearch(absItems.slice(0, 24), [], [], groupingCorrections));
-      if (items.length) sections.push({ id: 'library', title: 'Your library', items });
+      if (items.length) sections.push({ kind: 'discovery', id: 'library', title: 'Your library', items });
     }
 
     const feed: BrowseFeed = {
