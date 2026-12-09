@@ -111,7 +111,7 @@ it('applies explicit recording corrections to Browse and Home shelves without mo
     searchLibrary: async () => [],
     getLibraryItems: async () => [],
     getMeProgress: async () => new Map(),
-    getHomeShelves: async () => ({ continueListening: [] }),
+    getHomeShelves: async () => ({ continueListening: [], progress: new Map() }),
   } as unknown as AbsClient;
   const app = await buildApp({ abs, spokarr, config });
   const owner = headers('owner', 'admin');

@@ -36,40 +36,11 @@ function makeHomeFeed(): HomeFeed {
         },
       },
     ],
-    recommendationRows: [
-      {
-        id: 'rec-series-mistborn',
-        title: 'Next in Mistborn',
-        items: [
-          {
-            id: 'brandon sanderson::the well of ascension',
-            title: 'The Well of Ascension',
-            subtitle: null,
-            authors: ['Brandon Sanderson'],
-            series: [{ title: 'Mistborn', seq: '2' }],
-            summary: '<p>Book two of Mistborn.</p>',
-            coverUrl: null,
-            inLibrary: false,
-            libraryItemId: null,
-            defaultEdition: {
-              asins: ['B002V0Q002'],
-              primaryAsin: 'B002V0Q002',
-              title: 'The Well of Ascension',
-              narrators: ['Michael Kramer'],
-              isGraphicAudio: false,
-              isUnabridged: true,
-              isUsaRegion: true,
-              releaseDate: '2007-08-21',
-              minutes: 1500,
-              partCount: 1,
-              coverUrl: null,
-              libraryItemId: null,
-            },
-            editions: [],
-          },
-        ],
-      },
-    ],
+    listeningHistory: [{
+      id: 'history-1', title: 'A Previous Listen', authorName: 'Jane Doe',
+      subtitle: null, narratorName: null, seriesName: null, duration: 1200,
+      coverUrl: '/api/covers/history-1', progress: null,
+    }],
     discoverRows: [
       {
         id: 'row-1',
@@ -115,6 +86,38 @@ function makeHomeFeed(): HomeFeed {
                 libraryItemId: 'item-99',
               },
             ],
+          },
+        ],
+      },
+      {
+        id: 'new-releases',
+        title: 'New Releases',
+        items: [
+          {
+            id: 'brandon sanderson::the well of ascension',
+            title: 'The Well of Ascension',
+            subtitle: null,
+            authors: ['Brandon Sanderson'],
+            series: [{ title: 'Mistborn', seq: '2' }],
+            summary: '<p>Book two of Mistborn.</p>',
+            coverUrl: null,
+            inLibrary: false,
+            libraryItemId: null,
+            defaultEdition: {
+              asins: ['B002V0Q002'],
+              primaryAsin: 'B002V0Q002',
+              title: 'The Well of Ascension',
+              narrators: ['Michael Kramer'],
+              isGraphicAudio: false,
+              isUnabridged: true,
+              isUsaRegion: true,
+              releaseDate: '2007-08-21',
+              minutes: 1500,
+              partCount: 1,
+              coverUrl: null,
+              libraryItemId: null,
+            },
+            editions: [],
           },
         ],
       },
@@ -980,7 +983,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     }
   });
 
-  it('renders Continue Listening at the top followed by personalized recommendation and discover shelves with green inLibrary checkmarks', async () => {
+  it('renders Continue Listening above listening history and discover shelves with green inLibrary checkmarks', async () => {
     stubApiFetch();
     const user = userEvent.setup();
 
@@ -989,22 +992,13 @@ describe('App phone-first shell, navigation, and themes', () => {
     const continueHeading = await screen.findByRole('heading', {
       name: /Continue Listening/i,
     });
-    const recHeading = await screen.findByRole('heading', {
-      name: /Next in Mistborn/i,
-    });
-    const discoverHeading = await screen.findByRole('heading', {
-      name: /Epic Fantasy/i,
-    });
-
-    // Continue Listening appears before recommendationRows, which appear before discoverRows
-    expect(
-      continueHeading.compareDocumentPosition(recHeading) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
-    expect(
-      recHeading.compareDocumentPosition(discoverHeading) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
+    const history = await screen.findByRole('region', { name: 'Listening History' });
+    expect(continueHeading.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const historicalBook = within(history).getByRole('button', { name: /A Previous Listen/ });
+    await user.click(historicalBook);
+    const historyDialog = await screen.findByRole('dialog', { name: /A Previous Listen/ });
+    await user.click(within(historyDialog).getByRole('button', { name: /^Close$/ }));
+    expect(screen.queryByRole('heading', { name: /Next in Mistborn/ })).not.toBeInTheDocument();
 
     // Recently Added is not rendered as a primary shelf
     expect(
@@ -1027,7 +1021,7 @@ describe('App phone-first shell, navigation, and themes', () => {
       within(notInLibBtn).queryByLabelText(/In Library/i)
     ).not.toBeInTheDocument();
 
-    // Tapping a recommendation CatalogBook card opens its detail sheet
+    // Tapping a discovery CatalogBook card opens its detail sheet
     await user.click(notInLibBtn);
     const dialog = await screen.findByRole('dialog', {
       name: /The Well of Ascension/i,
@@ -1830,7 +1824,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
 
     const { container } = render(<App />);
 
-    // First, add The Well of Ascension from recommendation row via + Queue
+    // First, add The Well of Ascension from the New Releases shelf via + Queue
     const wellCard = await screen.findByRole('button', {
       name: /The Well of Ascension/i,
     });
@@ -1965,13 +1959,13 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
         if (url === '/api/series/Mistborn') {
           return Response.json({
             series: 'Mistborn',
-            items: makeHomeFeed().recommendationRows[0].items,
+            items: makeHomeFeed().discoverRows[1].items,
           });
         }
         if (url === '/api/authors/Brandon%20Sanderson') {
           return Response.json({
             author: 'Brandon Sanderson',
-            items: makeHomeFeed().recommendationRows[0].items,
+            items: makeHomeFeed().discoverRows[1].items,
           });
         }
         return Response.json({ error: 'Not found' }, { status: 404 });
@@ -2043,7 +2037,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
         if (url === '/api/series/Mistborn') {
           return Response.json({
             series: 'Mistborn',
-            items: makeHomeFeed().recommendationRows[0].items,
+            items: makeHomeFeed().discoverRows[1].items,
           });
         }
         return Response.json({ error: 'Not found' }, { status: 404 });

@@ -68,7 +68,6 @@ export function registerLibraryRoutes(
     const feed = await buildHomeFeed(abs, spokarr, token);
     return {
       ...feed,
-      recommendationRows: feed.recommendationRows.map((row) => ({ ...row, items: rank(correctShelfBooks(row.items, groupingCorrections)) })),
       discoverRows: feed.discoverRows.map((row) => ({ ...row, items: rank(correctShelfBooks(row.items, groupingCorrections)) })),
     };
   });

@@ -33,7 +33,7 @@ function makeHomeFeed(): HomeFeed {
         },
       },
     ],
-    recommendationRows: [],
+    listeningHistory: [],
     discoverRows: [
       {
         id: 'row-1',
