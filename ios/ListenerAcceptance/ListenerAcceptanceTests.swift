@@ -29,7 +29,10 @@ final class ListenerAcceptanceTests: XCTestCase {
         try await startImport("1", in: app, chooseSecondEdition: true)
         tap(app.webViews.buttons["Close"])
         tap(app.webViews.buttons["Saved"])
-        XCTAssertTrue(app.webViews.staticTexts["Fixture 1"].firstMatch.waitForExistence(timeout: 10))
+        let savedImport = app.webViews.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "Fixture 1", "Downloading 15%"
+        )).firstMatch
+        XCTAssertTrue(savedImport.waitForExistence(timeout: 10))
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackgroundSuspended, timeout: 12) || app.state == .runningBackground)
         _ = try await request("/fixture/ready/1", method: "POST")
@@ -43,6 +46,7 @@ final class ListenerAcceptanceTests: XCTestCase {
         tap(app.webViews.buttons["Dismiss"])
         app.terminate()
         app.launch()
+        XCTAssertTrue(app.webViews.buttons["Browse"].firstMatch.waitForExistence(timeout: 120))
         _ = try await eventually("iPhone retries the claim after restarting") {
             try await self.state().claims["1"]?.count == 2 ? true : nil
         }
