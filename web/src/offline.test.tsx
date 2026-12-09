@@ -33,7 +33,7 @@ function makeHomeFeed(): HomeFeed {
         },
       },
     ],
-    recommendationRows: [],
+    listeningHistory: [],
     discoverRows: [
       {
         id: 'row-1',
@@ -267,6 +267,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       if (url === '/api/home') {
         return Response.json(makeHomeFeed());
       }
+      if (url === '/api/browse') return Response.json({ categories: [], sections: makeHomeFeed().discoverRows });
       if (url === '/api/player/item-99/download-session') {
         return Response.json({ session: downloadSession });
       }
@@ -287,6 +288,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     const { unmount } = render(<App />);
 
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
     await waitFor(() =>
       expect(screen.getByText('The Way of Kings')).toBeInTheDocument()
     );
@@ -308,6 +310,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     // Close modal and navigate to Saved tab -> Offline Downloads shows the book
     await user.click(screen.getByRole('button', { name: /close/i }));
+    await user.click(await screen.findByRole('button', { name: 'Settings' }));
     await user.click(screen.getByRole('button', { name: 'Saved' }));
 
     expect(await screen.findByText(/Downloaded ·/i)).toBeInTheDocument();
@@ -321,7 +324,8 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
     const playAudio = vi.spyOn(HTMLMediaElement.prototype, 'play');
     const { container } = render(<App />);
-    await user.click(await screen.findByRole('button', { name: 'Saved' }));
+    await user.click(await screen.findByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Saved' }));
     await user.click(await screen.findByRole('button', { name: 'Play The Way of Kings' }));
     const player = await screen.findByRole('dialog', { name: 'Now Playing' });
     const audio = container.querySelector('audio')!;
@@ -497,7 +501,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     // App shell & Continue Listening snapshot remain usable offline
     expect(
-      await screen.findByText('Mistborn: The Final Empire')
+      await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' })
     ).toBeInTheDocument();
 
     // Change theme preference while offline -> queued
@@ -508,6 +512,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     );
 
     // Play downloaded book offline from Saved -> falls back to cached PlaybackSession
+    await user.click(await screen.findByRole('button', { name: 'Settings' }));
     await user.click(screen.getByRole('button', { name: 'Saved' }));
     await user.click(
       await screen.findByRole('button', {

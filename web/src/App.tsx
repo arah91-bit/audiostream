@@ -612,14 +612,16 @@ function ListenerApp({
   ]);
 
   useEffect(() => {
-    if (!user || activeTab !== 'browse' || browseFeed !== null) return;
+    if (activeTab !== 'browse') return;
+    let current = true;
     setLoadingBrowse(true);
     api
       .browse()
-      .then(setBrowseFeed)
+      .then(feed => { if (current) setBrowseFeed(feed); })
       .catch(() => {})
-      .finally(() => setLoadingBrowse(false));
-  }, [user, activeTab, browseFeed]);
+      .finally(() => { if (current) setLoadingBrowse(false); });
+    return () => { current = false; };
+  }, [activeTab]);
 
   useEffect(() => {
     const reqId = ++categoryRequestIdRef.current;
@@ -907,6 +909,8 @@ function ListenerApp({
         activeCategoryRef.current
       ) {
         setActiveCategory(null);
+      } else if (activeTabRef.current === 'saved') {
+        setActiveTab('settings');
       } else if (activeTabRef.current !== 'home') {
         setActiveTab('home');
       } else {
@@ -2076,6 +2080,10 @@ function ListenerApp({
   function handleSelectTab(tab: NavTab) {
     cancelGrabAutoplay();
     setCatalogView(null);
+    if (tab === 'browse') {
+      setQuery('');
+      setActiveCategory(null);
+    }
     setActiveTab(tab);
   }
 
@@ -2153,7 +2161,7 @@ function ListenerApp({
                 )}
                 <button
                   type="button"
-                  onClick={() => setActiveTab('browse')}
+                  onClick={() => handleSelectTab('browse')}
                   aria-label="Search catalog"
                   className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
@@ -2185,13 +2193,16 @@ function ListenerApp({
                   </section>
                 )}
 
-                {otherListening.length > 0 && (
-                  <section>
+                {[
+                  { title: 'In Progress', items: otherListening },
+                  { title: 'Listening History', items: home?.listeningHistory ?? [] },
+                ].map(({ title, items }) => items.length > 0 && (
+                  <section key={title} aria-label={title}>
                     <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
-                      In Progress
+                      {title}
                     </h2>
                     <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-                      {otherListening.map((item) => (
+                      {items.map((item) => (
                         <LibraryCard
                           key={item.id}
                           item={item}
@@ -2204,29 +2215,36 @@ function ListenerApp({
                       ))}
                     </div>
                   </section>
-                )}
-
-                {home?.recommendationRows?.map((row) => (
-                  <CatalogShelf
-                    key={row.id}
-                    title={row.title}
-                    items={row.items}
-                    onSelectBook={setSelectedBook}
-                    onSelectAuthor={handleSelectAuthor}
-                    onSelectSeries={handleSelectSeries}
-                  />
                 ))}
 
-                {home?.discoverRows.map((row) => (
-                  <CatalogShelf
-                    key={row.id}
-                    title={row.title}
-                    items={row.items}
-                    onSelectBook={setSelectedBook}
-                    onSelectAuthor={handleSelectAuthor}
-                    onSelectSeries={handleSelectSeries}
-                  />
-                ))}
+                <CatalogShelf
+                  title="Bookmarked"
+                  items={savedItems.filter(item => item.isBookmarked &&
+                    (!item.recordingRequest || item.recordingRequest.hidden || item.unstartedGrab)).map(item => item.book)}
+                  getBook={book => book}
+                  emptyMessage="No bookmarked books yet"
+                  onSelectBook={setSelectedBook}
+                  onSelectAuthor={handleSelectAuthor}
+                  onSelectSeries={handleSelectSeries}
+                />
+                <CatalogShelf
+                  title="Offline Downloads"
+                  items={downloads.map(download => download.book)}
+                  getBook={book => book}
+                  emptyMessage="No offline downloads"
+                  onSelectBook={setSelectedBook}
+                  onSelectAuthor={handleSelectAuthor}
+                  onSelectSeries={handleSelectSeries}
+                />
+                <CatalogShelf
+                  title={`Play Queue (${queue.length})`}
+                  items={queue}
+                  getBook={item => ({ ...item.book, defaultEdition: item.edition })}
+                  emptyMessage="Play queue is empty"
+                  onSelectBook={handleSelectQueueItem}
+                  onSelectAuthor={handleSelectAuthor}
+                  onSelectSeries={handleSelectSeries}
+                />
               </div>
             )}
           </>
@@ -2264,26 +2282,32 @@ function ListenerApp({
         )}
 
         {activeTab === 'saved' && (
-          <SavedView
-            items={savedItems}
-            queue={queue}
-            downloads={downloads}
-            onSelectBook={setSelectedBook}
-            onPlayLibraryItem={(id, preferDownload) => void playLibraryItem(id, null, { preferDownload })}
-            onToggleSave={(b) => void handleToggleSave(b)}
-            onClearRecordingRequests={async (ids) => {
-              await api.clearRecordingRequests(ids);
-              const cleared = new Set(ids);
-              setSavedItems(items => items.map(item => item.recordingRequest && cleared.has(item.recordingRequest.id)
-                ? { ...item, recordingRequest: { ...item.recordingRequest, hidden: true } } : item));
-            }}
-            onDismissGrab={(item, job) => void handleDismissSavedGrab(item, job)}
-            onSelectQueueItem={handleSelectQueueItem}
-            onReorderQueue={(next) => void handleReorderQueue(next)}
-            onRemoveFromQueue={(id) => void handleRemoveFromQueue(id)}
-            onClearQueue={() => void handleClearQueue()}
-            onRemoveDownload={(id) => void handleRemoveDownload(id)}
-          />
+          <>
+            <button type="button" onClick={() => handleSelectTab('settings')}
+              className="min-h-11 text-sm font-semibold text-[var(--accent)]">
+              Back to Settings
+            </button>
+            <SavedView
+              items={savedItems}
+              queue={queue}
+              downloads={downloads}
+              onSelectBook={setSelectedBook}
+              onPlayLibraryItem={(id, preferDownload) => void playLibraryItem(id, null, { preferDownload })}
+              onToggleSave={(b) => void handleToggleSave(b)}
+              onClearRecordingRequests={async (ids) => {
+                await api.clearRecordingRequests(ids);
+                const cleared = new Set(ids);
+                setSavedItems(items => items.map(item => item.recordingRequest && cleared.has(item.recordingRequest.id)
+                  ? { ...item, recordingRequest: { ...item.recordingRequest, hidden: true } } : item));
+              }}
+              onDismissGrab={(item, job) => void handleDismissSavedGrab(item, job)}
+              onSelectQueueItem={handleSelectQueueItem}
+              onReorderQueue={(next) => void handleReorderQueue(next)}
+              onRemoveFromQueue={(id) => void handleRemoveFromQueue(id)}
+              onClearQueue={() => void handleClearQueue()}
+              onRemoveDownload={(id) => void handleRemoveDownload(id)}
+            />
+          </>
         )}
 
         {activeTab === 'settings' && (
@@ -2300,6 +2324,7 @@ function ListenerApp({
               onSyncNow={() => void performReconnectSync()}
               onRemoveDownload={(id) => void handleRemoveDownload(id)}
               onLogout={onLogout}
+              onOpenSaved={() => handleSelectTab('saved')}
             />
             {nativeListener && (
               <button type="button" onClick={() => nativeListener?.changeServer()}
@@ -2489,36 +2514,47 @@ function ListenerApp({
   );
 }
 
-function CatalogShelf({
+function CatalogShelf<Item>({
   title,
   items,
+  getBook,
+  emptyMessage,
   onSelectBook,
   onSelectAuthor,
   onSelectSeries,
 }: {
   title: string;
-  items: CatalogBook[];
-  onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
+  items: Item[];
+  getBook: (item: Item) => CatalogBook;
+  emptyMessage: string;
+  onSelectBook: (item: Item, launcher: HTMLButtonElement) => void;
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
 }) {
   return (
-    <section>
+    <section aria-label={title}>
       <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
         {title}
       </h2>
-      <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
-        {items.map((book) => (
-          <div key={book.id} className="w-36 sm:w-40 shrink-0">
-            <CatalogCard
-              book={book}
-              onClick={(event) => onSelectBook(book, event.currentTarget)}
-              onSelectAuthor={onSelectAuthor}
-              onSelectSeries={onSelectSeries}
-            />
-          </div>
-        ))}
-      </div>
+      {!items.length ? (
+        <p className="text-sm text-[var(--text-secondary)]">{emptyMessage}</p>
+      ) : (
+        <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
+          {items.map((item) => {
+            const book = getBook(item);
+            return (
+              <div key={book.id} className="w-36 sm:w-40 shrink-0">
+                <CatalogCard
+                  book={book}
+                  onClick={(event) => onSelectBook(item, event.currentTarget)}
+                  onSelectAuthor={onSelectAuthor}
+                  onSelectSeries={onSelectSeries}
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }

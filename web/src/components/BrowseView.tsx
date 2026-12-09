@@ -108,33 +108,40 @@ export function BrowseView({
       </search>
 
       {categories.length > 0 && (
-        <div
-          role="group"
-          aria-label="Browse categories"
-          className="flex gap-2 overflow-x-auto no-scrollbar pb-1"
-        >
-          {categories.map((cat) => {
-            const isActive = activeCategory?.id === cat.id && !query.trim();
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                aria-pressed={isActive}
-                onClick={() => {
-                  if (query.trim()) onQueryChange('');
-                  onSelectCategory(isActive ? null : cat);
-                }}
-                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold border transition cursor-pointer ${
-                  isActive
-                    ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-contrast)]'
-                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {cat.label}
-              </button>
-            );
-          })}
-        </div>
+        <section>
+          <h2 className="text-sm font-semibold mb-2">Genres</h2>
+          <div
+            role="group"
+            aria-label="Browse categories"
+            className="flex gap-2 overflow-x-auto no-scrollbar pb-1"
+          >
+            {categories.map((cat) => {
+              const isActive = activeCategory?.id === cat.id && !query.trim();
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => {
+                    if (query.trim()) onQueryChange('');
+                    onSelectCategory(isActive ? null : cat);
+                  }}
+                  className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold border transition cursor-pointer ${
+                    isActive
+                      ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-contrast)]'
+                      : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {!query.trim() && !activeCategory && (
+        <h2 className="text-xl font-bold">For You</h2>
       )}
 
       {query.trim() && searchResults !== null && !searching && onRecordingRequested && (
@@ -186,11 +193,20 @@ export function BrowseView({
         </div>
       ) : (
         <div className="space-y-8">
+          {sections.length === 0 && (
+            <p className="text-sm text-[var(--text-secondary)]">No discovery picks available yet.</p>
+          )}
           {sections.map((section) => (
             <section key={section.id}>
-              <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
-                {section.title}
-              </h2>
+              <header className="mb-3">
+                {section.kind === 'discovery' && (
+                  <p className="text-xs font-medium text-[var(--text-secondary)]">Discovery picks</p>
+                )}
+                <h3 className="text-lg font-bold text-[var(--text-primary)]">{section.title}</h3>
+                {section.reason && (
+                  <p className="mt-0.5 text-sm text-[var(--text-secondary)]">{section.reason}</p>
+                )}
+              </header>
               <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
                 {section.items.map((book) => (
                   <div key={book.id} className="w-36 sm:w-40 shrink-0">

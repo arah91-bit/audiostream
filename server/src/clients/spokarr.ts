@@ -1,3 +1,4 @@
+import { continueAudibleGenre } from './audible-genre.js';
 export interface SpokarrBook {
   asin: string;
   manual?: boolean;
@@ -224,7 +225,7 @@ export class SpokarrClient {
   async search(
     query: string,
     limit = 50,
-    options?: { genre?: string }
+    options?: { genre?: string; continueGenre?: boolean }
   ): Promise<SpokarrBook[]> {
     const params = new URLSearchParams({
       limit: String(limit),
@@ -235,7 +236,15 @@ export class SpokarrClient {
     if (options?.genre) {
       params.set('genre', options.genre);
     }
-    return this.session.request<SpokarrBook[]>(`/api/search?${params.toString()}`);
+    const session = this.session;
+    const books = await session.request<SpokarrBook[]>(`/api/search?${params.toString()}`);
+    if (!options?.genre || !options.continueGenre || query || !books.length) return books;
+    try {
+      const { region } = await session.request<{ region: string }>('/api/config');
+      return await continueAudibleGenre(books, options.genre, region, AbortSignal.timeout(this.timeoutMs));
+    } catch {
+      return books;
+    }
   }
 
   async discover(): Promise<SpokarrDiscoverRow[]> {

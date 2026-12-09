@@ -4,19 +4,22 @@ final class ListenerAcceptanceTests: XCTestCase {
     private let address = "http://127.0.0.1:18997"
 
     @MainActor
-    func testAcquisitionReadyNoticeAutoplayAndRewind() async throws {
+    private func openListener() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
-        let server = app.textFields["https://audiostream.example.com"]
-        XCTAssertTrue(server.waitForExistence(timeout: 15))
-        server.tap()
-        server.typeText(address)
-        tap(app.buttons["Continue"])
+        // Open the acquisition fixture even if another XCTest paired a different server.
+        var link = URLComponents()
+        link.scheme = "audiostream"
+        link.host = "pair"
+        link.queryItems = [URLQueryItem(name: "url", value: address)]
+        app.open(link.url!)
         tap(app.alerts.buttons["Pair using HTTP"])
 
         let username = app.textFields["Username"]
-        XCTAssertTrue(username.waitForExistence(timeout: 15))
+        if !username.waitForExistence(timeout: 15) {
+            XCTAssertTrue(app.webViews.buttons["Browse"].firstMatch.waitForExistence(timeout: 120))
+            return app
+        }
         username.tap()
         username.typeText("alice")
         let password = app.secureTextFields["Password"]
@@ -25,11 +28,20 @@ final class ListenerAcceptanceTests: XCTestCase {
         // The sign-in form is a collection view and the underlying screen shares the button label.
         tap(app.collectionViews.buttons["Sign in"])
 
-        // Leave the listener during import, then complete it while the app is on the Home Screen.
+        return app
+    }
+
+    @MainActor
+    func testBackgroundImportOffersReadyNoticeOnce() async throws {
+        let app = openListener()
         try await startImport("1", in: app, chooseSecondEdition: true)
-        tap(app.webViews.buttons["Close"])
+        closeBook(in: app)
+        tap(app.webViews.buttons["Settings"])
         tap(app.webViews.buttons["Saved"])
-        XCTAssertTrue(app.webViews.staticTexts["Fixture 1"].firstMatch.waitForExistence(timeout: 10))
+        let savedImport = app.webViews.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "Fixture 1", "Downloading 15%"
+        )).firstMatch
+        XCTAssertTrue(savedImport.waitForExistence(timeout: 10))
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackgroundSuspended, timeout: 12) || app.state == .runningBackground)
         _ = try await request("/fixture/ready/1", method: "POST")
@@ -43,14 +55,18 @@ final class ListenerAcceptanceTests: XCTestCase {
         tap(app.webViews.buttons["Dismiss"])
         app.terminate()
         app.launch()
+        XCTAssertTrue(app.webViews.buttons["Browse"].firstMatch.waitForExistence(timeout: 120))
         _ = try await eventually("iPhone retries the claim after restarting") {
             try await self.state().claims["1"]?.count == 2 ? true : nil
         }
         XCTAssertFalse(firstNotice.exists)
+    }
 
-        // A second client takes the claim while iOS is in the background.
+    @MainActor
+    func testSecondClientClaimsBackgroundImport() async throws {
+        let app = openListener()
         try await startImport("2", in: app)
-        tap(app.webViews.buttons["Close"])
+        closeBook(in: app)
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackgroundSuspended, timeout: 12) || app.state == .runningBackground)
         _ = try await request("/fixture/ready/2", method: "POST")
@@ -61,11 +77,15 @@ final class ListenerAcceptanceTests: XCTestCase {
             try await self.state().claims["2"]?.count == 2 ? true : nil
         }
         XCTAssertFalse(app.webViews.buttons["Fixture 2 is ready. Play"].exists)
+    }
 
-        // Keep the acquisition in view and wait for AVPlayer to enter the playing state.
+    @MainActor
+    func testForegroundImportStartsNativePlaybackAndSyncsRewind() async throws {
+        let app = openListener()
         try await startImport("3", in: app)
         _ = try await request("/fixture/ready/3", method: "POST")
-        tap(app.webViews.buttons["Pause"].firstMatch, timeout: 30)
+        let pause = app.webViews.buttons["Pause"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 30))
         let started = try await eventually("playback acknowledges the ready import") {
             try await self.state().claims["3"]?.last?.started == true ? true : nil
         }
@@ -75,6 +95,7 @@ final class ListenerAcceptanceTests: XCTestCase {
             guard let progress, progress.currentTime > 30 else { return nil }
             return progress
         }
+        tap(pause)
         tap(app.webViews.buttons["Back 15 seconds"].firstMatch)
         let rewound: Progress = try await eventually("native rewind makes a newer, lower checkpoint") {
             let progress = try await self.state().progress["3"]
@@ -94,9 +115,19 @@ final class ListenerAcceptanceTests: XCTestCase {
     }
 
     @MainActor
+    private func closeBook(in app: XCUIApplication) {
+        let close = app.webViews.buttons["Close"].firstMatch
+        tap(close)
+        // WebKit can scroll the sheet on the first synthesized tap.
+        if !close.waitForNonExistence(timeout: 3) { tap(close) }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+    }
+
+    @MainActor
     private func startImport(_ item: String, in app: XCUIApplication, chooseSecondEdition: Bool = false) async throws {
         let web = app.webViews.firstMatch
-        tap(web.buttons["Browse"])
+        // WKWebView can take over a minute to expose the listener on a cold simulator.
+        tap(web.buttons["Browse"], timeout: 120)
         let title = "Fixture \(item)"
         let searchLabel = NSPredicate(format: "label == %@ OR placeholderValue == %@",
                                       "Search audiobooks", "Search any audiobook…")

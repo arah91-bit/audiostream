@@ -304,10 +304,53 @@ export class AbsClient {
     });
   }
 
-  async getMeProgress(token: string): Promise<Map<string, AbsUserProgress>> {
+  async getListeningSeconds(token: string): Promise<Map<string, number>> {
+    type Session = {
+      id: string; libraryItemId: string; mediaType: string; timeListening: number;
+      startedAt?: number; updatedAt?: number;
+    };
+    const sessions = new Map<string, Session>();
+    for (let page = 0; ; page++) {
+      const response = await fetch(
+        `${this.baseUrl}/api/me/listening-sessions?page=${page}&itemsPerPage=500`,
+        { headers: this.headers(token) },
+      );
+      if (!response.ok) throw new Error(`Listening sessions unavailable (${response.status})`);
+      const data = await response.json() as { sessions: Session[]; numPages: number };
+      for (const session of data.sessions) {
+        if (!session.id || !session.libraryItemId || session.mediaType !== 'book' ||
+            !Number.isFinite(session.timeListening) || session.timeListening <= 0) continue;
+        // Reports for the same session are cumulative, including page overlap.
+        if (session.timeListening > (sessions.get(session.id)?.timeListening ?? 0)) {
+          sessions.set(session.id, session);
+        }
+      }
+      if (!data.sessions.length || page + 1 >= data.numPages || !Number.isFinite(data.numPages)) break;
+    }
+    const seconds = new Map<string, number>();
+    let previousEnd = -Infinity;
+    const ordered = [...sessions.values()].sort((a, b) =>
+      (a.startedAt ?? 0) - (b.startedAt ?? 0) || b.timeListening - a.timeListening || a.id.localeCompare(b.id));
+    for (const session of ordered) {
+      const { startedAt, updatedAt } = session;
+      let credit = session.timeListening;
+      if (typeof startedAt === 'number' && typeof updatedAt === 'number' && updatedAt > startedAt) {
+        // ABS reports elapsed playback within this wall-clock window, without pause boundaries.
+        // Discount any shared window conservatively across devices and across books.
+        const overlap = Math.max(0, Math.min(previousEnd, updatedAt) - startedAt) / 1000;
+        credit = Math.max(0, Math.min(credit, (updatedAt - startedAt) / 1000) - overlap);
+        previousEnd = Math.max(previousEnd, updatedAt);
+      }
+      seconds.set(session.libraryItemId, (seconds.get(session.libraryItemId) ?? 0) + credit);
+    }
+    return seconds;
+  }
+
+  async getMeProgress(token: string, requireSuccess = false): Promise<Map<string, AbsUserProgress>> {
     const res = await fetch(`${this.baseUrl}/api/me`, {
       headers: this.headers(token),
     });
+    if (!res.ok && requireSuccess) throw new Error(`Listening progress unavailable (${res.status})`);
     if (!res.ok) return new Map();
     const data = (await res.json()) as {
       mediaProgress?: AbsUserProgress[];
@@ -321,7 +364,7 @@ export class AbsClient {
 
   async getHomeShelves(token: string): Promise<{
     continueListening: LibraryItem[];
-    recentlyAdded: LibraryItem[];
+    progress: Map<string, AbsUserProgress>;
   }> {
     const [shelvesRes, progressMap] = await Promise.all([
       fetch(`${this.baseUrl}/api/libraries/${this.libraryId}/personalized`, {
@@ -340,14 +383,11 @@ export class AbsClient {
 
     const continueRaw =
       shelves.find((s) => s.id === 'continue-listening')?.entities ?? [];
-    const recentRaw =
-      shelves.find((s) => s.id === 'recently-added')?.entities ?? [];
-
     return {
       continueListening: continueRaw.map((item) =>
         mapAbsItem(item, progressMap)
       ),
-      recentlyAdded: recentRaw.map((item) => mapAbsItem(item, progressMap)),
+      progress: progressMap,
     };
   }
 
@@ -458,13 +498,14 @@ export class AbsClient {
     return payload.library ?? payload;
   }
 
-  async getLibraryItems(token: string, pageSize = 500, signal?: AbortSignal): Promise<AbsRawItem[]> {
+  async getLibraryItems(token: string, pageSize = 500, signal?: AbortSignal, requireSuccess = false): Promise<AbsRawItem[]> {
     const items = new Map<string, AbsRawItem>();
     for (let page = 0; ; page += 1) {
       const res = await fetch(
         `${this.baseUrl}/api/libraries/${this.libraryId}/items?limit=${pageSize}&page=${page}`,
         { headers: this.headers(token), signal }
       );
+      if (!res.ok && requireSuccess) throw new Error(`Library items unavailable (${res.status})`);
       if (!res.ok) return [...items.values()];
       const { results = [], total } = (await res.json()) as {
         results?: AbsRawItem[];
@@ -479,12 +520,12 @@ export class AbsClient {
     }
   }
 
-  async getItem(token: string, itemId: string): Promise<LibraryItem | null> {
+  async getItem(token: string, itemId: string, progress?: Map<string, AbsUserProgress>): Promise<LibraryItem | null> {
     const [res, progressMap] = await Promise.all([
       fetch(`${this.baseUrl}/api/items/${itemId}?expanded=1`, {
         headers: this.headers(token),
       }),
-      this.getMeProgress(token),
+      progress ?? this.getMeProgress(token),
     ]);
     if (!res.ok) return null;
     const raw = (await res.json()) as AbsRawItem;

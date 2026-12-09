@@ -36,40 +36,11 @@ function makeHomeFeed(): HomeFeed {
         },
       },
     ],
-    recommendationRows: [
-      {
-        id: 'rec-series-mistborn',
-        title: 'Next in Mistborn',
-        items: [
-          {
-            id: 'brandon sanderson::the well of ascension',
-            title: 'The Well of Ascension',
-            subtitle: null,
-            authors: ['Brandon Sanderson'],
-            series: [{ title: 'Mistborn', seq: '2' }],
-            summary: '<p>Book two of Mistborn.</p>',
-            coverUrl: null,
-            inLibrary: false,
-            libraryItemId: null,
-            defaultEdition: {
-              asins: ['B002V0Q002'],
-              primaryAsin: 'B002V0Q002',
-              title: 'The Well of Ascension',
-              narrators: ['Michael Kramer'],
-              isGraphicAudio: false,
-              isUnabridged: true,
-              isUsaRegion: true,
-              releaseDate: '2007-08-21',
-              minutes: 1500,
-              partCount: 1,
-              coverUrl: null,
-              libraryItemId: null,
-            },
-            editions: [],
-          },
-        ],
-      },
-    ],
+    listeningHistory: [{
+      id: 'history-1', title: 'A Previous Listen', authorName: 'Jane Doe',
+      subtitle: null, narratorName: null, seriesName: null, duration: 1200,
+      coverUrl: '/api/covers/history-1', progress: null,
+    }],
     discoverRows: [
       {
         id: 'row-1',
@@ -115,6 +86,38 @@ function makeHomeFeed(): HomeFeed {
                 libraryItemId: 'item-99',
               },
             ],
+          },
+        ],
+      },
+      {
+        id: 'new-releases',
+        title: 'New Releases',
+        items: [
+          {
+            id: 'brandon sanderson::the well of ascension',
+            title: 'The Well of Ascension',
+            subtitle: null,
+            authors: ['Brandon Sanderson'],
+            series: [{ title: 'Mistborn', seq: '2' }],
+            summary: '<p>Book two of Mistborn.</p>',
+            coverUrl: null,
+            inLibrary: false,
+            libraryItemId: null,
+            defaultEdition: {
+              asins: ['B002V0Q002'],
+              primaryAsin: 'B002V0Q002',
+              title: 'The Well of Ascension',
+              narrators: ['Michael Kramer'],
+              isGraphicAudio: false,
+              isUnabridged: true,
+              isUsaRegion: true,
+              releaseDate: '2007-08-21',
+              minutes: 1500,
+              partCount: 1,
+              coverUrl: null,
+              libraryItemId: null,
+            },
+            editions: [],
           },
         ],
       },
@@ -180,6 +183,7 @@ function stubApiFetch(initialPrefs?: Partial<UserPreferences>, userType = 'user'
     if (url === '/api/home') {
       return new Response(JSON.stringify(makeHomeFeed()), { status: 200 });
     }
+    if (url === '/api/browse') return Response.json({ categories: [], sections: makeHomeFeed().discoverRows });
 
     if (url === '/api/saved' && (!init?.method || init.method === 'GET')) {
       return new Response(JSON.stringify({ items: saved }), { status: 200 });
@@ -367,7 +371,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(await screen.findByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/setup');
   });
 
-  it('renders a 5-slot bottom navigation bar and switches between Home, Browse, Saved, and Settings', async () => {
+  it('opens Saved through Settings and shows the listener shelves on Home', async () => {
     stubApiFetch();
     const user = userEvent.setup();
 
@@ -380,7 +384,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(screen.getByRole('button', { name: /^home$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^browse$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /now playing/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^saved$/i })).toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: /^saved$/i })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^settings$/i })).toBeInTheDocument();
 
     // Home shows Continue Listening
@@ -388,12 +392,18 @@ describe('App phone-first shell, navigation, and themes', () => {
       expect(screen.getByText('Continue Listening')).toBeInTheDocument();
     });
 
+    expect(screen.getByRole('heading', { name: 'Bookmarked' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Offline Downloads' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Play Queue (0)' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Epic Fantasy' })).not.toBeInTheDocument();
+
     // Switch to Browse -> shows search input
     await user.click(screen.getByRole('button', { name: /^browse$/i }));
     expect(screen.getByPlaceholderText(/search any audiobook/i)).toBeInTheDocument();
 
     // Switch to Saved -> shows Saved heading
-    await user.click(screen.getByRole('button', { name: /^saved$/i }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Saved' }));
     expect(screen.getByRole('heading', { name: /^saved$/i })).toBeInTheDocument();
 
     // Switch to Settings -> shows Appearance & Playback Defaults
@@ -624,6 +634,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     const user = userEvent.setup();
 
     render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
 
     // Tapping Series link on CatalogCard opens dedicated Series view without opening detail sheet
     const seriesLink = await screen.findByRole('button', {
@@ -677,6 +688,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     const user = userEvent.setup();
 
     render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
 
     const bookTrigger = await screen.findByRole('button', {
       name: /The Way of Kings/i,
@@ -697,7 +709,11 @@ describe('App phone-first shell, navigation, and themes', () => {
     );
 
     await user.click(within(dialog).getByRole('button', { name: /^Close$/i }));
-    await user.click(screen.getByRole('button', { name: /^Saved$/i }));
+    await user.click(screen.getByRole('button', { name: 'Home' }));
+    expect(within(await screen.findByRole('region', { name: 'Bookmarked' }))
+      .getByRole('button', { name: /The Way of Kings/i })).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Saved' }));
 
     expect(await screen.findByText('The Way of Kings')).toBeInTheDocument();
     expect(
@@ -761,8 +777,8 @@ describe('App phone-first shell, navigation, and themes', () => {
       if (url === '/api/saved/cat-1/imports/job-1/ready-notice') {
         return new Response(JSON.stringify({ claimed: true }), { status: 200 });
       }
-      if (url === '/api/home') {
-        return new Response(JSON.stringify(unownedHome), { status: 200 });
+      if (url === '/api/browse') {
+        return Response.json({ categories: [], sections: unownedHome.discoverRows });
       }
       return baseImpl(input, init);
     });
@@ -770,6 +786,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
     const bookTrigger = await screen.findByRole('button', {
       name: /The Way of Kings/i,
     });
@@ -780,7 +797,8 @@ describe('App phone-first shell, navigation, and themes', () => {
 
     // Close modal and switch to Saved tab
     await user.click(within(dialog).getByRole('button', { name: /^Close$/i }));
-    await user.click(screen.getByRole('button', { name: /^Saved$/i }));
+    await user.click(await screen.findByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Saved' }));
 
     const main = screen.getByRole('main');
     expect(
@@ -877,8 +895,8 @@ describe('App phone-first shell, navigation, and themes', () => {
     const baseImpl = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/home') {
-        return new Response(JSON.stringify(unownedHome), { status: 200 });
+      if (url === '/api/browse') {
+        return Response.json({ categories: [], sections: unownedHome.discoverRows });
       }
       if (url === '/api/saved/cat-1/imports/job-1/ready-notice') {
         return new Response(JSON.stringify({ claimed: true }), { status: 200 });
@@ -914,6 +932,7 @@ describe('App phone-first shell, navigation, and themes', () => {
       await user.click(screen.getByRole('button', { name: 'Minimize' }));
     }
 
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
     await user.click(
       await screen.findByRole('button', { name: /The Way of Kings/i })
     );
@@ -980,7 +999,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     }
   });
 
-  it('renders Continue Listening at the top followed by personalized recommendation and discover shelves with green inLibrary checkmarks', async () => {
+  it('renders Continue Listening above listening history and shows ownership in Browse', async () => {
     stubApiFetch();
     const user = userEvent.setup();
 
@@ -989,28 +1008,21 @@ describe('App phone-first shell, navigation, and themes', () => {
     const continueHeading = await screen.findByRole('heading', {
       name: /Continue Listening/i,
     });
-    const recHeading = await screen.findByRole('heading', {
-      name: /Next in Mistborn/i,
-    });
-    const discoverHeading = await screen.findByRole('heading', {
-      name: /Epic Fantasy/i,
-    });
-
-    // Continue Listening appears before recommendationRows, which appear before discoverRows
-    expect(
-      continueHeading.compareDocumentPosition(recHeading) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
-    expect(
-      recHeading.compareDocumentPosition(discoverHeading) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
+    const history = await screen.findByRole('region', { name: 'Listening History' });
+    expect(continueHeading.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const historicalBook = within(history).getByRole('button', { name: /A Previous Listen/ });
+    await user.click(historicalBook);
+    const historyDialog = await screen.findByRole('dialog', { name: /A Previous Listen/ });
+    await user.click(within(historyDialog).getByRole('button', { name: /^Close$/ }));
+    expect(screen.queryByRole('heading', { name: /Next in Mistborn/ })).not.toBeInTheDocument();
 
     // Recently Added is not rendered as a primary shelf
     expect(
       screen.queryByRole('heading', { name: /Recently Added/i })
     ).not.toBeInTheDocument();
 
+    await user.click(screen.getByRole('button', { name: 'Browse' }));
+    await screen.findByRole('button', { name: /The Way of Kings/i });
     // inLibrary: true card shows subtle green checkmark; inLibrary: false card does not
     const inLibCard = screen
       .getByRole('button', { name: /The Way of Kings/i })
@@ -1027,7 +1039,7 @@ describe('App phone-first shell, navigation, and themes', () => {
       within(notInLibBtn).queryByLabelText(/In Library/i)
     ).not.toBeInTheDocument();
 
-    // Tapping a recommendation CatalogBook card opens its detail sheet
+    // Tapping a discovery CatalogBook card opens its detail sheet
     await user.click(notInLibBtn);
     const dialog = await screen.findByRole('dialog', {
       name: /The Well of Ascension/i,
@@ -1092,6 +1104,7 @@ function stubBrowseFetch() {
     sections: [
       {
         id: 'top-picks',
+        kind: 'discovery',
         title: 'Top Picks',
         items: [ownedBook, unownedBook],
       },
@@ -1160,6 +1173,10 @@ describe('Catalog-First Browse tab', () => {
       screen.getByPlaceholderText(/search any audiobook/i)
     ).toBeInTheDocument();
 
+    expect(screen.getByRole('heading', { name: 'For You' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Genres' })).toBeInTheDocument();
+    expect(screen.getByText('Discovery picks')).toBeInTheDocument();
+
     // Genre chips & discover section load from /api/browse
     expect(
       await screen.findByRole('button', { name: 'Fantasy' })
@@ -1174,6 +1191,68 @@ describe('Catalog-First Browse tab', () => {
     // Only owned book has the subtle green inLibrary checkmark
     const checks = screen.getAllByLabelText('In library');
     expect(checks).toHaveLength(1);
+  });
+
+  it('returns to For You when Browse is reopened after visiting a genre', async () => {
+    stubBrowseFetch();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
+    await user.click(await screen.findByRole('button', { name: 'Fantasy' }));
+    await screen.findByText('The Name of the Wind');
+    await user.click(screen.getByRole('button', { name: 'Home' }));
+    await user.click(screen.getByRole('button', { name: 'Browse' }));
+    expect(await screen.findByRole('heading', { name: 'For You' })).toBeInTheDocument();
+    expect(screen.getByText('Project Hail Mary')).toBeInTheDocument();
+  });
+
+  it('keeps cached picks while refreshing Browse and ignores a late response from a previous visit', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const upstream = fetchMock.getMockImplementation()!;
+    let visit = 0;
+    let finish!: () => void;
+    fetchMock.mockImplementation(async (input, init) => {
+      const response = await upstream(input, init);
+      if (input !== '/api/browse' || ++visit === 1) return response;
+      const feed: BrowseFeed = await response.json();
+      feed.sections[0].title = visit === 2 ? 'Obsolete picks' : 'Current picks';
+      if (visit === 2) await new Promise<void>(resolve => { finish = resolve; });
+      return Response.json(feed);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const browse = await screen.findByRole('button', { name: 'Browse' });
+    const home = screen.getByRole('button', { name: 'Home' });
+    await user.click(browse);
+    await screen.findByText('Top Picks');
+    await user.click(home);
+    await user.click(browse);
+    expect(screen.getByText('Top Picks')).toBeInTheDocument();
+    await user.click(home);
+    await user.click(browse);
+    await screen.findByText('Current picks');
+    await act(async () => finish());
+    expect(screen.queryByText('Obsolete picks')).toBeNull();
+    expect(screen.getByText('Current picks')).toBeInTheDocument();
+  });
+
+  it('plays a For You LibraryItem immediately', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const upstream = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/player/item-99/play' && init?.method === 'POST') {
+        return Response.json({ session: { ...makePlaybackSession(), libraryItemId: 'item-99', title: 'The Way of Kings' } });
+      }
+      return upstream(input, init);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
+    await user.click(await screen.findByRole('button', { name: /The Way of Kings/i }));
+    const details = await screen.findByRole('dialog', { name: /The Way of Kings/i });
+    await user.click(within(details).getByRole('button', { name: 'Play' }));
+    const player = await screen.findByRole('dialog', { name: /now playing/i });
+    expect(within(player).getByText('The Way of Kings')).toBeInTheDocument();
   });
 
   it('filters catalog by genre chip and opens CatalogBook detail sheet on tap', async () => {
@@ -1280,7 +1359,8 @@ describe('Catalog-First Browse tab', () => {
         performance: 'GraphicAudio',
       }),
     }));
-    await user.click(screen.getByRole('button', { name: /^saved$/i }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Saved' }));
     expect(await screen.findByText("Sheepfarmer's Daughter")).toBeInTheDocument();
   });
 
@@ -1652,6 +1732,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       if (url === '/api/home') {
         return new Response(JSON.stringify(makeHomeFeed()), { status: 200 });
       }
+      if (url === '/api/browse') return Response.json({ categories: [], sections: makeHomeFeed().discoverRows });
       if (url === '/api/saved') {
         return new Response(JSON.stringify({ items: [] }), { status: 200 });
       }
@@ -1767,6 +1848,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     const user = userEvent.setup();
 
     const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
 
     // Open The Way of Kings (#1 in The Stormlight Archive) and click Play
     const wayOfKingsCard = await screen.findByRole('button', {
@@ -1829,8 +1911,9 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     const user = userEvent.setup();
 
     const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
 
-    // First, add The Well of Ascension from recommendation row via + Queue
+    // First, add The Well of Ascension from the New Releases shelf via + Queue
     const wellCard = await screen.findByRole('button', {
       name: /The Well of Ascension/i,
     });
@@ -1902,6 +1985,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     const user = userEvent.setup();
 
     const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
 
     // Play The Way of Kings (owned)
     await user.click(
@@ -1965,13 +2049,13 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
         if (url === '/api/series/Mistborn') {
           return Response.json({
             series: 'Mistborn',
-            items: makeHomeFeed().recommendationRows[0].items,
+            items: makeHomeFeed().discoverRows[1].items,
           });
         }
         if (url === '/api/authors/Brandon%20Sanderson') {
           return Response.json({
             author: 'Brandon Sanderson',
-            items: makeHomeFeed().recommendationRows[0].items,
+            items: makeHomeFeed().discoverRows[1].items,
           });
         }
         return Response.json({ error: 'Not found' }, { status: 404 });
@@ -2043,7 +2127,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
         if (url === '/api/series/Mistborn') {
           return Response.json({
             series: 'Mistborn',
-            items: makeHomeFeed().recommendationRows[0].items,
+            items: makeHomeFeed().discoverRows[1].items,
           });
         }
         return Response.json({ error: 'Not found' }, { status: 404 });
@@ -2136,7 +2220,8 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     render(<App />);
 
     await screen.findByText('Mistborn: The Final Empire');
-    await user.click(screen.getByRole('button', { name: /^Saved$/i }));
+    await user.click(await screen.findByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Saved' }));
     const queueSection = await screen.findByRole('region', { name: /Play Queue/i });
     await user.click(within(queueSection).getByRole('button', { name: /The Way of Kings.*In Library/i }));
 
@@ -2166,6 +2251,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     });
     const user = userEvent.setup();
     const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
 
     await user.click(await screen.findByRole('button', { name: /The Way of Kings/i }));
     const currentBook = screen.getByRole('dialog', { name: 'The Way of Kings' });
@@ -2221,7 +2307,8 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     render(<App />);
 
     await screen.findByText('Mistborn: The Final Empire');
-    await user.click(screen.getByRole('button', { name: /^Saved$/i }));
+    await user.click(await screen.findByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Saved' }));
 
     const queueSection = await screen.findByRole('region', {
       name: /Play Queue/i,
@@ -2416,10 +2503,10 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
 
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/home') {
+      if (url === '/api/browse') {
         const feed = makeHomeFeed();
         feed.discoverRows[0].items = [richBook];
-        return Promise.resolve(new Response(JSON.stringify(feed), { status: 200 }));
+        return Promise.resolve(Response.json({ categories: [], sections: feed.discoverRows }));
       }
       if (url === '/api/narrators/Michael%20Kramer') {
         return Promise.resolve(
@@ -2450,6 +2537,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
 
     const user = userEvent.setup();
     render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
 
     // Open book detail sheet -> click Narrator
     await user.click(
@@ -2537,6 +2625,7 @@ it('keeps the last listener’s downloads available during expiry and uploads pe
   render(<App />);
   await user.click(await screen.findByRole('button', { name: 'Settings' }));
   expect(await screen.findByText('Offline audiobook')).toBeInTheDocument();
+  await user.click(await screen.findByRole('button', { name: 'Settings' }));
   await user.click(screen.getByRole('button', { name: 'Saved' }));
   await user.click(await screen.findByRole('button', { name: 'Play Offline audiobook' }));
   expect(await screen.findByRole('dialog', { name: 'Now Playing' })).toBeInTheDocument();

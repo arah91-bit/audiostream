@@ -96,7 +96,7 @@ it('combines and separates explicit recordings across restarts and listeners wit
   }
 });
 
-it('applies explicit recording corrections to Browse and Home shelves without moving unrelated cards', async () => {
+it('applies explicit recording corrections to Browse shelves and genre results without moving unrelated cards', async () => {
   const recordings = [
     { asin: 'B000RIVER1', title: 'North River', authors: ['Writer'] },
     { asin: 'B000RIVER3', title: 'River of Ice', authors: ['Another Writer'] },
@@ -111,7 +111,7 @@ it('applies explicit recording corrections to Browse and Home shelves without mo
     searchLibrary: async () => [],
     getLibraryItems: async () => [],
     getMeProgress: async () => new Map(),
-    getHomeShelves: async () => ({ continueListening: [] }),
+    getHomeShelves: async () => ({ continueListening: [], progress: new Map() }),
   } as unknown as AbsClient;
   const app = await buildApp({ abs, spokarr, config });
   const owner = headers('owner', 'admin');
@@ -120,10 +120,10 @@ it('applies explicit recording corrections to Browse and Home shelves without mo
     const response = await app.inject({ url, headers: listener });
     expect(response.statusCode).toBe(200);
     const payload = response.json();
-    return (payload.sections?.[0]?.items ?? payload.discoverRows?.[0]?.items ?? payload.items) as CatalogBook[];
+    return (payload.sections?.[0]?.items ?? payload.items) as CatalogBook[];
   };
   const recordingIds = (book: CatalogBook) => book.editions.map(({ primaryAsin }) => primaryAsin).sort();
-  const urls = ['/api/browse', '/api/home', '/api/browse/categories/fantasy'];
+  const urls = ['/api/browse', '/api/browse/categories/fantasy'];
   try {
     for (const url of urls) {
       expect((await shelf(url)).map(recordingIds)).toEqual(recordings.map(({ asin }) => [asin]));

@@ -20,6 +20,12 @@ on:
       - 'tsconfig.base.json'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
+    inputs:
+      acceptance:
+        description: Simulator acceptance journey
+        type: choice
+        options: [all, acquisition, pairing]
+        default: all
 
 permissions:
   contents: read
@@ -34,6 +40,12 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Start iPhone simulator while building
+        run: |
+          device=$(xcrun simctl list devices available --json | jq -er '
+            [.devices[][] | select(.name | startswith("iPhone"))] | first | .udid')
+          xcrun simctl boot "$device"
+          echo "AUDIOSTREAM_SIMULATOR=$device" >> "$GITHUB_ENV"
       - run: npm ci
       - name: Verify native offline downloads and progress reconciliation
         run: |
@@ -46,12 +58,12 @@ jobs:
           swiftc ios/AudioStream/ListeningTime.swift ios/tests/ListeningTimeTests.swift \
             -o "$RUNNER_TEMP/audiostream-listening-tests"
           "$RUNNER_TEMP/audiostream-listening-tests"
-      - name: Build unsigned iPhone simulator app
+      - name: Build iPhone simulator app
         run: |
           xcodebuild -version
           xcodebuild -project ios/AudioStream.xcodeproj -scheme AudioStream \
             -sdk iphonesimulator -configuration Debug -derivedDataPath "$RUNNER_TEMP/audiostream" \
-            CODE_SIGNING_ALLOWED=NO build
+            CODE_SIGN_IDENTITY=- build
       - name: Package simulator app
         run: |
           app="$RUNNER_TEMP/audiostream/Build/Products/Debug-iphonesimulator/AudioStream.app"
@@ -82,9 +94,7 @@ jobs:
       - name: Verify the app launches in the iPhone simulator
         timeout-minutes: 18
         run: |
-          device=$(xcrun simctl list devices available --json | jq -er '
-            [.devices[][] | select(.name | startswith("iPhone"))] | first | .udid')
-          xcrun simctl boot "$device"
+          device="$AUDIOSTREAM_SIMULATOR"
           booted=false
           for attempt in {1..45}; do
             if xcrun simctl spawn "$device" launchctl print system >/dev/null 2>&1; then
@@ -101,24 +111,32 @@ jobs:
           xcrun simctl spawn "$device" launchctl list | awk '
             /UIKitApplication:app[.]audiostream[.]listener/ && $1 ~ /^[0-9]+$/ { running=1 }
             END { exit !running }'
-          echo "AUDIOSTREAM_SIMULATOR=$device" >> "$GITHUB_ENV"
-      - name: Exercise iPhone acquisition and native playback
+      - name: Exercise iPhone listener acceptance
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 25
         run: |
           python3 ios/tests/listener_fixture.py > "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
           fixture=$!
-          trap 'kill "$fixture"; cat "$RUNNER_TEMP/listener-fixture.log"' EXIT
+          python3 ios/tests/listener_fixture.py --pairing-fixture --port 18998 --username alice >> "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
+          alice=$!
+          python3 ios/tests/listener_fixture.py --pairing-fixture --port 18999 --username bob >> "$RUNNER_TEMP/listener-fixture.log" 2>&1 &
+          bob=$!
+          trap 'kill "$fixture" "$alice" "$bob"; cat "$RUNNER_TEMP/listener-fixture.log"' EXIT
           for attempt in {1..20}; do
             if curl --silent --fail http://127.0.0.1:18997/fixture/state >/dev/null; then break; fi
             sleep 1
           done
           curl --silent --show-error --fail http://127.0.0.1:18997/fixture/state >/dev/null
-          xcodebuild -project ios/AudioStream.xcodeproj -scheme ListenerAcceptance \
+          case "${{ inputs.acceptance }}" in
+            pairing) filter=(-only-testing:ListenerAcceptance/PairingAcceptanceTests) ;;
+            acquisition) filter=(-only-testing:ListenerAcceptance/ListenerAcceptanceTests) ;;
+            *) filter=() ;;
+          esac
+          xcodebuild "${filter[@]}" -project ios/AudioStream.xcodeproj -scheme ListenerAcceptance \
             -destination "platform=iOS Simulator,id=$AUDIOSTREAM_SIMULATOR" \
             -derivedDataPath "$RUNNER_TEMP/audiostream" -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/ListenerAcceptance.xcresult" \
-            CODE_SIGNING_ALLOWED=NO test
+            CODE_SIGN_IDENTITY=- test
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'workflow_dispatch'
         with:

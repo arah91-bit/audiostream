@@ -33,6 +33,7 @@ interface SettingsViewProps {
   onSyncNow: () => void;
   onRemoveDownload?: (libraryItemId: string) => void;
   onLogout: () => void;
+  onOpenSaved: () => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -51,6 +52,7 @@ export function SettingsView({
   onSyncNow,
   onRemoveDownload,
   onLogout,
+  onOpenSaved,
 }: SettingsViewProps) {
   return (
     <div className="space-y-6 pb-8">
@@ -59,6 +61,11 @@ export function SettingsView({
           Settings
         </h1>
       </div>
+
+      <button type="button" onClick={onOpenSaved}
+        className="w-full min-h-12 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-left text-sm font-semibold">
+        Saved
+      </button>
 
       {/* Profile Card */}
       <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 flex items-center justify-between gap-3">
