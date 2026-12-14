@@ -182,8 +182,8 @@ class Fixture(BaseHTTPRequestHandler):
                     "streamUrl": f"/api/player/stream/{item}/fixture.wav",
                 }],
             }})
-        if post and re.fullmatch(r"/api/player/session/session-[1234]/sync", path):
-            item = body["libraryItemId"]
+        if post and (path == "/api/items/4/progress" or re.fullmatch(r"/api/player/session/session-[1234]/sync", path)):
+            item = "4" if path == "/api/items/4/progress" else body["libraryItemId"]
             previous = PROGRESS.get(item, {})
             if body["changedAt"] >= previous.get("changedAt", 0):
                 PROGRESS[item] = body

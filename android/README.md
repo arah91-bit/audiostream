@@ -15,6 +15,12 @@ Use Audiobookshelf credentials to sign in. Open a LibraryItem, select **Play**, 
 
 For background playback, start an audiobook, switch to another app, and lock the device. Verify that audio continues and the lock-screen media card shows the current audiobook. Pause and resume from the media card and a headset. Pause again, reopen AudioStream, and verify the player displays the paused position. From the player, return to the audiobook list and check that the media card disappears.
 
+## Read a companion ebook
+
+Connect to a [reader-enabled server](../docs/self-hosting/ereader.md) and choose **Import & Read** from a book’s details. The app can open EPUBs and PDFs while online. [Read and listen to the same book](https://github.com/arah91-bit/audiostream/wiki/Read-and-listen) covers the controls, available volumes and EPUB position sync.
+
+## Release verification
+
 ### Phone verification for issue #56
 
 On December 9, 2026, a tester used their installed AudioStream app and their own server on a Samsung Galaxy S26 Ultra running Android 17 and One UI 9.0 (OS build `CP2A.260605.016.S948U1UES6BZK4`). During online streaming, audio continued after they locked the screen. The lock screen offered play and pause, and both controls worked. It had no seek control.

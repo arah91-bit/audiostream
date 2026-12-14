@@ -62,6 +62,16 @@ public class ReaderPassageTest {
         assertThrows(JSONException.class, () -> ReaderPassage.parse(source, true));
     }
 
+    @Test public void allowsFilenameTrackIdentifiersButRejectsPathSegments() throws Exception {
+        for (String ino : new String[]{"fixture.wav", ".", "..", "../path", "part%2F1", "chapter?x=1"}) {
+            JSONObject source = session().put("passageTime", 12);
+            source.getJSONArray("tracks").getJSONObject(0).put("ino", ino)
+                    .put("streamUrl", "/api/player/stream/book-1/" + ino);
+            if (ino.equals("fixture.wav")) assertEquals(12, ReaderPassage.parse(source, true).time(), 0);
+            else assertThrows(JSONException.class, () -> ReaderPassage.parse(source, true));
+        }
+    }
+
     @Test public void rejectsUnrelatedStreamsIncludingOnLaterTracks() throws Exception {
         for (String url : new String[]{"https://example.org/stream", "/api/owner/secret",
                 "/api/player/stream/book-2/1", "/api/player/stream/book-1/../other",

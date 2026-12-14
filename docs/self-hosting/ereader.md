@@ -10,10 +10,10 @@ The published **v0.3.1** image predates the reader. For a new installation, use 
 git clone https://github.com/arah91-bit/audiostream.git
 cd audiostream
 docker compose -f compose.yaml -f compose.local.yaml up -d --build
-curl --fail http://localhost:5058/api/health
+curl --fail --retry 10 --retry-connrefused --retry-delay 2 http://localhost:5058/api/health
 ```
 
-Wait for the service to start. The health check returns `{"ok":true}`. Follow [the setup guide](README.md) to connect Audiobookshelf. For an existing installation, [back up the data volume](operations.md#back-up-and-restore) first. Keep the same Compose project, port, storage mounts and data volume when you add the local build. Running a new project in another directory can create an empty installation.
+Once the service starts, the health check returns `{"ok":true}`. Follow [the dashboard setup guide](https://github.com/arah91-bit/audiostream/wiki/Docker-Quick-Start#before-opening-the-dashboard) to connect Audiobookshelf. For an existing installation, [back up the data volume](operations.md#back-up-and-restore) first. Keep the same Compose project, port, storage mounts and data volume when you add the local build. Running a new project in another directory can create an empty installation.
 
 ## Verify your first book
 
@@ -34,10 +34,15 @@ The local Compose overlay passes optional variables from the server environment 
 
 ```dotenv
 EBOOK_GUTENBERG=false
+```
+
+To add an OPDS service, supply its search address separately.
+
+```dotenv
 EBOOK_CATALOGS='[{"name":"My library","searchUrl":"http://ebooks:8080/opds/search?q={query}"}]'
 ```
 
-The second line is an example for a separate OPDS service. Omit it for attached books only. Use an address reachable from the AudioStream container. Replace the example with an OPDS 1 search URL containing `{query}`. The service should return Atom entries with title, author, language and direct acquisition links using `application/epub+zip` or `application/pdf`. For files hosted elsewhere, add a `downloadOrigins` array of trusted origins to that catalog. Include the scheme, hostname and optional port, without a path.
+Use an address reachable from the AudioStream container. Replace the example with an OPDS 1 search URL containing `{query}`. The service should return Atom entries with title, author, language and direct acquisition links using `application/epub+zip` or `application/pdf`. For files hosted elsewhere, add a `downloadOrigins` array of trusted origins to that catalog. Include the scheme, hostname and optional port, without a path.
 
 | Optional variable | Purpose |
 | --- | --- |
@@ -47,7 +52,7 @@ The second line is an example for a separate OPDS service. Omit it for attached 
 | `EBOOK_ANNA_DOWNLOAD_ORIGINS`, `EBOOK_MOBILISM_DOWNLOAD_ORIGINS` | Comma-separated extra download origins for the selected source. Leave blank when none are needed. |
 | `EBOOK_ANNA_MEMBER_DELIVERY` | Set to `true` only to allow public HTTPS delivery hosts returned by the member API. The default is off. |
 
-Keep keys out of source control. After changing the environment, run `docker compose -f compose.yaml -f compose.local.yaml up -d` again from the project directory.
+To avoid using member quota, leave `EBOOK_ANNA_KEY` unset. The member delivery flag controls which hosts may serve a file, and switching it off can still allow a member request. Keep keys out of source control. After changing the environment, run `docker compose -f compose.yaml -f compose.local.yaml up -d` again from the project directory.
 
 ### Indexers and download clients
 
@@ -69,6 +74,6 @@ Fine sync can verify a story inside a collection, identify matching intervals in
 | **Ebook edition needs review** | A candidate could not be confidently tied to the requested edition. Check the translation and volume before attaching a copy. |
 | **Ebook search failed** | Check the source connection, downloader and completed folder. Choose **Retry ebook** from book details when the problem is resolved. |
 
-Only the owner can supply a manual URL. Open `/setup#ebooks`, select the request and confirm the listener and edition. Paste a direct, public HTTPS URL for a supported EPUB or PDF of up to 64 MiB, then select **Import ebook**. Use the standard HTTPS port. Redirects, login pages and private network addresses are unsupported. A failed attempt leaves the request open. Configure Pushbullet under **Installation & notifications** for alerts about new failures.
+Only the owner can supply a manual URL. Open `/setup#ebooks`, select the request and confirm the listener and edition. Paste a direct, public HTTPS URL for a supported EPUB or PDF of up to 64 MiB, then select **Import ebook**. Use a hostname with a public IPv4 address and the standard HTTPS port. Redirects, login pages and private network addresses are unsupported. A failed attempt leaves the request open. Configure Pushbullet under **Installation & notifications** for alerts about new failures.
 
 Back up the AudioStream data volume to retain imported ebooks, volume links and paired passage positions. Appearance, bookmarks and PDF page numbers are local to the browser or app.

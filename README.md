@@ -59,7 +59,7 @@ The [Android prerelease](https://github.com/arah91-bit/audiostream/releases/tag/
 
 ## Development
 
-For the server and web app, use Node.js 22 and run `npm ci`, `npm run build`, `npm run typecheck`, and `npm test`. Maintainers can follow the [image publishing instructions](https://github.com/arah91-bit/audiostream/blob/v0.1.1/README.md#publish-a-release).
+For the server and web app, use Node.js 22.13 or later and run `npm ci`, `npm run build`, `npm run typecheck`, and `npm test`. Maintainers can follow the [image publishing instructions](https://github.com/arah91-bit/audiostream/blob/v0.1.1/README.md#publish-a-release).
 
 
 [Report an issue](https://github.com/arah91-bit/audiostream/issues)

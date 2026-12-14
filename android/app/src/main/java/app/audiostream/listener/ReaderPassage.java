@@ -54,7 +54,7 @@ record ReaderPassage(String item, String title, double time, boolean local, JSON
             previous = offset;
             if (streaming) {
                 String ino = track.optString("ino", "");
-                if (!ino.matches("[A-Za-z0-9_-]{1,256}")
+                if (!ino.matches("[A-Za-z0-9_-][A-Za-z0-9._-]{0,255}")
                         || !("/api/player/stream/" + item + "/" + ino).equals(track.opt("streamUrl"))) {
                     throw new JSONException("Invalid audiobook stream");
                 }
