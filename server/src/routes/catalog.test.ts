@@ -2,7 +2,7 @@ import { afterEach, onTestFinished, describe, expect, it, vi } from 'vitest';
 import type { SearchCatalogResponse } from '@audiostream/shared';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
-import type { AbsClient, AbsUserProgress } from '../clients/abs.js';
+import { AbsClient, type AbsUserProgress } from '../clients/abs.js';
 import type { SpokarrBook, SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
@@ -380,6 +380,63 @@ describe('author and series catalog routes (app.inject)', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json().items.map((book: {series: {seq:string}[]}) => book.series[0].seq)).toEqual(['1', '2', '16']);
     } finally { fetchCatalog.mockRestore(); }
+  });
+
+  it.each([
+    { url: '/api/series/Cosmere%20Standalones', directHit: false },
+    { url: '/api/series/Cosmere%20Standalones', directHit: true },
+    { url: '/api/search?q=Cosmere%20Standalones', directHit: true },
+  ])('shows unnumbered series members once via $url (direct hit: $directHit)', async ({ url, directHit }) => {
+    const config = makeTestConfig();
+    const series = { id: 'cosmere', name: 'Cosmere Standalones' };
+    const titles = ['Tress of the Emerald Sea', 'Yumi and the Nightmare Painter'];
+    const books = titles.map((title, i) => ({
+      id: `book-${i}`, media: { metadata: { title, authors: [], series: [] } },
+    }));
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname !== 'abs.test') return Response.json({ products: [] });
+      if (new Headers(init?.headers).get('authorization') !== 'Bearer token-user-1') {
+        return new Response(null, { status: 401 });
+      }
+      if (url.pathname === '/api/me') return Response.json({ mediaProgress: [] });
+      if (url.pathname === '/api/libraries/lib-1/search' && url.searchParams.get('q') === series.name) {
+        const book = directHit ? [{ libraryItem: books[0] }] : [];
+        return Response.json({ book, series: [{ series, books }] });
+      }
+      if (url.pathname === '/api/libraries/lib-1/items' && url.searchParams.get('filter') === 'series.Y29zbWVyZQ==') {
+        return Response.json({ results: books.map(({ id, media }) => ({
+          id, media: { metadata: {
+            title: media.metadata.title, authorName: 'Brandon Sanderson',
+            seriesName: series.name, series: { ...series, sequence: null },
+          } },
+        })) });
+      }
+      return new Response(null, { status: 404 });
+    });
+    try {
+      const abs = new AbsClient(config.absUrl, config.absLibraryId);
+      const spokarr = { search: async () => [] } as unknown as SpokarrClient;
+      const app = await buildApp({ config, abs, spokarr });
+      apps.push(app);
+      const headers = { cookie: authCookie(config) };
+      const res = await app.inject({ url, headers });
+      expect(res.statusCode).toBe(200);
+      const items = res.json().items;
+      expect(items).toHaveLength(2);
+      for (const [i, title] of titles.entries()) {
+        expect(items).toContainEqual(expect.objectContaining({
+          title, authors: ['Brandon Sanderson'], series: [{ title: series.name, seq: null }],
+          inLibrary: true, libraryItemId: `book-${i}`,
+        }));
+      }
+      expect(upstream.mock.calls.some(([input]) => {
+        const request = new URL(String(input));
+        return request.pathname.endsWith('/items') && !request.searchParams.has('filter');
+      })).toBe(false);
+    } finally {
+      upstream.mockRestore();
+    }
   });
 
   it('GET /api/series/:title orders books by sequence number (#1, #2, #3, ...) and annotates inLibrary and completion status', async () => {

@@ -60,7 +60,7 @@ export async function searchDiscoveryLibrary(
   token: string,
   query: string,
 ): Promise<AbsRawItem[]> {
-  const items = await abs.searchLibrary(token, query).catch((err) => ({ err }));
+  const items = await abs.searchLibrary(token, query, { include: 'series' }).catch((err) => ({ err }));
   const key = normalizeKey(query);
   const matchesTitle = ({ media }: AbsRawItem) => normalizeKey(
     [media?.metadata?.title, media?.metadata?.subtitle].filter(Boolean).join(' '),
@@ -69,8 +69,11 @@ export async function searchDiscoveryLibrary(
     if (!abs.getLibraryItems) throw items.err;
     return key ? (await abs.getLibraryItems(token)).filter(matchesTitle) : [];
   }
+  // A series hit is complete even when the individual titles omit its name.
+  const matched = items.some(item => matchesTitle(item) ||
+    normalizeAbsMetadata(item.media?.metadata).series.some(s => normalizeKey(s.title) === key));
   // Audiobookshelf search can miss punctuation and subtitle variants.
-  const fallback = key && !items.some(matchesTitle)
+  const fallback = key && !matched
     ? (await abs.getLibraryItems?.(token).catch(() => []) ?? []).filter(matchesTitle)
     : [];
   return dedupeAbsItems([...items, ...fallback]);

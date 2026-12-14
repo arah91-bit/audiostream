@@ -44,7 +44,7 @@ it('loads owned books when Audiobookshelf returns only an author hit', async () 
   });
   vi.stubGlobal('fetch', upstream);
   const abs = new AbsClient('http://abs.test', 'books');
-  expect(await abs.searchLibrary('listener','Jeremy Robinson',true)).toEqual([item]);
+  expect(await abs.searchLibrary('listener', 'Jeremy Robinson', { include: 'author' })).toEqual([item]);
   expect(upstream.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/api/libraries/books/search','/api/authors/jeremy']);
 });
 
@@ -69,7 +69,7 @@ it('retains title search results when an author detail request fails', async () 
     if (!input.includes('/search?')) throw new Error('upstream disconnected');
     return Response.json({book:[{libraryItem:{id:'owned'}}], authors:[{id:'author',name:'An Author'}]});
   }));
-  expect(await new AbsClient('http://abs.test','books').searchLibrary('token','An Author',true))
+  expect(await new AbsClient('http://abs.test','books').searchLibrary('token', 'An Author', { include: 'author' }))
     .toEqual([{id:'owned'}]);
 });
 

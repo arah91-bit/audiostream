@@ -40,6 +40,12 @@ export interface AbsProgressUpdate {
   progress?: number;
 }
 
+interface AbsSeries {
+  id?: string;
+  name?: string;
+  sequence?: string | number | null;
+}
+
 export interface AbsRawMetadata {
   isbn?: string;
   title?: string;
@@ -51,7 +57,7 @@ export interface AbsRawMetadata {
   narratorName?: string | null;
   narrators?: string[];
   seriesName?: string | null;
-  series?: { id?: string; name?: string; sequence?: string | number | null }[];
+  series?: AbsSeries | AbsSeries[];
   asin?: string | null;
   genres?: string[];
   publisher?: string | null;
@@ -147,7 +153,9 @@ export function normalizeAbsMetadata(
         : [];
   const narratorName = narrators.length > 0 ? narrators.join(', ') : null;
 
-  const structuredSeries = (meta?.series ?? [])
+  // A series-filtered library listing returns the matching series as a single object.
+  const entries = meta?.series ?? [];
+  const structuredSeries = (Array.isArray(entries) ? entries : [entries])
     .filter((s) => typeof s?.name === 'string' && s.name.trim().length > 0)
     .map((s) => ({
       title: s.name!.trim(),
@@ -392,27 +400,60 @@ export class AbsClient {
     };
   }
 
-  async searchLibrary(token: string, query: string, includeAuthorItems = false): Promise<AbsRawItem[]> {
-    const res = await fetch(
-      `${this.baseUrl}/api/libraries/${this.libraryId}/search?q=${encodeURIComponent(query)}&limit=25`,
-      { headers: this.headers(token) }
-    );
+  async searchLibrary(
+    token: string,
+    query: string,
+    { include }: { include?: 'author' | 'series' } = {},
+  ): Promise<AbsRawItem[]> {
+    const library = `${this.baseUrl}/api/libraries/${this.libraryId}`;
+    const init = { headers: this.headers(token) };
+    const res = await fetch(`${library}/search?q=${encodeURIComponent(query)}&limit=25`, init);
     if (!res.ok) return [];
     const data = (await res.json()) as {
       book?: { libraryItem: AbsRawItem }[];
+      series?: { series: AbsSeries }[];
       authors?: { id: string; name: string }[];
     };
     const books = (data.book ?? []).map(b => b.libraryItem).filter(Boolean);
-    if (!includeAuthorItems) return books;
-    const authors = (data.authors ?? []).filter(a => normalizeKey(a.name) === normalizeKey(query));
-    const groups = await Promise.allSettled(authors.map(async author => {
-      const response = await fetch(this.baseUrl + '/api/authors/' + encodeURIComponent(author.id) + '?include=items',
-        { headers: this.headers(token) });
+    const key = normalizeKey(query);
+    if (!include || !key) return books;
+
+    if (include === 'author') {
+      const authors = (data.authors ?? []).filter(a => normalizeKey(a.name) === key);
+      const groups = await Promise.allSettled(authors.map(async author => {
+        const response = await fetch(this.baseUrl + '/api/authors/' + encodeURIComponent(author.id) + '?include=items', init);
+        if (!response.ok) return [];
+        const { libraryItems = [] } = await response.json() as { libraryItems?: AbsRawItem[] };
+        return libraryItems;
+      }));
+      const items = groups.flatMap(group => group.status === 'fulfilled' ? group.value : []);
+      return [...new Map([...books, ...items].map(book => [book.id, book])).values()];
+    }
+
+    // Search embeds incomplete books without authors or positions. Fetch the
+    // matching series in this listener's library to get the full metadata.
+    const seriesIds = new Set((data.series ?? []).flatMap(({ series }) =>
+      series?.id && normalizeKey(series.name ?? '') === key ? [series.id] : []
+    ));
+    if (!seriesIds.size) return books;
+    const groups = await Promise.allSettled([...seriesIds].map(async id => {
+      const filter = encodeURIComponent('series.' + Buffer.from(id).toString('base64'));
+      const response = await fetch(`${library}/items?filter=${filter}&minified=1`, init);
       if (!response.ok) return [];
-      const { libraryItems = [] } = await response.json() as {libraryItems?: AbsRawItem[]};
-      return libraryItems;
+      const { results = [] } = await response.json() as { results?: AbsRawItem[] };
+      return results;
     }));
-    return [...new Map([...books, ...groups.flatMap(group => group.status === 'fulfilled' ? group.value : [])].map(book => [book.id, book])).values()];
+    const belongs = (item: AbsRawItem) => normalizeAbsMetadata(item.media?.metadata).series
+      .some(entry => normalizeKey(entry.title) === key);
+    const unique = new Map(books.map(book => [book.id, book]));
+    for (const group of groups) {
+      if (group.status === 'rejected') continue;
+      for (const item of group.value) {
+        const existing = unique.get(item.id);
+        if (belongs(item) && !(existing && belongs(existing))) unique.set(item.id, item);
+      }
+    }
+    return [...unique.values()];
   }
 
   /**

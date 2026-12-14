@@ -125,7 +125,7 @@ export function registerLibraryRoutes(
 
       const token = request.session!.absToken;
       const [absRaw, spokarrRaw, publicBooks, additional, progressMap] = await Promise.all([
-        abs.searchLibrary(token, author, true).catch(() => null),
+        abs.searchLibrary(token, author, { include: 'author' }).catch(() => null),
         spokarr.search(author, 100).catch(() => null),
         authorCache.getOrLoad(author, () => audibleAuthorBooks(author)).catch(() => null),
         searchOptionalCatalogs(optionalCatalogs, author),
@@ -157,7 +157,7 @@ export function registerLibraryRoutes(
       const enabled = (provider: string) => selection.has('all') || selection.has(provider);
       const providers = optionalCatalogs.filter(catalog => enabled(catalog.provider ?? ''));
       const [absRaw, remote, catalog, progressMap, ...additional] = await Promise.all([
-        enabled('audiobookshelf') ? abs.searchLibrary(token, series).catch(() => null) : null,
+        enabled('audiobookshelf') ? abs.searchLibrary(token, series, { include: 'series' }).catch(() => null) : null,
         enabled('spokarr') ? spokarr.search(series, 100).catch(() => null) : null,
         enabled('audible') ? seriesCache.getOrLoad(series, () => audibleSeriesBooks(series)).catch(() => null) : null,
         enabled('audiobookshelf') ? abs.getMeProgress(token).catch(() => new Map()) : new Map(),
