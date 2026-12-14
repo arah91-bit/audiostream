@@ -80,6 +80,7 @@ interface Props {
   onRead?: () => void;
   expandedNavigation?: ReactNode;
   onPassageCheckpoint?: (time: number, timestamp: number) => void;
+  onListeningPosition?: (session: PlaybackSession, time: number, timestamp: number) => void;
   onPlaybackStateChange?: (state: ActivePlaybackState) => void;
   queue?: PlayQueueItem[];
   onAddToQueue?: (book: CatalogBook, edition: Edition) => void;
@@ -177,6 +178,7 @@ export function AudioPlayer({
   onRead,
   expandedNavigation,
   onPassageCheckpoint,
+  onListeningPosition,
   onPlaybackStateChange,
   queue = [],
   onAddToQueue,
@@ -470,6 +472,7 @@ export function AudioPlayer({
     const moved = time !== lastReportedPosition.current && observedPosition.current.timestamp > 0;
     observedPosition.current = { time, timestamp };
     if (moved) onPassageCheckpoint?.(time, timestamp);
+    onListeningPosition?.(session, time, timestamp);
     lastReportedPosition.current = time;
     latestChangeAt.current = timestamp;
     return {
@@ -834,7 +837,13 @@ export function AudioPlayer({
     if (!native || state.itemId !== session.libraryItemId) return;
     if (iosListener && state.session?.sessionId !== session.sessionId) return;
     setPlaybackError(state.error);
-    if (Number.isFinite(state.position)) observePosition(state.position);
+    if (Number.isFinite(state.position)) {
+      const moved = state.position !== observedPosition.current.time;
+      observePosition(state.position);
+      if (state.playing !== playing || (moved && !state.playing && state.session && !state.error)) {
+        onListeningPosition?.(session, state.position, Date.now());
+      }
+    }
     setGlobalTime(state.position);
     setPlaying(state.playing);
     if (state.autoplayBlocked || (state.error && !state.started)) {
@@ -1041,6 +1050,7 @@ export function AudioPlayer({
           }
         }}
         onPlay={() => {
+          onListeningPosition?.(session, observedPosition.current.time, Date.now());
           isPlaying.current = true;
           setPlaying(true);
           setNeedsTapToPlay(false);

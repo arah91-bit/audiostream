@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { groupDiscoveryBooks } from '../services/discovery-grouping.js';
 import { normalizeKey } from '../services/grouping.js';
 import { audibleAuthorBooks, audibleSeriesBooks } from '../clients/audible-series.js';
@@ -46,6 +47,7 @@ export function registerLibraryRoutes(
   abs: AbsClient,
   spokarr: SpokarrClient,
   config: AppConfig,
+  db: DatabaseSync,
   optionalCatalogs: readonly OptionalCatalog[] = [],
   activeQualityProfile?: () => QualityProfile,
   googleBooks?: GoogleBooksClient,
@@ -62,9 +64,9 @@ export function registerLibraryRoutes(
   const seriesCache = new TtlCache<SpokarrBook[]>(300000);
   const librarySearchCache = new TtlCache<AbsRawItem[]>();
 
-  app.get('/api/home', { preHandler: requireAuth }, async (request) => {
-    const token = request.session!.absToken;
-    return buildHomeFeed(abs, token);
+  app.get('/api/home', { preHandler: requireAuth }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return buildHomeFeed(abs, request.session!, db);
   });
 
   app.get<{

@@ -2,6 +2,7 @@ import { EbookReader } from './components/EbookReader';
 import { isWorkRecording } from '@audiostream/shared';
 import { isListenerVisible, subscribeAndroidForeground, nativeListener, fetchForListener, readAndroidIdentity, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from './androidListener';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Bookmark,
   CheckCircle2,
@@ -30,7 +31,6 @@ import {
   EbookImport,
   PassagePosition,
   GrabJob,
-  HomeFeed,
   LibraryItem,
   OfflineDownloadRecord,
   PlaybackSession,
@@ -72,6 +72,7 @@ import {
 } from './offline/offlineStore';
 import { flushOfflineSync } from './offline/syncManager';
 import { applyTheme, getStoredTheme } from './theme';
+import { queuedResumeTime, useHomeFeed } from './useHomeFeed';
 
 function browserAudioMimeTypes(): string[] {
   const audio = document.createElement('audio');
@@ -308,7 +309,7 @@ function ListenerApp({
   );
   const [syncingPrefs, setSyncingPrefs] = useState(false);
 
-  const [home, setHome] = useState<HomeFeed | null>(null);
+  const { home, refreshHome, recordPlayback, latestResumeItem } = useHomeFeed(user.id, needsSignIn);
   const [loadingHome, setLoadingHome] = useState(false);
 
   const [browseFeed, setBrowseFeed] = useState<BrowseFeed | null>(null);
@@ -509,15 +510,13 @@ function ListenerApp({
       setQueueUpdatedAt(reconciled.queue.updatedAt);
       setSavedItems(withoutDismissedGrabs(reconciled.saved));
       setPendingSyncCount(readOfflineMutations(user.id).length);
-      const feed = await api.home();
-      setHome(feed);
-      void writeOfflineSnapshot(user.id, { home: feed });
+      await refreshHome();
     } catch {
       // Will retry on next reconnect or manual sync
     } finally {
       setSyncingPrefs(false);
     }
-  }, [user, preferences, queueUpdatedAt, savedItems, withoutDismissedGrabs, needsSignIn, applyReconciledPosition]);
+  }, [user, preferences, queueUpdatedAt, savedItems, withoutDismissedGrabs, needsSignIn, applyReconciledPosition, refreshHome]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -549,7 +548,6 @@ function ListenerApp({
       setPreferences(snap.preferences);
       applyTheme(snap.preferences.theme);
     }
-    if (snap.home) setHome(snap.home);
     if (snap.saved.length > 0) setSavedItems(cachedSaved);
     if (snap.queue.items.length > 0 || snap.queue.updatedAt > 0) {
       setQueue(snap.queue.items);
@@ -608,12 +606,7 @@ function ListenerApp({
         })
         .catch(() => {});
     }
-    void pendingSync.then(() => api.home())
-      .then((feed) => {
-        setHome(feed);
-        void writeOfflineSnapshot(user.id, { home: feed });
-      })
-      .catch(() => {})
+    void pendingSync.then(() => refreshHome())
       .finally(() => setLoadingHome(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, loadPreferencesFromServer, refreshStorageUsage, withoutDismissedGrabs]);
@@ -850,6 +843,7 @@ function ListenerApp({
       }
       setForeground(true);
       if (needsSignIn || !navigator.onLine) return;
+      if (activeTabRef.current === 'home') void refreshHome();
       const previous = savedItemsRef.current;
       void api.getSaved().then(({ items }) => {
         if (disposed) return;
@@ -890,7 +884,7 @@ function ListenerApp({
       unsubscribeForeground();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needsSignIn, withoutDismissedGrabs]);
+  }, [needsSignIn, withoutDismissedGrabs, refreshHome]);
 
   useEffect(() => {
     if (!foreground || !isOnline || needsSignIn || readyNotice ||
@@ -1884,7 +1878,7 @@ function ListenerApp({
             }
           });
         }
-        api.home().then(setHome).catch(() => {});
+        void refreshHome();
       } else if (updated.status === 'failed') {
         cleanup();
       }
@@ -2014,8 +2008,8 @@ function ListenerApp({
       return;
     }
 
-    const fallbackId = home?.continueListening[0]?.id ?? null;
-    const targetId = lastPlayedItemId ?? fallbackId;
+    const fallbackId = lastPlayedItemId;
+    const targetId = resumeItem?.id ?? fallbackId;
 
     if (!targetId) {
       setNotice('Start an audiobook to open Now Playing.');
@@ -2042,29 +2036,36 @@ function ListenerApp({
     }
   }
 
-  async function resumeFromHome(item: LibraryItem) {
+  async function resumeFromHome() {
     grabIntent.current = null;
-    if (session?.libraryItemId === item.id && playerControls.current) {
-      playerControls.current.resume();
-      setPlayerExpanded(true);
-      return;
-    }
-
     setResuming(true);
-    const started = await playLibraryItem(item.id, libraryItemToCatalogBook(item));
-    setResuming(false);
-    if (started === false && navigator.onLine !== false) {
-      setNotice('Could not resume playback. Try again.');
-      setTimeout(() => setNotice(null), 2500);
-    }
-  }
-
-  async function refreshHome() {
     try {
-      const feed = await api.home();
-      setHome(feed);
-    } catch {
-      // ignore transient refresh failure
+      if (closingWebPlayback.current) await closingWebPlayback.current;
+      const item = playbackState.playing && session?.libraryItemId === resumeItem?.id
+        ? resumeItem : await latestResumeItem();
+      if (!item || activeTabRef.current !== 'home') return;
+      if (session?.libraryItemId === item.id && playerControls.current &&
+          (!nativeListener || readAndroidPlayback()?.itemId === item.id)) {
+        const progress = item.progress;
+        if (!playingRef.current && progress && progress.currentTime !== playbackState.globalTime) {
+          // Commit a possible track change before play() targets the audio element.
+          flushSync(() => playerControls.current?.applyPosition(item.id, progress.currentTime, progress.lastUpdate));
+        }
+        playerControls.current.resume();
+        setPlayerExpanded(true);
+        return;
+      }
+
+      // Only override a fresh /play response for a checkpoint still waiting to upload.
+      const started = await playLibraryItem(item.id, libraryItemToCatalogBook(item), {
+        resumeTime: nativeListener ? undefined : queuedResumeTime(user.id, item),
+      });
+      if (started === false && navigator.onLine !== false) {
+        setNotice('Could not resume playback. Try again.');
+        setTimeout(() => setNotice(null), 2500);
+      }
+    } finally {
+      setResuming(false);
     }
   }
 
@@ -2302,7 +2303,14 @@ function ListenerApp({
     if (!webReaderEnabled && readingRef.current) closeReader();
   }, [webReaderEnabled]);
 
+  const previousTab = useRef(activeTab);
+  useEffect(() => {
+    if (activeTab === 'home' && previousTab.current !== 'home') void refreshHome();
+    previousTab.current = activeTab;
+  }, [activeTab, refreshHome]);
+
   function handleSelectTab(tab: NavTab) {
+    if (tab === 'home' && activeTab === 'home') void refreshHome();
     if (playerExpanded) {
       setPlayerExpanded(false);
       requestAnimationFrame(() => document.querySelector<HTMLElement>('nav[aria-label="Primary"] [aria-current="page"]')?.focus());
@@ -2318,8 +2326,7 @@ function ListenerApp({
     setActiveTab(tab);
   }
 
-  const [resumeItem, ...otherListening] = [...(home?.continueListening ?? [])]
-    .sort((a, b) => (b.progress?.lastUpdate ?? 0) - (a.progress?.lastUpdate ?? 0));
+  const [resumeItem, ...otherListening] = home?.continueListening ?? [];
 
   const resolvedDownloadItemId = selectedBook?.libraryItemId ?? selectedBook?.defaultEdition.libraryItemId;
   const selectedEbook = pairedEbook(resolvedDownloadItemId) ?? ebooks.find((item) => item.book.id === selectedBook?.id);
@@ -2425,7 +2432,7 @@ function ListenerApp({
                       onClick={(event) => setSelectedBook(libraryItemToCatalogBook(resumeItem), event.currentTarget)}
                       onSelectAuthor={handleSelectAuthor}
                       onSelectSeries={handleSelectSeries}
-                      onResume={() => void resumeFromHome(resumeItem)}
+                      onResume={() => void resumeFromHome()}
                       resuming={resuming}
                     />
                   </section>
@@ -2680,7 +2687,7 @@ function ListenerApp({
               : resolvedDownloadItemId ? getPausedDownloadProgress(user.id, resolvedDownloadItemId) : 0
           }
           listenerId={user.id}
-          onProgressUpdated={() => void refreshHome()}
+          onProgressUpdated={(id) => void refreshHome(id)}
         />
       )}
 
@@ -2722,6 +2729,7 @@ function ListenerApp({
             if (paired) savePassage(paired, { kind: 'audio', value: time, changedAt: timestamp });
           }}
           onPlaybackStateChange={handlePlaybackStateChange}
+          onListeningPosition={recordPlayback}
           queue={queue}
           onAddToQueue={(b, ed) => void handleAddToQueue(b, ed)}
           onReorderQueue={(next) => void handleReorderQueue(next)}
@@ -2839,7 +2847,7 @@ function LibraryCard({
   onResume?: () => void;
   resuming?: boolean;
 }) {
-  const currentTime = playback?.globalTime ?? item.progress?.currentTime ?? 0;
+  const currentTime = playback?.playing ? playback.globalTime : item.progress?.currentTime ?? playback?.globalTime ?? 0;
   const pct = item.duration > 0
     ? Math.max(0, Math.min(100, Math.round(currentTime / item.duration * 100)))
     : 0;

@@ -334,7 +334,7 @@ export async function buildApp(
   registerEbookRoutes(app, config, ebooks, savedStore, () => absSettings().webReaderEnabled !== 'false');
   registerAuthRoutes(app, abs, config);
   registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
-  registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active(),
+  registerLibraryRoutes(app, abs, spokarr, config, db, optionalCatalogs, () => qualityProfiles.active(),
     new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections, () => configuration.snapshot().seriesMetadataSources);
   registerBrowseRoutes(app, abs, spokarr, config, db, () => qualityProfiles.active(), groupingCorrections,
     options.abs ? undefined : () => absSettings().absLibraryId);

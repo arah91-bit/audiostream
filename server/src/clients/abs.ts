@@ -16,6 +16,8 @@ export interface AbsUserProgress {
   duration: number;
   progress: number;
   isFinished: boolean;
+  hideFromContinueListening?: boolean;
+  episodeId?: string | null;
   lastUpdate: number;
 }
 
@@ -67,6 +69,9 @@ export interface AbsRawMetadata {
 
 export interface AbsRawItem {
   id: string;
+  libraryId?: string;
+  isMissing?: boolean;
+  isInvalid?: boolean;
   path?: string;
   media?: {
     duration?: number;
@@ -371,6 +376,10 @@ export class AbsClient {
     return map;
   }
 
+  private availableInLibrary(item: AbsRawItem): boolean {
+    return (!item.libraryId || item.libraryId === this.libraryId) && !item.isMissing && !item.isInvalid;
+  }
+
   async getHomeShelves(token: string): Promise<{
     continueListening: LibraryItem[];
     progress: Map<string, AbsUserProgress>;
@@ -393,9 +402,8 @@ export class AbsClient {
     const continueRaw =
       shelves.find((s) => s.id === 'continue-listening')?.entities ?? [];
     return {
-      continueListening: continueRaw.map((item) =>
-        mapAbsItem(item, progressMap)
-      ),
+      continueListening: continueRaw.filter((item) => this.availableInLibrary(item))
+        .map((item) => mapAbsItem(item, progressMap)),
       progress: progressMap,
     };
   }
@@ -562,7 +570,9 @@ export class AbsClient {
     }
   }
 
-  async getItem(token: string, itemId: string, progress?: Map<string, AbsUserProgress>): Promise<LibraryItem | null> {
+  async getItem(
+    token: string, itemId: string, progress?: Map<string, AbsUserProgress>, { libraryOnly = false } = {},
+  ): Promise<LibraryItem | null> {
     const [res, progressMap] = await Promise.all([
       fetch(`${this.baseUrl}/api/items/${itemId}?expanded=1`, {
         headers: this.headers(token),
@@ -571,6 +581,7 @@ export class AbsClient {
     ]);
     if (!res.ok) return null;
     const raw = (await res.json()) as AbsRawItem;
+    if (libraryOnly && !this.availableInLibrary(raw)) return null;
     return mapAbsItem(raw, progressMap);
   }
 

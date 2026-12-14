@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
-import type { AbsClient } from '../clients/abs.js';
+import { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
@@ -37,6 +37,7 @@ describe('GET /api/home (app.inject)', () => {
   const apps: FastifyInstance[] = [];
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
     while (apps.length > 0) {
       await apps.pop()?.close();
     }
@@ -95,6 +96,102 @@ describe('GET /api/home (app.inject)', () => {
     expect(body).not.toHaveProperty('recommendationRows');
     expect(body.discoverRows).toEqual([]);
     expect(spokarr.discover).not.toHaveBeenCalled();
+  });
+
+  it('resumes the newest unfinished audiobook missing from the personalized shelf', async () => {
+    const config = makeTestConfig();
+    const abs = new AbsClient(config.absUrl, config.absLibraryId);
+    const app = await buildApp({ config, abs });
+    apps.push(app);
+    const item = (id: string) => ({
+      id, libraryId: id === 'elsewhere' ? 'lib-2' : 'lib-1', isMissing: id === 'missing',
+      media: { duration: 3600, metadata: { title: id } },
+    });
+    const place = (libraryItemId: string, currentTime: number, lastUpdate: number) => ({
+      libraryItemId, currentTime, lastUpdate, duration: 3600, progress: currentTime / 3600, isFinished: false,
+    });
+    vi.stubGlobal('fetch', async (input: string) => {
+      const { pathname } = new URL(input);
+      if (pathname === '/api/libraries/lib-1/personalized') {
+        return Response.json([{ id: 'continue-listening', entities: [item('old'), item('finished')] }]);
+      }
+      if (pathname === '/api/me') return Response.json({ mediaProgress: [
+        place('old', 900, 100),
+        place('new', 411, 200),
+        place('elsewhere', 120, 300),
+        place('missing', 120, 350),
+        { ...place('podcast', 900, 375), episodeId: 'episode' },
+        { ...place('hidden', 120, 400), hideFromContinueListening: true },
+        { ...place('finished', 3600, 500), isFinished: true },
+        place('reset', 0, 600),
+      ] });
+      return Response.json(item(pathname.split('/').pop()!));
+    });
+
+    const response = await app.inject({ url: '/api/home', headers: { cookie: authCookie(config) } });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toContain('no-store');
+    expect(response.json().continueListening).toMatchObject([
+      { id: 'new', progress: { currentTime: 411, lastUpdate: 200 } },
+      { id: 'old' },
+    ]);
+    expect(response.json().listeningHistory).toMatchObject([{ id: 'finished' }, { id: 'hidden' }]);
+  });
+
+  it('finds the last unfinished audiobook even when listening history is full', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, abs: new AbsClient(config.absUrl, config.absLibraryId) });
+    apps.push(app);
+    const completed = Array.from({ length: 15 }, (_, index) => ({
+      libraryItemId: `finished-${index}`, currentTime: 900, lastUpdate: 200 + index, isFinished: true,
+    }));
+    vi.stubGlobal('fetch', async (input: string) => {
+      const { pathname } = new URL(input);
+      if (pathname === '/api/libraries/lib-1/personalized') return Response.json([]);
+      if (pathname === '/api/me') return Response.json({ mediaProgress: [
+        ...completed, { libraryItemId: 'active', currentTime: 30, lastUpdate: 100, isFinished: false },
+      ] });
+      return Response.json({ id: pathname.split('/').pop() });
+    });
+    const response = await app.inject({ url: '/api/home', headers: { cookie: authCookie(config) } });
+    expect(response.json().continueListening).toMatchObject([{ id: 'active' }]);
+    expect(response.json().listeningHistory).toHaveLength(15);
+  });
+
+  it('orders Home by listening time across delayed uploads and newer Audiobookshelf rewinds', async () => {
+    const config = makeTestConfig();
+    const abs = new AbsClient(config.absUrl, config.absLibraryId);
+    const app = await buildApp({ config, abs });
+    apps.push(app);
+    const headers = { cookie: authCookie(config) };
+    let old = { libraryItemId: 'old', currentTime: 10, lastUpdate: 50, duration: 3600, isFinished: false };
+    const recent = { ...old, libraryItemId: 'recent', currentTime: 100, lastUpdate: 200 };
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      const { pathname } = new URL(input);
+      if (pathname === '/api/me/progress/old') {
+        if (init.method === 'PATCH') old = { ...old, currentTime: 900, lastUpdate: Date.now() };
+        return Response.json(old);
+      }
+      if (pathname === '/api/me') return Response.json({ mediaProgress: [old, recent] });
+      return Response.json([{ id: 'continue-listening', entities: [{ id: 'old' }, { id: 'recent' }] }]);
+    });
+
+    const upload = await app.inject({
+      method: 'POST', url: '/api/items/old/progress', headers,
+      payload: { currentTime: 900, duration: 3600, changedAt: 100 },
+    });
+    expect(upload.json().applied).toBe(true);
+    const home = async () => (await app.inject({ url: '/api/home', headers })).json();
+    expect((await home()).continueListening).toMatchObject([
+      { id: 'recent', progress: { lastUpdate: 200 } },
+      { id: 'old', progress: { lastUpdate: 100 } },
+    ]);
+
+    const otherListener = await app.inject({ url: '/api/home', headers: { cookie: authCookie(config, 'user-2') } });
+    expect(otherListener.json().continueListening[0].id).toBe('old');
+
+    old = { ...old, currentTime: 0, lastUpdate: old.lastUpdate + 1 };
+    expect((await home()).continueListening[0]).toMatchObject({ id: 'old', progress: { currentTime: 0 } });
   });
 
   it('returns listening history without catalog searches when discovery is unavailable', async () => {

@@ -524,6 +524,132 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(await screen.findByRole('dialog', { name: /now playing/i })).toBeInTheDocument();
   });
 
+  it('Home resumes the last book played even when the feed still has an older book', async () => {
+    const { fetchMock } = stubApiFetch();
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/queue') return Response.json({ items: [], overridden: true, updatedAt: 1 });
+      if (input === '/api/player/item-99/play') {
+        return Response.json({ session: {
+          ...makePlaybackSession(), libraryItemId: 'item-99', title: 'The Way of Kings', currentTime: 400,
+        } });
+      }
+      return base(input, init);
+    });
+
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
+    await user.click(await screen.findByRole('button', { name: /The Way of Kings/ }));
+    const details = await screen.findByRole('dialog', { name: 'The Way of Kings' });
+    await user.click(within(details).getByRole('button', { name: 'Play' }));
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    const audio = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(audio);
+    fireEvent.play(audio);
+    audio.currentTime = 411;
+    fireEvent.timeUpdate(audio);
+    fireEvent.pause(audio);
+    await user.click(screen.getByRole('button', { name: 'Minimize' }));
+    await user.click(screen.getByRole('button', { name: 'Home' }));
+    const resume = screen.getByRole('button', { name: /^Resume / });
+    expect(resume).toHaveAccessibleName('Resume The Way of Kings');
+    await user.click(resume);
+    expect(screen.getByRole('slider', { name: 'Book progress' })).toHaveValue('411');
+  });
+
+  it('Home resumes the latest play on another device when tapped during a refresh', async () => {
+    const { fetchMock } = stubApiFetch();
+    const base = fetchMock.getMockImplementation()!;
+    let respond!: (response: Response) => void;
+    const refresh = new Promise<Response>(resolve => { respond = resolve; });
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' });
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/home') return refresh;
+      if (input === '/api/player/item-2/play') {
+        return Response.json({ session: {
+          ...makePlaybackSession(), libraryItemId: 'item-2', title: 'Second Book', currentTime: 123,
+        } });
+      }
+      return base(input, init);
+    });
+    await user.click(screen.getByRole('button', { name: 'Home' }));
+    await user.click(screen.getByRole('button', { name: /^Resume / }));
+    const feed = makeHomeFeed();
+    const previous = feed.continueListening[0];
+    feed.continueListening.push({
+      ...previous, id: 'item-2', title: 'Second Book',
+      progress: { ...previous.progress!, currentTime: 123, lastUpdate: Date.now() },
+    });
+    await act(async () => respond(Response.json(feed)));
+
+    const player = await screen.findByRole('dialog', { name: 'Now Playing' });
+    expect(within(player).getByText('Second Book')).toBeInTheDocument();
+    const audio = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(123);
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/player/item-1/play', expect.anything());
+  });
+
+  it('Home resumes an unsynced rewind after the player closes', async () => {
+    const { fetchMock } = stubApiFetch();
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/player/session/sess-1/sync') throw new TypeError('Failed to fetch');
+      return base(input, init);
+    });
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    const resume = () => screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' });
+    await user.click(await resume());
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    fireEvent.loadedMetadata(container.querySelector('audio')!);
+    fireEvent.change(screen.getByRole('slider', { name: 'Book progress' }), { target: { value: '210' } });
+    await user.click(screen.getByRole('button', { name: 'Close player' }));
+    await user.click(await resume());
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    const audio = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(210);
+  });
+
+  it('switches audio files before resuming a newer position in a paused book', async () => {
+    const { fetchMock } = stubApiFetch();
+    const base = fetchMock.getMockImplementation()!;
+    const feed = makeHomeFeed();
+    const session = makePlaybackSession();
+    const first = { ...session.tracks[0], duration: 1800 };
+    const second = { ...first, index: 1, ino: 'ino-2', startOffset: 1800, streamUrl: '/api/player/stream/item-1/ino-2' };
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/home') return Response.json(feed);
+      if (input === '/api/player/item-1/play') return Response.json({ session: { ...session, tracks: [first, second] } });
+      return base(input, init);
+    });
+    let played: string | null = null;
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function(this: HTMLMediaElement) {
+      played = this.getAttribute('src');
+    });
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    const resume = () => screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' });
+    await user.click(await resume());
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    const audio = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(audio);
+    fireEvent.play(audio);
+    fireEvent.pause(audio);
+    await user.click(screen.getByRole('button', { name: 'Minimize' }));
+    Object.assign(feed.continueListening[0].progress!, { currentTime: 1821, lastUpdate: Date.now() });
+    await user.click(await resume());
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    expect(played).toBe(second.streamUrl);
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(21);
+  });
+
   it.each(['none', 'closing', 'starting'])('saves the final position when switching books (overlapping Play during: %s)', async (overlap) => {
     const { fetchMock } = stubApiFetch();
     const defaultFetch = fetchMock.getMockImplementation()!;
@@ -554,6 +680,7 @@ describe('App phone-first shell, navigation, and themes', () => {
         if (overlap === 'starting' && sessionId === 'session-2') await delaySecondPlay;
         return Response.json({ session: {
           ...makePlaybackSession(), sessionId, libraryItemId, currentTime: positions.get(libraryItemId),
+          title: libraryItemId === 'item-2' ? 'Second Book' : 'Mistborn: The Final Empire',
         } });
       }
       const sync = /^\/api\/player\/session\/([^/]+)\/sync$/.exec(url);
@@ -581,8 +708,7 @@ describe('App phone-first shell, navigation, and themes', () => {
 
     const user = userEvent.setup();
     const { container } = render(<App />);
-    const resumeFirst = () => screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' });
-    await user.click(await resumeFirst());
+    await user.click(await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' }));
     await screen.findByRole('dialog', { name: 'Now Playing' });
     const first = container.querySelector('audio')!;
     fireEvent.loadedMetadata(first);
@@ -616,7 +742,11 @@ describe('App phone-first shell, navigation, and themes', () => {
     fireEvent.play(second);
     second.currentTime = 411;
     await user.click(screen.getByRole('button', { name: 'Close player' }));
-    await user.click(await resumeFirst());
+    expect(await screen.findByRole('button', { name: 'Resume Second Book' })).toBeInTheDocument();
+    const earlier = screen.getByRole('region', { name: 'In Progress' });
+    await user.click(within(earlier).getByRole('button', { name: /Mistborn: The Final Empire/ }));
+    const firstDetails = await screen.findByRole('dialog', { name: 'Mistborn: The Final Empire' });
+    await user.click(within(firstDetails).getByRole('button', { name: 'Play' }));
     await screen.findByRole('dialog', { name: 'Now Playing' });
     const returned = container.querySelector('audio')!;
     fireEvent.loadedMetadata(returned);
