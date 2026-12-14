@@ -113,6 +113,65 @@ export function isSameEdition(a: Edition, b: Edition): boolean {
   return a.id && b.id ? a.id === b.id : a.primaryAsin === b.primaryAsin;
 }
 
+export type EbookFormat = 'epub' | 'pdf';
+
+export interface EbookTextLocation {
+  paragraph: number;
+  word: number;
+}
+
+export interface EbookEpubSection {
+  path: string;
+  label: string;
+  anchors: { fragment: string; position: EbookTextLocation }[];
+  links: { position: EbookTextLocation; path: string; fragment: string; label: string }[];
+  images: { paragraph: number; path: string; alt: string }[];
+}
+
+export interface EbookChapter {
+  title: string;
+  paragraphs: string[];
+  epub?: EbookEpubSection;
+}
+
+export interface EbookVolume {
+  parentId: string;
+  number: number;
+  total: number;
+  start: number;
+  end: number;
+}
+
+export interface EbookImport {
+  volume?: EbookVolume;
+  book: CatalogBook;
+  status: 'searching' | 'ready' | 'unavailable' | 'needs-review' | 'failed';
+  asset?: { format: EbookFormat; revision: string; source: string };
+}
+
+export interface OwnerEbookImport {
+  userId: string;
+  bookId: string;
+  title: string;
+  authors: string[];
+  asin: string;
+  status: Exclude<EbookImport['status'], 'searching' | 'ready'>;
+  updatedAt: number;
+}
+
+export interface PassagePosition {
+  kind: 'audio' | 'text';
+  value: number;
+  changedAt: number;
+}
+
+export interface PassageProjection {
+  position: PassagePosition | null;
+  word: number | null;
+  time: number | null;
+  accuracy: 'exact' | 'coarse' | 'index' | 'speech' | 'model';
+}
+
 export function getEditionLibraryItemId(book: CatalogBook, edition: Edition): string | null {
   if (edition.libraryItemId || (edition.isGraphicAudio && edition.partCount > 1) ||
       edition.sources?.some((source) => source.provider === 'librivox' ||
@@ -365,6 +424,7 @@ export interface GrabJob {
   title: string;
   asins: string[];
   status: GrabJobStatus;
+  queuedForDownload?: boolean;
   progress: number;
   message: string | null;
   libraryItemId: string | null;
@@ -387,6 +447,8 @@ export interface AudioTrack {
 }
 
 export interface PlaybackSession {
+  /** One-time seek for a reader handoff. Never persist as ordinary audio progress. */
+  passageTime?: number;
   sessionId: string;
   playbackMethod?: 'hls';
   libraryItemId: string;
@@ -566,3 +628,5 @@ export function parseSeriesLabel(raw: string): {
 }
 
 export type { ConfigurationDiagnostic, ConfigurationView, InstallationConnectionStatus } from './installation.js';
+
+export { passageSections } from './passage-text.js';

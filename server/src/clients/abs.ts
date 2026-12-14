@@ -8,6 +8,7 @@ import {
   type PlaybackSession,
 } from '@audiostream/shared';
 import { extractPartInfo, normalizeKey, stripReleaseNoise } from '../services/grouping.js';
+import { fillChapterTitles } from './audnexus.js';
 
 export interface AbsUserProgress {
   libraryItemId: string;
@@ -85,7 +86,7 @@ interface AbsExpandedBook {
       mimeType: string;
       metadata?: { path?: string; size?: number };
     }[];
-    audioFiles?: { ino: string; metadata?: { path?: string } }[];
+    audioFiles?: { ino: string; metadata?: { path?: string }; metaTags?: { tagTitle?: string; tagArtist?: string } }[];
   };
   userMediaProgress?: { currentTime: number };
 }
@@ -532,8 +533,40 @@ export class AbsClient {
     return mapAbsItem(raw, progressMap);
   }
 
+  async fetchAttachedEbook(token: string, itemId: string, title: string): Promise<Response | null> {
+    const signal = AbortSignal.timeout(15_000);
+    const itemUrl = `${this.baseUrl}/api/items/${encodeURIComponent(itemId)}`;
+    const headers = this.headers(token);
+    const res = await fetch(`${itemUrl}?expanded=1`, { headers, signal });
+    if (!res.ok) {
+      if (res.status === 404) return null;
+      throw new Error('Could not inspect the Audiobookshelf item');
+    }
+    const item = await res.json() as {
+      media?: { ebookFile?: { ino?: string; ebookFormat?: string } };
+      libraryFiles?: { ino?: string; metadata?: { filename?: string } }[];
+    };
+    const file = item.media?.ebookFile;
+    let ino = file?.ino && /^(epub|pdf)$/i.test(file.ebookFormat ?? '') ? file.ino : null;
+    if (!ino) {
+      const exact = (item.libraryFiles ?? []).flatMap((candidate) => {
+        const parts = /^(.*)\.(epub|pdf)$/i.exec(candidate.metadata?.filename ?? '');
+        return parts && candidate.ino && normalizeKey(parts[1]) === normalizeKey(title)
+          ? [{ ino: candidate.ino, format: parts[2].toLowerCase() }] : [];
+      });
+      const epubs = exact.filter((candidate) => candidate.format === 'epub');
+      const preferred = epubs.length ? epubs : exact;
+      // Supplementary PDFs may be workbooks or bonus material; require the work's title.
+      if (preferred.length === 1) ino = preferred[0].ino;
+    }
+    if (!ino) return null;
+    return fetch(`${itemUrl}/file/${encodeURIComponent(ino)}`, { headers, signal });
+  }
+
   async getDownloadSession(token: string, itemId: string): Promise<PlaybackSession> {
-    return (await this.getAudioManifest(token, itemId)).session;
+    const { session, asin } = await this.getAudioManifest(token, itemId);
+    session.chapters = await fillChapterTitles(this.settings?.(), asin, session.chapters, session.title, session.authorName);
+    return session;
   }
 
   async getAudioManifest(token: string, itemId: string, signal?: AbortSignal) {
@@ -586,6 +619,9 @@ export class AbsClient {
     };
     return {
       id: item.id, libraryId: item.libraryId, path: item.path, asin: norm.asin, narrators: norm.narrators, session,
+      ...(norm.publisher && { publisher: norm.publisher }),
+      ...(media.audioFiles && { trackArtists: tracks.map(t => media.audioFiles?.find(f => f.ino === t.ino)?.metaTags?.tagArtist),
+        trackTitle: media.audioFiles.find(file => file.ino === tracks[0].ino)?.metaTags?.tagTitle }),
       language: media.metadata?.language, trackSizes: media.tracks.map(track => track.metadata?.size),
       trackPaths: media.tracks.map((track) => track.metadata?.path),
     };
@@ -620,7 +656,7 @@ export class AbsClient {
       displayTitle?: string;
       displayAuthor?: string;
       mediaMetadata?: AbsRawMetadata;
-      chapters?: { id: number; start: number; end: number; title: string }[];
+      chapters?: PlaybackSession['chapters'];
       audioTracks?: {
         index: number;
         ino?: string;
@@ -656,7 +692,7 @@ export class AbsClient {
       coverUrl: `/api/covers/${data.libraryItemId}`,
       duration: data.duration ?? 0,
       currentTime: data.currentTime ?? 0,
-      chapters: Array.isArray(data.chapters) ? data.chapters : [],
+      chapters: await fillChapterTitles(this.settings?.(), norm.asin, Array.isArray(data.chapters) ? data.chapters : [], norm.title || data.displayTitle, norm.authorName),
       tracks: (data.audioTracks ?? []).map((t) => ({
         index: t.index,
         ino: transcoded ? data.id : t.ino ?? '',
@@ -747,10 +783,10 @@ export class AbsClient {
     });
   }
 
-  async getItemProgress(token: string, itemId: string): Promise<AbsUserProgress | null> {
+  async getItemProgress(token: string, itemId: string, signal?: AbortSignal): Promise<AbsUserProgress | null> {
     const res = await fetch(
       `${this.baseUrl}/api/me/progress/${encodeURIComponent(itemId)}`,
-      { headers: this.headers(token) }
+      { headers: this.headers(token), signal }
     );
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`ABS progress fetch failed (${res.status})`);

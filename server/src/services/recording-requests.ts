@@ -11,6 +11,27 @@ import { extractPartInfo, normalizeKey } from './grouping.js';
 import type { GrabOrchestrator } from './orchestrator.js';
 import type { PushbulletAlerts } from './pushbullet.js';
 
+const retryDelayMs = 12 * 60 * 60 * 1000;
+const queuedMessage = 'Added to the automatic download queue.';
+
+export function upcomingRecordingRelease(value: string | null | undefined): number | null {
+  const day = value?.match(/^\d{4}-\d{2}-\d{2}(?=$|T)/)?.[0];
+  if (!day) return null;
+  const at = Date.parse(day);
+  return at > Date.now() && new Date(at).toISOString().startsWith(day) ? at : null;
+}
+
+function queuedGrab(job: GrabJob, releaseAt: number | null): GrabJob {
+  const date = releaseAt && new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(releaseAt);
+  return {
+    ...job,
+    queuedForDownload: true,
+    message: date
+      ? `${queuedMessage} It will be available on or soon after ${date}.`
+      : queuedMessage,
+  };
+}
+
 function recordingKey(job: GrabJob): string {
   return job.source ? `source:${JSON.stringify(job.source)}`
     : `asins:${JSON.stringify(job.asins.map((asin) => asin.toUpperCase()))}`;
@@ -160,6 +181,53 @@ export class RecordingRequests {
     return retry;
   }
 
+  private schedule(id: string, releaseAt: number | null, nextAttemptAt: number): void {
+    this.db.prepare(
+      `INSERT INTO recording_request_schedule (request_id, release_at, next_attempt_at)
+       VALUES (?, ?, ?) ON CONFLICT(request_id) DO NOTHING`
+    ).run(id, releaseAt, nextAttemptAt);
+  }
+
+  restoreDownloadQueue(): void {
+    const entries = this.db.prepare(`
+      SELECT sr.request_id, sb.user_id, sb.book_id
+      FROM saved_books sb JOIN saved_recording_requests sr USING (user_id, book_id)
+      WHERE json_extract(sb.grab_job_json, '$.status') = 'failed'
+        AND NOT EXISTS (SELECT 1 FROM recording_request_resolutions WHERE request_id = sr.request_id)
+        AND NOT EXISTS (SELECT 1 FROM recording_request_schedule WHERE request_id = sr.request_id)
+    `).all();
+    const now = Date.now();
+    for (const entry of entries) {
+      const userId = String(entry.user_id);
+      const item = this.saved.get(userId, String(entry.book_id));
+      const job = item?.unstartedGrab;
+      if (!item || !job) continue;
+      const edition = item.book.editions.find((edition) => grabMatchesEdition(job, edition));
+      const releaseAt = upcomingRecordingRelease(edition?.releaseDate);
+      this.schedule(String(entry.request_id), releaseAt, releaseAt ?? now + retryDelayMs);
+      this.saved.updateGrab(userId, item.book, queuedGrab(job, releaseAt));
+    }
+    this.db.prepare(`
+      INSERT OR IGNORE INTO recording_request_schedule (request_id, next_attempt_at)
+      SELECT id, ? FROM recording_requests
+      WHERE NOT EXISTS (SELECT 1 FROM recording_request_resolutions WHERE request_id = id)
+    `).run(now + retryDelayMs);
+  }
+
+  async retryDue(token: string, search: RecordingRequestCatalogSearch, orchestrator: GrabOrchestrator): Promise<void> {
+    const now = Date.now();
+    const due = this.db.prepare(`
+      SELECT request_id FROM recording_request_schedule
+      WHERE next_attempt_at <= ? ORDER BY next_attempt_at, request_id LIMIT 5
+    `).all(now);
+    for (const row of due) {
+      const id = String(row.request_id);
+      this.db.prepare('UPDATE recording_request_schedule SET next_attempt_at = ? WHERE request_id = ?')
+        .run(now + retryDelayMs, id);
+      await this.retry(id, token, search, orchestrator);
+    }
+  }
+
   private async retryOpenRequest(
     id: string,
     token: string,
@@ -168,6 +236,8 @@ export class RecordingRequests {
   ): Promise<RecordingRequestRetry | null> {
     const row = this.getRow(id);
     if (!row || this.resolution(id)) return null;
+    const schedule = this.db.prepare('SELECT release_at FROM recording_request_schedule WHERE request_id = ?').get(id);
+    if (typeof schedule?.release_at === 'number' && schedule.release_at > Date.now()) return 'open';
     const request = formatRequest(row);
     const asins = this.asins(row);
     const library = await this.libraryBooks(token);
@@ -222,6 +292,12 @@ export class RecordingRequests {
       }
       if (matching.size !== 1) return 'open';
       const [chosen] = matching.values();
+      const releaseAt = upcomingRecordingRelease(chosen.candidate.book.defaultEdition.releaseDate);
+      if (releaseAt) {
+        this.db.prepare('UPDATE recording_request_schedule SET release_at = ?, next_attempt_at = ? WHERE request_id = ?')
+          .run(releaseAt, releaseAt, id);
+        return 'open';
+      }
       job = await orchestrator.startRecording(
         chosen.candidate.book.defaultEdition.title, chosen.asins, chosen.source, chosen.candidate, {
           absToken: token,
@@ -294,6 +370,7 @@ export class RecordingRequests {
       if (result.changes) {
         // Resolved entries remain visible in Saved. Only open entries deduplicate new requests.
         this.db.prepare('UPDATE recording_requests SET recording_key = ? WHERE id = ?').run(`resolved:${id}`, id);
+        this.db.prepare('DELETE FROM recording_request_schedule WHERE request_id = ?').run(id);
         this.db.prepare('DELETE FROM recording_request_retry_targets WHERE request_id = ?').run(id);
       }
       this.db.exec('COMMIT');
@@ -382,6 +459,7 @@ export class RecordingRequests {
           AND NOT EXISTS (SELECT 1 FROM recording_request_resolutions WHERE request_id = id) LIMIT 2`
       ).all(key, key) as unknown as RecordingRequestRow[];
       request = matches.length === 1 ? formatRequest(matches[0]) : this.ensureRequest(input, key, now);
+      this.schedule(request.id, null, now);
       const previous = this.db.prepare(
         'SELECT book_id FROM saved_recording_requests WHERE user_id = ? AND request_id = ? LIMIT 1'
       ).get(userId, request.id);
@@ -426,7 +504,7 @@ export class RecordingRequests {
     }
   }
 
-  async captureFailure(job: GrabJob): Promise<GrabJob> {
+  async captureFailure(job: GrabJob, releaseAt: number | null = null): Promise<GrabJob> {
     this.db.exec('BEGIN IMMEDIATE');
     let request: RecordingRequest | null = null;
     try {
@@ -435,6 +513,7 @@ export class RecordingRequests {
       const book = entries.find(({ item }) => item.book.authors.length)?.item.book ?? entries[0]?.item.book;
       if (book) {
         const edition = book.editions.find((entry) => grabMatchesEdition(job, entry));
+        releaseAt ??= upcomingRecordingRelease(edition?.releaseDate);
         const performance = edition?.isGraphicAudio ? 'GraphicAudio' : (edition?.narrators.join(', ') ?? '');
         const input = { query: '', title: book.title, author: book.authors.join(', '), performance };
         const key = recordingKey(job);
@@ -449,6 +528,12 @@ export class RecordingRequests {
           ).run(key, metadataKey(input));
         }
         request = existing ? formatRequest(existing) : this.ensureRequest(input, key, Date.now());
+        this.schedule(request.id, releaseAt, releaseAt ?? Date.now() + retryDelayMs);
+        if (releaseAt) {
+          this.db.prepare('UPDATE recording_request_schedule SET release_at = ?, next_attempt_at = ? WHERE request_id = ?')
+            .run(releaseAt, releaseAt, request.id);
+        }
+        job = queuedGrab(job, releaseAt);
         for (const { userId, item } of entries) {
           this.saved.updateGrab(userId, item.book, job);
           this.linkSaved(userId, item.id, request.id);
@@ -460,12 +545,9 @@ export class RecordingRequests {
       throw err;
     }
 
-    if (!request) return job;
-    const delivered = request.deliveryStatus === 'pending' ? await this.deliver(request.id) : request;
-    const detail = delivered?.deliveryStatus === 'delivered'
-      ? 'Saved. The admin has been notified.'
-      : 'Saved for admin attention.';
-    return { ...job, message: [job.message, detail].filter(Boolean).join(' ') };
+    if (!request || releaseAt) return job;
+    if (request.deliveryStatus === 'pending') await this.deliver(request.id);
+    return job;
   }
 
   private ensureRequest(input: RecordingRequestInput, key: string, now: number): RecordingRequest {

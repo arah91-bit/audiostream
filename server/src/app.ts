@@ -1,3 +1,10 @@
+import { EbookIndexers } from './services/ebook-indexers.js';
+import { registerPassageRoutes } from './routes/passages.js';
+import { registerOwnerEbookRoutes } from './routes/owner-ebooks.js';
+import { registerEbookRoutes } from './routes/ebooks.js';
+import { EbookImports } from './services/ebook-imports.js';
+import { ebookCatalogsFromEnvironment } from './services/ebook-sources.js';
+import { ollamaConnection, passageSyncSettings, speechConnection } from './lib/passage-sync-connection.js';
 import { seriesMetadataSources } from './lib/series-metadata-sources.js';
 import { registerReports } from './routes/reports.js';
 import { GroupingCorrectionStore } from './db/grouping-correction-store.js';
@@ -95,6 +102,7 @@ export async function buildApp(
     config.dbPath,
     [
       listenerUrlSetting,
+      ...passageSyncSettings,
       seriesMetadataSources,
       ...audiobookDbSettings,
       ...audnexusSettings,
@@ -129,7 +137,7 @@ export async function buildApp(
       validatePublicProwlarr(settings);
     },
     [audiobookshelfConnection, ...(options.spokarr ? [] : [spokarrConnection]), pushbulletConnection,
-      sabnzbdConnection, publicProwlarrConnection, personalProwlarrConnection, personalTorrentConnection, personalTorrentImportConnection(config.personalTorrentImport)],
+      ollamaConnection, speechConnection, sabnzbdConnection, publicProwlarrConnection, personalProwlarrConnection, personalTorrentConnection, personalTorrentImportConnection(config.personalTorrentImport)],
     options.initialInstallationSettings,
     (settings) => app.log.info({ settings }, 'Restart AudioStream to apply these settings'),
   );
@@ -151,6 +159,12 @@ export async function buildApp(
     });
   }
   const abs = options.abs ?? new AbsClient(config.absUrl, config.absLibraryId, absSettings);
+  const alerts = new PushbulletAlerts(() => configuration.snapshot().pushbulletApiKey ?? '', db);
+  const ebooks = new EbookImports(db, abs, ebookCatalogsFromEnvironment(), new EbookIndexers(db, absSettings, config), () => {
+    const pinned = absSettings();
+    const current = configuration.snapshot();
+    return pinned.absUrl === current.absUrl && pinned.absLibraryId === current.absLibraryId ? current : undefined;
+  }, alerts, () => config.listenerUrl);
   const spokarr = options.spokarr ?? new SpokarrClient(
     configuration.snapshot().spokarrUrl,
     configuration.snapshot().spokarrAdminUser,
@@ -161,7 +175,6 @@ export async function buildApp(
       spokarr.setConnection(spokarrUrl, spokarrAdminUser, spokarrAdminPass);
     });
   }
-  const alerts = new PushbulletAlerts(() => configuration.snapshot().pushbulletApiKey ?? '', db);
   const savedStore = new SavedStore(db);
   const groupingCorrections = new GroupingCorrectionStore(db);
   const canAcquireSpokarr = () => {
@@ -261,7 +274,19 @@ export async function buildApp(
     (id, title, routes) => qualityProfiles.assign(id, title, routes),
     (id,code,evidence) => qualityProfiles.noteLanguage(id,code,evidence),
   );
+  let retryTimer: ReturnType<typeof setInterval> | undefined;
+  let retrying: Promise<void> | undefined;
+  const retryRecordings = () => {
+    const token = configuration.snapshot().absApiKey;
+    if (!token || retrying) return;
+    retrying = recordingRequests.retryDue(token, searchRecordings, orchestrator)
+      .catch((err: unknown) => app.log.warn({ err }, 'Automatic recording retry failed'))
+      .finally(() => { retrying = undefined; });
+  };
   app.addHook('onReady', () => {
+    recordingRequests.restoreDownloadQueue();
+    retryTimer = setInterval(retryRecordings, 60_000);
+    retryTimer.unref();
     for (const job of savedStore.pendingPersonalGrabs()) {
       void orchestrator.restorePersonalGrab(job).catch(() => app.log.warn('Could not restore the personal import'));
     }
@@ -276,11 +301,13 @@ export async function buildApp(
     }
   });
   app.addHook('onClose', async () => {
+    clearInterval(retryTimer);
+    await retrying;
     configuration.close();
     orchestrator.close();
     await Promise.all([publisher?.close(), librivoxPublisher?.close(), torbox?.close(), publicTorbox?.close(), personal.close()]);
     await recordingRequests.drain();
-    await alerts.drain();
+    await Promise.all([alerts.drain(), ebooks.close()]);
     db.close();
     ownerAccess.close();
   });
@@ -303,6 +330,8 @@ export async function buildApp(
     () => configuration.snapshot().absApiKey ?? '',
   );
   registerOwnerConfigurationRoutes(app, configuration, requireOwner);
+  registerOwnerEbookRoutes(app, ebooks, requireOwner);
+  registerEbookRoutes(app, config, ebooks, savedStore, () => absSettings().webReaderEnabled !== 'false');
   registerAuthRoutes(app, abs, config);
   registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
   registerLibraryRoutes(app, abs, spokarr, config, optionalCatalogs, () => qualityProfiles.active(),
@@ -310,8 +339,9 @@ export async function buildApp(
   registerBrowseRoutes(app, abs, spokarr, config, db, () => qualityProfiles.active(), groupingCorrections,
     options.abs ? undefined : () => absSettings().absLibraryId);
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, hardcover,
-    (original, id, ready) => languageAlternatives(original, qualityProfiles.forRoute(id), searchRecordings, ready, bilingualTitle));
+    (original, id, ready) => languageAlternatives(original, qualityProfiles.forRoute(id), searchRecordings, ready, bilingualTitle), ebooks);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
+  registerPassageRoutes(app, db, abs, config, ebooks, absSettings, reconcileProgress);
   registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress, db);
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config, reconcileProgress);

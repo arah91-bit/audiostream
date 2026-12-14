@@ -8,6 +8,7 @@ const maxPayloadBytes = 8 * 1024 * 1024;
 export type PersonalProtocol = 'torrent' | 'usenet';
 
 export interface PersonalRelease {
+  size?: number;
   guid: string;
   title: string;
   indexerId: number;
@@ -99,11 +100,11 @@ export class PersonalProwlarr {
       Number.isSafeInteger(item.id) && item.id > 0 ? [[item.id, item.privacy]] : []));
   }
 
-  async search(protocol: PersonalProtocol, query: string, permitted = (_id: number) => true): Promise<PersonalRelease[]> {
+  async search(protocol: PersonalProtocol, query: string, permitted = (_id: number) => true, category: 3030 | 7020 = audiobookCategory): Promise<PersonalRelease[]> {
     const available = await this.enabledIndexers(protocol);
     const indexers = [...available.keys()].filter(permitted);
     if (!indexers.length) return [];
-    const params = new URLSearchParams({ query, type: 'search', categories: String(audiobookCategory) });
+    const params = new URLSearchParams({ query, type: 'search', categories: String(category) });
     for (const id of indexers) params.append('indexerIds', String(id));
     const releases = await this.json(`api/v1/search?${params}`, 90_000);
     if (!Array.isArray(releases)) throw new Error('Personal Prowlarr returned invalid releases.');
@@ -112,8 +113,25 @@ export class PersonalProwlarr {
       (protocol !== 'torrent' || (available.get(release.indexerId) !== 'public' && release.privacy !== 'public') ||
         (Number.isSafeInteger(release.seeders) && release.seeders >= firstPassSeeders)) &&
       typeof release.title === 'string' && typeof release.guid === 'string' && Boolean(release.guid) &&
-      Array.isArray(release.categories) && release.categories.some((category: { id?: number } | null) =>
-        category?.id === audiobookCategory));
+      Array.isArray(release.categories) && release.categories.some((entry: { id?: number } | null) =>
+        entry?.id === category));
+  }
+
+  // Prowlarr can hand off a Newznab download to the configured indexer.
+  // Never forward the local API key, trust a release-provided origin, or
+  // follow further redirects from the provider.
+  private async nzbUrl(release: PersonalRelease, location: string | null) {
+    if (!location || release.protocol !== 'usenet' || !release.categories.some(c => c.id === 7020)) return;
+    const url = URL.parse(location);
+    if (!url || url.protocol !== 'https:' || url.username || url.password || url.hash ||
+        !(/^\/getnzb\/[^/]+$/.test(url.pathname) ||
+          (url.pathname === '/api' && url.searchParams.get('t') === 'get'))) return;
+    const all = await this.json('api/v1/indexer');
+    if (!Array.isArray(all)) return;
+    const indexer = all.find(i => i?.enable && i.protocol === 'usenet' && i.id === release.indexerId);
+    if (!Array.isArray(indexer?.fields)) return;
+    const base = indexer.fields.find((f: { name: string }) => f?.name === 'baseUrl')?.value;
+    if (typeof base === 'string' && localServiceBase(base).origin === url.origin) return url;
   }
 
   async payload(release: PersonalRelease): Promise<string | Uint8Array<ArrayBuffer>> {
@@ -125,12 +143,18 @@ export class PersonalProwlarr {
     const url = new URL(release.downloadUrl, this.base);
     if (url.origin !== this.base.origin || url.pathname !== this.base.pathname + release.indexerId + '/download' ||
         url.username || url.password) throw new Error('Personal release download escaped its connection.');
-    const response = await this.request(url, 60_000);
+    let response = await this.request(url, 60_000);
+    let redirected = false;
     if (response.status >= 300 && response.status < 400) {
       const magnet = response.headers.get('Location');
       if (isMagnet(magnet)) return magnet;
       await response.body?.cancel();
-      throw new RecordingMismatch('The selected release requires an unsupported download redirect.');
+      const destination = await this.nzbUrl(release, magnet);
+      if (!destination) throw new RecordingMismatch('The selected release requires an unsupported download redirect.');
+      const timeout = AbortSignal.timeout(60_000);
+      response = await fetch(destination, { redirect: 'error',
+        signal: this.signal ? AbortSignal.any([timeout, this.signal]) : timeout });
+      redirected = true;
     }
     if (!response.ok || !response.body) throw new Error('Personal release download failed.');
     const reader = response.body.getReader();
@@ -155,6 +179,9 @@ export class PersonalProwlarr {
       offset += chunk.byteLength;
     }
     if (!size) throw new Error('Personal Prowlarr returned an empty download.');
+    if (redirected && !/<nzb(?:\s|>)/i.test(new TextDecoder().decode(payload.subarray(0, 4096)))) {
+      throw new Error('The indexer did not return an NZB file.');
+    }
     return payload;
   }
 }

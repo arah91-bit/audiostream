@@ -124,8 +124,10 @@ final class Downloads {
             try? artwork.write(to: coverFile(id, path: path), options: .atomic)
         }
         try Task.checkCancellation()
+        var savedSession = session
+        savedSession.removeValue(forKey: "passageTime")
         let record: [String: Any] = [
-            "session": session, "totalBytes": bytes,
+            "session": savedSession, "totalBytes": bytes,
             "downloadedAt": Int64(Date().timeIntervalSince1970 * 1000)
         ]
         try JSONSerialization.data(withJSONObject: record)

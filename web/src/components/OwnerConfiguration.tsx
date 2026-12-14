@@ -1,3 +1,4 @@
+import { PassageSyncConfiguration } from './PassageSyncConfiguration';
 import { Reports } from './Reports';
 import { IndexerPriorities } from './IndexerPriorities';
 import { OwnerActivity } from './OwnerActivity';
@@ -10,6 +11,7 @@ import { HardcoverConfiguration } from './HardcoverConfiguration';
 import { AudiobookDbConfiguration } from './AudiobookDbConfiguration';
 import { AudiobookshelfConfiguration } from './AudiobookshelfConfiguration';
 import { OwnerBookGrouping } from './OwnerBookGrouping';
+import { OwnerEbookImports } from './OwnerEbookImports';
 import { OwnerRecordingRequests } from './OwnerRecordingRequests';
 import { InstallationSecrets } from './InstallationSecrets';
 import { LibrivoxConfiguration } from './LibrivoxConfiguration';
@@ -23,11 +25,13 @@ const serviceNames: Record<string, string> = {
   spokarr: 'Spokarr',
   pushbullet: 'Pushbullet',
   sabnzbd: 'SABnzbd',
+  speech: 'Speech recognition',
+  ollama: 'Ollama',
 };
 
 const sections = {
-  overview: 'Overview', queue: 'Queue', history: 'History', library: 'Library & pairing',
-  reports: 'Needs review', sources: 'Sources', profiles: 'Profiles', grouping: 'Book grouping', installation: 'Installation & notifications',
+  overview: 'Overview', queue: 'Queue', ebooks: 'Ebook imports', history: 'History', library: 'Library & pairing',
+  reports: 'Needs review', sources: 'Sources', profiles: 'Profiles', grouping: 'Book grouping', passage: 'Passage sync', installation: 'Installation & notifications',
 };
 type Section = keyof typeof sections;
 function selectedSection(): Section {
@@ -128,6 +132,7 @@ export function OwnerConfiguration() {
       )}
       {configuration && (section === 'overview' || section === 'queue' || section === 'history') && <OwnerActivity section={section} />}
       {configuration && section === 'reports' && <Reports />}
+      {configuration && section === 'ebooks' && <OwnerEbookImports alertsConfigured={configuration.secretsConfigured.pushbulletApiKey} />}
       <div hidden={section !== 'library'} className="space-y-6">
       {configuration && (
         <section aria-labelledby="listener-access" className="space-y-5">
@@ -200,6 +205,7 @@ export function OwnerConfiguration() {
       {configuration && <LibrivoxConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <SabnzbdConfiguration configuration={configuration} onSaved={setConfiguration} />}
       </div>
+      {configuration && section === 'passage' && <PassageSyncConfiguration configuration={configuration} onSaved={setConfiguration} />}
       <div hidden={section !== 'installation'} className="space-y-6">
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
       </div>

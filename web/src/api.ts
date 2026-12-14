@@ -9,12 +9,18 @@ import type {
   CatalogSortOption,
   ConfigurationView,
   Edition,
+  EbookChapter,
+  EbookFormat,
+  EbookImport,
+  PassagePosition,
+  PassageProjection,
   GenreCatalogResponse,
   GroupingBook,
   GroupingCorrection,
   GrabJob,
   HomeFeed,
   NarratorCatalogResponse,
+  OwnerEbookImport,
   PlaybackSession,
   PlayQueueItem,
   PlayQueueSource,
@@ -116,6 +122,13 @@ export const api = {
     }),
   ownerConfiguration: (signal: AbortSignal) =>
     jsonFetch<ConfigurationView>('/api/owner/configuration', { signal }),
+  ownerEbooks: (signal: AbortSignal) =>
+    jsonFetch<{ items: OwnerEbookImport[] }>('/api/owner/ebooks', { signal }),
+  importOwnerEbook: ({ userId, bookId, updatedAt }: OwnerEbookImport, url: string) =>
+    jsonFetch<{ format: EbookFormat }>('/api/owner/ebooks/import', {
+      method: 'POST',
+      body: JSON.stringify({ userId, bookId, updatedAt, url }),
+    }),
   listOwnerAudiobookLibraries: (absUrl: string, absApiKey: string) =>
     jsonFetch<{ libraries: { id: string; name: string }[] }>('/api/owner/configuration/audiobookshelf/libraries', {
       method: 'POST',
@@ -219,6 +232,23 @@ export const api = {
   resendRecordingRequest: (id: string) =>
     jsonFetch<{ request: RecordingRequest }>(`/api/owner/recording-requests/${encodeURIComponent(id)}/resend`, {
       method: 'POST',
+    }),
+  ebooks: (signal?: AbortSignal) => jsonFetch<{ items: EbookImport[]; enabled?: boolean }>('/api/ebooks', { signal }),
+  attachedEbook: (itemId: string, signal: AbortSignal) =>
+    jsonFetch<{ item: EbookImport | null }>(`/api/ebooks/attached?itemId=${encodeURIComponent(itemId)}`, { signal }),
+  startEbook: (book: CatalogBook, asin: string) =>
+    jsonFetch<{ item: EbookImport }>('/api/ebooks', { method: 'POST', body: JSON.stringify({ book, asin }) }),
+  retryEbook: (id: string) =>
+    jsonFetch<{ item: EbookImport }>(`/api/ebooks/retry?id=${encodeURIComponent(id)}`, { method: 'POST' }),
+  ebookChapters: (id: string, signal: AbortSignal) =>
+    jsonFetch<{ chapters: EbookChapter[] }>(`/api/ebooks/chapters?id=${encodeURIComponent(id)}`, { signal }),
+  passageCheckpoint: (id: string, revision: string, position: PassagePosition, mirror = false) =>
+    jsonFetch<{ position: PassagePosition }>('/api/passages/checkpoint', {
+      method: 'POST', body: JSON.stringify({ id, revision, position, mirror }), keepalive: true,
+    }),
+  resolvePassage: (id: string, revision: string, target: 'text' | 'audio', position?: PassagePosition) =>
+    jsonFetch<PassageProjection>('/api/passages/resolve', {
+      method: 'POST', body: JSON.stringify({ id, revision, target, position }), signal: AbortSignal.timeout(16_000),
     }),
   getSaved: () => jsonFetch<{ items: SavedBook[] }>('/api/saved'),
   saveBook: (book: CatalogBook) =>

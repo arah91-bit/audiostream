@@ -24,7 +24,7 @@ on:
       acceptance:
         description: Simulator acceptance journey
         type: choice
-        options: [all, acquisition, pairing]
+        options: [all, acquisition, pairing, reader]
         default: all
 
 permissions:
@@ -128,6 +128,7 @@ jobs:
           done
           curl --silent --show-error --fail http://127.0.0.1:18997/fixture/state >/dev/null
           case "${{ inputs.acceptance }}" in
+            reader) filter=(-only-testing:ListenerAcceptance/ListenerAcceptanceTests/testReadAndListenFromSaved) ;;
             pairing) filter=(-only-testing:ListenerAcceptance/PairingAcceptanceTests) ;;
             acquisition) filter=(-only-testing:ListenerAcceptance/ListenerAcceptanceTests) ;;
             *) filter=() ;;

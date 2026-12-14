@@ -33,7 +33,9 @@ interface IOSListener extends AndroidListener {
 
 declare global {
   interface Window {
-    AudioStreamAndroid?: AndroidListener;
+    AudioStreamAndroid?: AndroidListener & {
+      openSession?: (sessionJson: string, autoPlay: boolean, connected: boolean) => void;
+    };
     AudioStreamIOS?: IOSListener;
     completeAndroidRequest?: (id: number, status: number, body: string) => void;
     handleAndroidBack?: () => boolean;

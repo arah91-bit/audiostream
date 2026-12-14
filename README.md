@@ -1,6 +1,6 @@
 # AudioStream
 
-AudioStream lets you find, save, and play audiobooks from a browser or phone. Audiobookshelf holds your library and remembers where you stopped.
+AudioStream lets you find, save, and play audiobooks and read their companion ebooks in a browser or on a phone. Audiobookshelf holds your library and remembers where you stopped.
 
 ## Get started
 
@@ -30,6 +30,17 @@ Unified discovery is included in **AudioStream Web v0.3.1**. Follow the [Docker 
 ![The Lantern Map playing in AudioStream with chapter and book progress](docs/self-hosting/images/06-on-demand-playing.png)
 
 Screenshots show the released web app with a sample book, a simulated import, and a short audio clip. Keep the book’s details open while it imports. If your browser blocks autoplay, the player will prompt you to tap **Play**.
+
+## Read an ebook
+
+Open a book and choose **Import & Read**. If you already have its audiobook, AudioStream searches just for the ebook. Open it again under **Settings → Saved → Ebooks**. For a paired EPUB, choose **Listen** in the reader or **Read ebook** in the player to switch formats. Each available volume of a collection keeps its own place.
+
+| Format | Reader features |
+| --- | --- |
+| EPUB | Chapters, search, bookmarks, adjustable type, horizontal pages, auto-scroll, Speed Read and audiobook sync |
+| PDF | Page navigation, zoom, auto-scroll and Speed Read on pages with readable text |
+
+The reader needs a connection to a server built from this source. The published **v0.3.1** server image predates ebook support. [Build the server and set up ebook sources](docs/self-hosting/ereader.md) or [learn how to read and listen](https://github.com/arah91-bit/audiostream/wiki/Read-and-listen).
 
 ## Self-host it
 

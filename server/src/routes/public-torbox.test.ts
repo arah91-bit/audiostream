@@ -192,7 +192,7 @@ it.each([
     // then the original ASIN path. A privacy rejection above permits neither.
     scopes = [];
     const missed = (await play()).json().job;
-    expect(missed).toMatchObject({ status: 'failed', message: 'Acquisition is unavailable. Saved for admin attention.' });
+    expect(missed).toMatchObject({ status: 'failed', message: 'Added to the automatic download queue.' });
     expect(accountLookups).toBe(1);
     expect(remoteCalls).toBe(0);
     scopes = [4];

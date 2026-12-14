@@ -393,10 +393,22 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
     expect(onSelectPublisher).toHaveBeenCalledWith('Weirdstone Publishing');
   });
 
-  it('shows Import & Save next to Queue and Save for unowned books and triggers onImportAndSave', async () => {
+  it('offers Import & Read for an owned audiobook without starting an audio grab', async () => {
+    const edition = makeEdition({ libraryItemId: 'owned', primaryAsin: '', asins: [] });
+    const book = makeCatalogBook({ inLibrary: true, libraryItemId: 'owned', defaultEdition: edition, editions: [edition] });
+    const read = vi.fn();
+    const grab = vi.fn();
+    render(<BookDetailModal book={book} activeGrab={null} onClose={vi.fn()}
+      onPlayLibraryItem={vi.fn()} onGrabEdition={grab} onImportAndRead={read} />);
+    await userEvent.click(screen.getByRole('button', { name: /Import & Read/i }));
+    expect(read).toHaveBeenCalledWith(book.title, edition);
+    expect(grab).not.toHaveBeenCalled();
+  });
+
+  it('shows Import & Read next to Queue and Save for unowned books and triggers onImportAndRead', async () => {
     const user = userEvent.setup();
     const book = makeCatalogBook();
-    const onImportAndSave = vi.fn();
+    const onImportAndRead = vi.fn();
 
     render(
       <BookDetailModal
@@ -405,7 +417,7 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
         onClose={vi.fn()}
         onPlayLibraryItem={vi.fn()}
         onGrabEdition={vi.fn()}
-        onImportAndSave={onImportAndSave}
+        onImportAndRead={onImportAndRead}
         onAddToQueue={vi.fn()}
         onToggleSave={vi.fn()}
       />
@@ -414,13 +426,13 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
     expect(
       screen.getByRole('button', { name: /Import & Play/i })
     ).toBeInTheDocument();
-    const importSaveBtn = screen.getByRole('button', {
-      name: /Import & Save/i,
+    const importReadBtn = screen.getByRole('button', {
+      name: /Import & Read/i,
     });
-    expect(importSaveBtn).toBeInTheDocument();
+    expect(importReadBtn).toBeInTheDocument();
 
-    await user.click(importSaveBtn);
-    expect(onImportAndSave).toHaveBeenCalledWith(
+    await user.click(importReadBtn);
+    expect(onImportAndRead).toHaveBeenCalledWith(
       book.title,
       book.defaultEdition
     );

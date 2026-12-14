@@ -108,7 +108,7 @@ const torrentHash = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 const completedState = /^(?:uploading|stalledUP|forcedUP|queuedUP|pausedUP|stoppedUP)$/;
 
 export function createQBittorrentAdapter(settings: Readonly<Record<string, string>>, mapping: LocalAudioMapping,
-  signal: AbortSignal): PersonalDownloader {
+  signal: AbortSignal, kind: 'audio' | 'ebook' = 'audio'): PersonalDownloader {
   const client = new LocalQBittorrent(settings, signal);
   async function info(query: URLSearchParams): Promise<Torrent[]> {
     const torrents = await (await client.call(`torrents/info?${query}`)).json();
@@ -165,7 +165,11 @@ export function createQBittorrentAdapter(settings: Readonly<Record<string, strin
         ? Math.floor(100 * audio.reduce((total, { progress, size }) => total + Math.max(0, Math.min(1, progress)) * size, 0) /
           audio.reduce((total, { size }) => total + size, 0))
         : 0;
-      if (torrent.progress !== 1 || !completedState.test(torrent.state)) return { progress: Math.min(progress, 99) };
+      if (torrent.progress !== 1 || !completedState.test(torrent.state)) {
+        const fraction = Number(torrent.progress);
+        return { progress: kind === 'ebook' && Number.isFinite(fraction)
+          ? Math.max(0, Math.min(99, Math.floor(fraction * 100))) : Math.min(progress, 99) };
+      }
       if (audio.some((file) => file.progress !== 1)) throw new Error('The local torrent has incomplete audio files.');
 
       const save = torrent.save_path?.replace(/\/$/, '');
@@ -174,6 +178,14 @@ export function createQBittorrentAdapter(settings: Readonly<Record<string, strin
           !safeRelativePath(save.slice(1)) || !safeRelativePath(content.slice(1)) ||
           !content.startsWith(save + '/') || audio.some(({ name }) => !safeRelativePath(name))) {
         throw new Error('Local qBittorrent returned an unsafe download path.');
+      }
+      if (kind === 'ebook') {
+        if (save !== mapping.remoteDirectory || !manifest.length || manifest.some(file =>
+          !safeRelativePath(file.name) || file.progress !== 1 ||
+          !(save + '/' + file.name === content || (save + '/' + file.name).startsWith(content + '/')))) {
+          throw new Error('Ebook torrent content is incomplete or outside the selected download.');
+        }
+        return { progress: 100, storage: content };
       }
       const remoteFiles = audio.map(({ name, size }) => ({ remotePath: path.posix.join(save, name), bytes: size }));
       if (remoteFiles.some(({ remotePath }) => remotePath !== content && !remotePath.startsWith(content + '/'))) {

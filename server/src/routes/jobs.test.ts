@@ -148,7 +148,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       expect(started.statusCode).toBe(200);
       await vi.waitFor(async () => {
         const response = await app.inject({ url: '/api/jobs/' + started.json().job.id, headers });
-        expect(response.json().job).toMatchObject({ status: 'failed', message: expect.stringContaining('different book'), libraryItemId: null });
+        expect(response.json().job).toMatchObject({ status: 'failed', queuedForDownload: true, libraryItemId: null });
       });
     });
 
@@ -287,7 +287,7 @@ describe('Job routes (/api/jobs/grab and /api/jobs/:id/events)', () => {
       });
       expect(response.json().job).toMatchObject({
         status: 'failed',
-        message: 'This audiobook is missing Part 2 of 3. Saved for admin attention.',
+        message: 'Added to the automatic download queue.',
         libraryItemId: null,
       });
     });

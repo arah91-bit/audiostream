@@ -16,3 +16,7 @@ Open the owner's listener link and sign in with your Audiobookshelf account.
 4. Go online again on the same profile and account to sync pending changes. Browser downloads are local to the device and can be lost if its site data is cleared.
 
 For Android and iPhone builds, see [Download the mobile apps](../../README.md#download-the-mobile-apps).
+
+## Switch between reading and listening
+
+On a [reader-enabled server](ereader.md), open the book and choose **Import & Read**. Use **Read ebook** from the player and **Listen** from the reader to switch between a paired EPUB and its recording. [See the listener wiki for reader controls and partial collections](https://github.com/arah91-bit/audiostream/wiki/Read-and-listen).

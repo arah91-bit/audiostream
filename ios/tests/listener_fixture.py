@@ -98,6 +98,28 @@ class Fixture(BaseHTTPRequestHandler):
         if path == "/api/auth/me":
             return self.json({"user": account(signed_in)}) if signed_in else self.json({"error": "Sign in"}, 401)
 
+        if path.startswith(("/api/ebooks", "/api/passages/")):
+            if not signed_in:
+                return self.json({"error": "Sign in"}, 401)
+            if path == "/api/ebooks" and not post:
+                companion = {**book("4"), "libraryItemId": "4", "inLibrary": True}
+                return self.json({"enabled": True, "items": [{
+                    "book": companion, "status": "ready",
+                    "asset": {"format": "epub", "revision": "fixture", "source": "Fixture"}
+                }]})
+            if path == "/api/ebooks/attached":
+                return self.json({"item": None})
+            if path == "/api/ebooks/chapters" and parse_qs(url.query).get("id") == ["4"]:
+                return self.json({"chapters": [
+                    {"title": "The harbor", "paragraphs": ["A boat crossed the bay at sunrise."]},
+                    {"title": "The lighthouse", "paragraphs": ["The keeper waved from shore."]},
+                ]})
+            if path == "/api/passages/resolve" and post:
+                return self.json({"position": {"kind": "text", "value": 7, "changedAt": 1},
+                                  "word": 7, "time": 55, "accuracy": "index"})
+            if path == "/api/passages/checkpoint" and post:
+                return self.json({"position": body.get("position")})
+
         if path == "/api/home" and self.server.pairing_fixture:
             return self.json({
                 "continueListening": [{"id": "1", "title": "Downloaded fixture", "duration": DURATION,
@@ -140,8 +162,8 @@ class Fixture(BaseHTTPRequestHandler):
             if body.get("started"):
                 JOBS.pop(item, None)
             return self.json({"claimed": claimed})
-        download = re.fullmatch(r"/api/player/([123])/download-session", path) if not post else None
-        playback = re.fullmatch(r"/api/player/([123])/play", path) if post else None
+        download = re.fullmatch(r"/api/player/([1234])/download-session", path) if not post else None
+        playback = re.fullmatch(r"/api/player/([1234])/play", path) if post else None
         if match := download or playback:
             item = match[1]
             if playback:
@@ -160,7 +182,7 @@ class Fixture(BaseHTTPRequestHandler):
                     "streamUrl": f"/api/player/stream/{item}/fixture.wav",
                 }],
             }})
-        if post and re.fullmatch(r"/api/player/session/session-[123]/sync", path):
+        if post and re.fullmatch(r"/api/player/session/session-[1234]/sync", path):
             item = body["libraryItemId"]
             previous = PROGRESS.get(item, {})
             if body["changedAt"] >= previous.get("changedAt", 0):
@@ -175,7 +197,7 @@ class Fixture(BaseHTTPRequestHandler):
                     "lastUpdate": winner["changedAt"],
                 },
             })
-        if re.fullmatch(r"/api/player/(?:stream|download)/[123]/fixture.wav", path):
+        if re.fullmatch(r"/api/player/(?:stream|download)/[1234]/fixture.wav", path):
             match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
             start, end = 0, len(AUDIO) - 1
             if match:

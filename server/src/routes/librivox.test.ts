@@ -280,7 +280,7 @@ it('queues a failed LibriVox Play and retries the exact verified recording with 
     const id = play.json().job.id;
     const read = () => app!.inject({ url: '/api/jobs/' + id, headers });
     await vi.waitFor(async () => expect((await read()).json().job).toMatchObject({
-      status: 'failed', message: expect.stringContaining('Saved for admin attention.'),
+      status: 'failed', message: expect.stringContaining('Added to the automatic download queue.'),
     }));
     const queue = () => app!.inject({ url: '/api/owner/recording-requests', headers });
     const { requests } = (await queue()).json();

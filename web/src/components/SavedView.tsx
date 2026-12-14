@@ -1,9 +1,12 @@
+import { ebookStatus } from '../ebookStatus';
+import type { EbookImport } from '@audiostream/shared';
 import { CatalogAttribution } from './CatalogAttribution';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Bookmark,
   CheckCircle2,
+  Clock,
   Download,
   HardDriveDownload,
   ListMusic,
@@ -24,6 +27,8 @@ import { SwipeToRemove } from './SwipeToRemove';
 
 interface SavedViewProps {
   items: SavedBook[];
+  ebooks?: EbookImport[];
+  onRead?: (item: EbookImport) => void;
   queue?: PlayQueueItem[];
   downloads?: OfflineDownloadRecord[];
   onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
@@ -43,7 +48,7 @@ function recordingRequestLabel(request: NonNullable<SavedBook['recordingRequest'
     case 'closed': return 'Request closed';
     case 'unavailable': return 'Recording unavailable in your library';
     case 'fulfilled': return 'Ready to play';
-    default: return request.deliveryStatus === 'delivered' ? 'Admin notified.' : 'Saved for admin attention.';
+    default: return 'Queued for download';
   }
 }
 
@@ -53,6 +58,14 @@ function GrabStatusPill({ grab }: { grab: GrabJob }) {
       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-500">
         <CheckCircle2 className="w-3 h-3" />
         Ready
+      </span>
+    );
+  }
+  if (grab.queuedForDownload) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+        <Clock className="h-3 w-3" />
+        Queued for download
       </span>
     );
   }
@@ -87,6 +100,8 @@ function GrabStatusPill({ grab }: { grab: GrabJob }) {
  */
 export function SavedView({
   items,
+  ebooks = [],
+  onRead,
   queue = [],
   downloads = [],
   onSelectBook,
@@ -141,6 +156,19 @@ export function SavedView({
         Saved
       </h1>
 
+      {ebooks.length > 0 && (
+        <section className="space-y-2" aria-label="Ebooks">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)]">Ebooks</h2>
+          {ebooks.map((item) => (
+            <div key={item.book.id} className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] p-3">
+              <span className="text-sm font-semibold">{item.book.title}</span>
+              {item.status === 'ready'
+                ? <button type="button" className="min-h-10 px-3 font-semibold text-[var(--accent)]" onClick={() => onRead?.(item)}>Read</button>
+                : <span className="text-xs text-[var(--text-secondary)]">{ebookStatus(item)}</span>}
+            </div>
+          ))}
+        </section>
+      )}
       {grabItems.length > 0 && (
         <section className="space-y-3">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)]">

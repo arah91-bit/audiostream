@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 @MainActor
 final class ProgressJournal {
@@ -54,6 +55,12 @@ final class ProgressJournal {
         let decoder = JSONDecoder()
         state = (try? decoder.decode(State.self, from: data))
             ?? State(pending: (try? decoder.decode([String: Change].self, from: data)) ?? [:])
+    }
+
+    static func passageTime(_ value: Any?, duration: Double) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite, number.doubleValue >= 0, number.doubleValue <= duration else { return nil }
+        return number.doubleValue
     }
 
     func resumePosition(_ id: String, fallback: Double, offline: Bool,

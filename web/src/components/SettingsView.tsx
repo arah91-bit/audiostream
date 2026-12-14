@@ -17,6 +17,7 @@ import type {
   UserPreferencesPatch,
 } from '@audiostream/shared';
 import { formatBytes } from '../offline/downloadManager';
+import { ReportProblem } from './Reports';
 
 interface SettingsViewProps {
   user: AuthUser;
@@ -34,6 +35,7 @@ interface SettingsViewProps {
   onRemoveDownload?: (libraryItemId: string) => void;
   onLogout: () => void;
   onOpenSaved: () => void;
+  playbackReport?: Parameters<typeof ReportProblem>[0];
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -53,6 +55,7 @@ export function SettingsView({
   onRemoveDownload,
   onLogout,
   onOpenSaved,
+  playbackReport,
 }: SettingsViewProps) {
   return (
     <div className="space-y-6 pb-8">
@@ -231,6 +234,11 @@ export function SettingsView({
             </div>
           </div>
         </div>
+        {playbackReport && (
+          <div className="border-t border-[var(--border-subtle)]">
+            <ReportProblem key={playbackReport.recording} {...playbackReport} />
+          </div>
+        )}
       </section>
 
       {/* Offline Storage */}

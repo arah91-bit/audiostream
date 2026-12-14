@@ -1,12 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { GrabJob } from '@audiostream/shared';
-
-function stale(error: unknown) {
-  const failure = error as (NodeJS.ErrnoException & { stderr?: string }) | undefined;
-  return failure?.code === 'ESTALE' || failure?.code === 'ENOTCONN' ||
-    /stale file handle|transport endpoint is not connected/i.test(failure?.stderr ?? '');
-}
+import { isStorageUnavailable } from './storage-errors.js';
 
 async function offline() {
   const probe = process.env.AUDIOSTREAM_STORAGE_PROBE;
@@ -15,7 +10,7 @@ async function offline() {
     await stat(probe);
     return false;
   } catch (error) {
-    if (stale(error) || (error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    if (isStorageUnavailable(error) || (error as NodeJS.ErrnoException)?.code === 'ENOENT') return true;
     throw error;
   }
 }
@@ -27,7 +22,10 @@ export async function withLibraryStorage<T>(signal: AbortSignal, update: (patch:
     signal.throwIfAborted();
     if (!await offline()) {
       try { return await work(); } catch (error) {
-        if (!stale(error) && !await offline()) throw error;
+        // A missing file is only transient when the separate mount probe
+        // confirms the storage disappeared during this attempt.
+        if (!isStorageUnavailable(error) &&
+            ((error as NodeJS.ErrnoException)?.code !== 'ENOENT' || !await offline())) throw error;
       }
     }
     update({ status: 'processing', message: 'Waiting for library storage. Import will resume automatically…' });

@@ -46,7 +46,7 @@ export function InstallationSecrets({ configuration, onSaved }: Props) {
   }
 
   return (
-    <details className="space-y-3" open={configuration.restartRequired?.includes('sessionSecret') || undefined}>
+    <details id="installation" className="space-y-3" open={configuration.restartRequired?.includes('sessionSecret') || undefined}>
       <summary className="listening-title cursor-pointer text-2xl">Optional settings</summary>
       <form onSubmit={save} className="space-y-4">
         <div className="space-y-2">
@@ -62,7 +62,7 @@ export function InstallationSecrets({ configuration, onSaved }: Props) {
               className={inputClass}
             />
           </label>
-          <p className="text-sm text-[var(--text-secondary)]">Optional. Sends alerts when a GrabJob fails.</p>
+          <p className="text-sm text-[var(--text-secondary)]">Optional. Sends alerts when an audiobook request fails or an ebook import needs attention.</p>
           {pushbullet?.status === 'unavailable' && <p role="status" className="text-sm">{pushbullet.diagnostic.message}</p>}
           {pushbulletConfigured && (
             <button type="button" disabled={saving} onClick={() => void update({ pushbulletApiKey: '' })} className={buttonClass}>

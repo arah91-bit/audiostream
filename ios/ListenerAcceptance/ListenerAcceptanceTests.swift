@@ -32,6 +32,26 @@ final class ListenerAcceptanceTests: XCTestCase {
     }
 
     @MainActor
+    func testReadAndListenFromSaved() async throws {
+        let app = openListener()
+        let web = app.webViews.firstMatch
+        tap(web.buttons["Settings"], timeout: 120)
+        tap(web.buttons["Saved"])
+        tap(web.buttons["Read"].firstMatch, timeout: 30)
+        XCTAssertTrue(web.buttons["Bookmarks"].firstMatch.waitForExistence(timeout: 20), web.debugDescription)
+        tap(web.buttons["Listen"].firstMatch)
+        XCTAssertTrue(web.buttons["Pause"].firstMatch.waitForExistence(timeout: 30), web.debugDescription)
+        // Audio starts at 30 seconds by default. The ebook maps to 55.
+        let progress: Progress = try await eventually("native playback honors the reader position") {
+            guard let point = try await self.state().progress["4"], point.currentTime >= 55 else { return nil }
+            return point
+        }
+        XCTAssertLessThan(progress.currentTime, 85)
+        tap(web.buttons["Read ebook"].firstMatch)
+        XCTAssertTrue(web.buttons["Bookmarks"].firstMatch.waitForExistence(timeout: 20))
+    }
+
+    @MainActor
     func testBackgroundImportOffersReadyNoticeOnce() async throws {
         let app = openListener()
         try await startImport("1", in: app, chooseSecondEdition: true)

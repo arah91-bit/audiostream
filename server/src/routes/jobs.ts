@@ -1,3 +1,4 @@
+import type { EbookImports } from '../services/ebook-imports.js';
 import type { DiscoveryCandidate } from '../services/discovery-grouping.js';
 import { personalGrabId } from '../services/personal-grab.js';
 import type { HardcoverClient } from '../clients/hardcover.js';
@@ -9,7 +10,7 @@ import type { AudiobookDbClient } from '../clients/audiobookdb.js';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
-import type { RecordingRequests } from '../services/recording-requests.js';
+import { upcomingRecordingRelease, type RecordingRequests } from '../services/recording-requests.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 function fallbackCatalogBook(title: string, asins: string[]): CatalogBook {
@@ -49,11 +50,15 @@ function bindSavedGrabUpdates(
   targetBook: CatalogBook,
   jobId: string,
   absToken: string,
+  ebooks?: EbookImports,
 ): void {
   let finished = false;
   let unsubscribe: (() => void) | null = null;
   unsubscribe = orchestrator.subscribe(jobId, (updated) => {
     try {
+      if (updated.status === 'ready' && updated.libraryItemId && updated.asins[0]) {
+        ebooks?.attached(userId, absToken, targetBook.id, updated.asins[0], updated.libraryItemId);
+      }
       if (!savedStore.updateGrab(userId, targetBook, updated)) {
         finished = true;
         unsubscribe?.();
@@ -83,6 +88,7 @@ export function registerJobRoutes(
   audiobookDb: AudiobookDbClient,
   hardcover: HardcoverClient,
   alternatives: (candidate: DiscoveryCandidate, id: string, alreadyReady: (edition: Edition) => boolean) => Promise<DiscoveryCandidate[]>,
+  ebooks?: EbookImports,
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -142,14 +148,14 @@ export function registerJobRoutes(
       const allowFallback = request.body.allowLanguageFallback === true ||
         (request.body.allowLanguageFallback === undefined && matchesDefault);
       const localRecordingKnown = orchestrator.hasPersonalRecording(identity);
-      const needsAsinEvidence = source === undefined && (!localRecordingKnown || allowFallback) &&
+      const needsAsinEvidence = !source && (!localRecordingKnown || allowFallback) &&
         (orchestrator.canAcquirePersonal(identity) || orchestrator.canAcquirePublicTorbox() ||
           orchestrator.canAcquireTorbox());
       const verified = external && (!localRecordingKnown || allowFallback)
         ? (await catalog.search(query).catch(() => [])).find(({ book }) =>
           book.defaultEdition.sources?.some((entry) => isWorkRecording(entry) && entry.provider === external.provider &&
             entry.workId === external.workId && entry.recordingId === external.recordingId)) ?? null
-        : needsAsinEvidence ? await orchestrator.verifyAsinRecording(title, asins) : null;
+        : !source ? await orchestrator.verifyAsinRecording(title, asins) : null;
 
       const sourceId = source?.provider === 'librivox' ? `librivox::${source.recordingId}`
         : external ? `${external.provider}::${external.workId}::${external.recordingId}` : undefined;
@@ -158,7 +164,9 @@ export function registerJobRoutes(
         fallback.defaultEdition = { ...fallback.defaultEdition, id: sourceId, asins: [], sources: [source], partCount: 1 };
         fallback.editions = [fallback.defaultEdition];
       }
-      const targetBook = verified?.book ?? fallback;
+      const targetBook = verified
+        ? { ...verified.book, id: external || needsAsinEvidence ? verified.book.id : fallback.id }
+        : fallback;
       // Preserve the listener's existing Saved card. Acquisition and recording
       // request identity always come from the validated selection and server evidence.
       const savedId = request.body?.book?.id;
@@ -167,7 +175,8 @@ export function registerJobRoutes(
       const userId = request.session!.user.id;
       const absToken = request.session!.absToken;
       let unavailableReason: string | undefined;
-      let job = await orchestrator.startRecording(title, asins, source, verified, {
+      const releaseAt = upcomingRecordingRelease(verified?.book.defaultEdition.releaseDate);
+      let job = releaseAt ? null : await orchestrator.startRecording(title, asins, source, verified, {
         absToken,
         onExcludedLanguage: code => {
           const name = /^[a-z]{2,3}$/i.test(code) ? new Intl.DisplayNames(['en'], { type: 'language' }).of(code) : code;
@@ -203,10 +212,10 @@ export function registerJobRoutes(
           message: unavailableReason ?? (external && !verified ? 'The selected recording could not be verified.' : 'Acquisition is unavailable.'),
         };
         recordingRequests.startGrab(userId, savedBook, job);
-        job = await recordingRequests.captureFailure(job);
+        job = await recordingRequests.captureFailure(job, releaseAt);
         savedStore.updateGrab(userId, savedBook, job);
       } else {
-        bindSavedGrabUpdates(orchestrator, savedStore, userId, savedBook, job.id, absToken);
+        bindSavedGrabUpdates(orchestrator, savedStore, userId, savedBook, job.id, absToken, ebooks);
       }
       return { job, ...(resolvedBook && { resolvedBook }) };
     }
@@ -266,7 +275,7 @@ export function registerJobRoutes(
         return;
       }
 
-      bindSavedGrabUpdates(orchestrator, savedStore, userId, savedEntry.book, job.id, request.session!.absToken);
+      bindSavedGrabUpdates(orchestrator, savedStore, userId, savedEntry.book, job.id, request.session!.absToken, ebooks);
       let closed = false;
       let heartbeat: ReturnType<typeof setInterval> | null = null;
       let unsubscribe: (() => void) | null = null;

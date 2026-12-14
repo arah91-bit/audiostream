@@ -683,6 +683,121 @@ describe('App phone-first shell, navigation, and themes', () => {
     );
   });
 
+  it('starts only the ebook request for an owned audiobook', async () => {
+    const { fetchMock } = stubApiFetch();
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/ebooks' && init?.method === 'POST') {
+        const { book } = JSON.parse(String(init.body));
+        return Response.json({ item: { book, status: 'searching' } }, { status: 202 });
+      }
+      return base(input, init);
+    });
+    const user = userEvent.setup();
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
+
+    const bookTrigger = await screen.findByRole('button', {
+      name: /The Way of Kings/i,
+    });
+    await user.click(bookTrigger);
+
+    const dialog = await screen.findByRole('dialog', { name: /The Way of Kings/i });
+    await user.click(within(dialog).getByRole('button', { name: /Import & Read/i }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/ebooks', expect.objectContaining({ method: 'POST' }));
+    expect(await within(dialog).findByText(/Searching for ebook/i)).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/jobs/grab', expect.anything());
+  });
+
+  it('routes playback and reading to the matching volume and keeps checkpoints out of gaps', async () => {
+    const { fetchMock } = stubApiFetch();
+    const base = fetchMock.getMockImplementation()!;
+    const volume = (number: number, start: number, end: number) => ({
+      status: 'ready',
+      book: { ...makeHomeFeed().discoverRows[0].items[0], id: 'book-' + number,
+        title: 'Volume title ' + number, subtitle: 'Collection', libraryItemId: 'item-1' },
+      volume: { parentId: 'book-1', number, total: 4, start, end },
+      asset: { format: 'epub', revision: 'asset-' + number, source: 'test' },
+    });
+    const items = [volume(1, 0, 750), volume(3, 900, 2500), volume(4, 2500, 3600)];
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/ebooks') return Response.json({ items, enabled: true });
+      if (input === '/api/passages/resolve') {
+        const { target, id } = JSON.parse(String(init?.body));
+        // A previous volume's projection must not rewind this session.
+        if (target === 'audio') return Response.json({ time: 50 });
+        return Response.json({ time: id === 'book-4' ? 2500 : 10, word: id === 'book-4' ? 1 : 2 });
+      }
+      if (String(input).startsWith('/api/ebooks/chapters?')) return Response.json({ chapters: [
+        { title: 'Opening', paragraphs: ['Where the river bends'] }, { title: 'Ending', paragraphs: ['A quiet place'] },
+      ] });
+      return base(input, init);
+    });
+    const bodies = (action: string) => fetchMock.mock.calls.filter(([url]) => url === '/api/passages/' + action)
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' }));
+    const progress = await screen.findByRole('slider', { name: 'Book progress' });
+    fireEvent.loadedMetadata(container.querySelector('audio')!);
+    expect(bodies('resolve')).toEqual([expect.objectContaining({ id: 'book-3', target: 'audio' })]);
+    expect(progress).toHaveValue('900');
+    fireEvent.change(progress, { target: { value: '800' } });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Read ebook' })).not.toBeInTheDocument());
+    expect(bodies('checkpoint')).toEqual([]);
+
+    fireEvent.change(progress, { target: { value: '2500' } });
+    await user.click(await screen.findByRole('button', { name: 'Read ebook' }));
+    expect(bodies('checkpoint')).toContainEqual(expect.objectContaining({
+      id: 'book-4', revision: 'asset-4', position: expect.objectContaining({ kind: 'audio', value: 2500 }),
+    }));
+    expect(bodies('resolve').at(-1)).toMatchObject({ target: 'text', id: 'book-4', position: { value: 2500 } });
+    await screen.findByText(/Where the river bends/);
+    expect(screen.getByLabelText('Book text')).toHaveAttribute('data-word-position', '1');
+    await user.click(screen.getByRole('button', { name: 'Listen' }));
+    expect(await screen.findByText('No matching audio position for this passage.')).toBeVisible();
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/player/item-1/play')).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Next chapter' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Volume' }), '1');
+    await waitFor(() => expect(screen.getByLabelText('Book text')).toHaveAttribute('data-word-position', '2'));
+    expect(bodies('checkpoint')).toContainEqual(expect.objectContaining({
+      id: 'book-4', revision: 'asset-4', mirror: true, position: expect.objectContaining({ kind: 'text', value: 4 }),
+    }));
+    expect(bodies('resolve').at(-1)).toMatchObject({ target: 'text', id: 'book-1', revision: 'asset-1' });
+    expect(bodies('resolve').at(-1)).not.toHaveProperty('position');
+  });
+
+  it('keeps the reader open when a standalone excerpt has no matching audio at this word', async () => {
+    const { fetchMock } = stubApiFetch();
+    const base = fetchMock.getMockImplementation()!;
+    const item = {
+      status: 'ready',
+      book: { ...makeHomeFeed().discoverRows[0].items[0], id: 'one', libraryItemId: 'item-1' },
+      asset: { format: 'epub', revision: 'excerpt', source: 'test' },
+    };
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === '/api/ebooks') return Response.json({ items: [item], enabled: true });
+      if (input === '/api/passages/resolve') return Response.json({
+        position: { kind: 'text', value: 2, changedAt: 100 }, time: null, word: 2,
+      });
+      if (String(input).startsWith('/api/ebooks/chapters?')) return Response.json({ chapters: [
+        { title: 'Opening', paragraphs: ['Where the river bends'] },
+      ] });
+      return base(input, init);
+    });
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' }));
+    await screen.findByRole('slider', { name: 'Book progress' });
+    fireEvent.loadedMetadata(container.querySelector('audio')!);
+    await user.click(await screen.findByRole('button', { name: 'Read ebook' }));
+    await screen.findByText(/Where the river bends/);
+    await user.click(screen.getByRole('button', { name: 'Listen' }));
+    expect(await screen.findByText('No matching audio position for this passage.')).toBeVisible();
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/player/item-1/play')).toHaveLength(1);
+  });
+
   it('bookmarks and unsaves a CatalogBook from BookDetailModal and displays it in the Saved tab', async () => {
     const { fetchMock } = stubApiFetch();
     const user = userEvent.setup();
@@ -1350,7 +1465,7 @@ describe('Catalog-First Browse tab', () => {
     await user.type(screen.getByRole('textbox', { name: 'Author' }), 'Elizabeth Moon');
     await user.type(screen.getByRole('textbox', { name: /narrator or production/i }), 'GraphicAudio');
     await user.click(screen.getByRole('button', { name: 'Save request' }));
-    expect(await screen.findByText('Saved for admin attention.')).toBeInTheDocument();
+    expect(await screen.findByText('Added to the automatic download queue.')).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith('/api/recording-requests', expect.objectContaining({
       body: JSON.stringify({
         query: 'Sheepfarmers daughter',

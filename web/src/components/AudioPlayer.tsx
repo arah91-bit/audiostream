@@ -1,8 +1,8 @@
-import { ReportProblem } from './Reports';
 import type HlsClient from 'hls.js';
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import {
   Bookmark,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   Download,
@@ -52,6 +52,7 @@ export interface ActivePlaybackState {
 export interface AudioPlayerControls {
   resume: () => void;
   close: () => Promise<void>;
+  passagePosition: () => { time: number; timestamp: number };
   applyPosition: (libraryItemId: string, currentTime: number, rejectedAt: number) => void;
 }
 
@@ -76,6 +77,9 @@ interface Props {
   preferences?: UserPreferences;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
+  onRead?: () => void;
+  expandedNavigation?: ReactNode;
+  onPassageCheckpoint?: (time: number, timestamp: number) => void;
   onPlaybackStateChange?: (state: ActivePlaybackState) => void;
   queue?: PlayQueueItem[];
   onAddToQueue?: (book: CatalogBook, edition: Edition) => void;
@@ -140,16 +144,14 @@ function PlayerSheet({
       }}
       className="player-sheet"
     >
-      <div className="flex min-h-0 flex-col">
-        <header className="flex shrink-0 items-center justify-between gap-4 px-5 pt-2">
-          <h3 className="listening-title text-2xl">{title}</h3>
-          <button type="button" onClick={onDismiss} aria-label={`Close ${title}`} className="grid size-12 shrink-0 place-items-center rounded-full text-[var(--text-secondary)]">
-            <X aria-hidden="true" className="size-5" />
-          </button>
-        </header>
-        <div className="min-h-0 overflow-y-auto overscroll-contain px-5 pt-2 pb-6">
-          {children}
-        </div>
+      <header className="flex shrink-0 items-center justify-between gap-4 px-5 pt-2">
+        <h3 className="listening-title text-2xl">{title}</h3>
+        <button type="button" onClick={onDismiss} aria-label={`Close ${title}`} className="grid size-12 shrink-0 place-items-center rounded-full text-[var(--text-secondary)]">
+          <X aria-hidden="true" className="size-5" />
+        </button>
+      </header>
+      <div className="min-h-0 overflow-y-auto overscroll-contain px-5 pt-2 pb-6">
+        {children}
       </div>
     </dialog>
   );
@@ -172,6 +174,9 @@ export function AudioPlayer({
   preferences,
   expanded: controlledExpanded,
   onExpandedChange,
+  onRead,
+  expandedNavigation,
+  onPassageCheckpoint,
   onPlaybackStateChange,
   queue = [],
   onAddToQueue,
@@ -462,7 +467,9 @@ export function AudioPlayer({
     const timestamp = observedPosition.current.timestamp > latestChangeAt.current
       ? observedPosition.current.timestamp
       : Math.max(Date.now(), latestChangeAt.current + 1);
+    const moved = time !== lastReportedPosition.current && observedPosition.current.timestamp > 0;
     observedPosition.current = { time, timestamp };
+    if (moved) onPassageCheckpoint?.(time, timestamp);
     lastReportedPosition.current = time;
     latestChangeAt.current = timestamp;
     return {
@@ -510,7 +517,11 @@ export function AudioPlayer({
   }
 
   function captureLatestPosition(audio = audioRef.current) {
-    if (isPlaying.current && audio && activeTrack && pendingSeekRef.current === null) {
+    if (native) {
+      const state = readAndroidPlayback();
+      if (state?.itemId === session.libraryItemId && Number.isFinite(state.position) &&
+          (!iosListener || state.session?.sessionId === session.sessionId)) observePosition(state.position);
+    } else if (isPlaying.current && audio && activeTrack && pendingSeekRef.current === null) {
       observePosition(activeTrack.startOffset + audio.currentTime);
     }
     return observedPosition.current;
@@ -594,6 +605,7 @@ export function AudioPlayer({
   useImperativeHandle(ref, () => ({
     resume: () => void resume(),
     close: closePlayback,
+    passagePosition: captureLatestPosition,
     applyPosition: (libraryItemId, currentTime, rejectedAt) => {
       if (libraryItemId !== session.libraryItemId || observedPosition.current.timestamp > rejectedAt) return;
       lastReportedPosition.current = currentTime;
@@ -640,7 +652,9 @@ export function AudioPlayer({
         return;
       }
       if (iosListener) iosListener.openSession(session, shouldPlay, Boolean(canAutoplay && shouldPlay));
-      else native.openBook(session.libraryItemId, session.title, shouldPlay, !session.sessionId.startsWith('offline-'),
+      else if (session.passageTime !== undefined && window.AudioStreamAndroid?.openSession) {
+        window.AudioStreamAndroid.openSession(JSON.stringify(session), shouldPlay, !session.sessionId.startsWith('offline-'));
+      } else native.openBook(session.libraryItemId, session.title, shouldPlay, !session.sessionId.startsWith('offline-'),
         canAutoplay && shouldPlay ? JSON.stringify(session) : '');
       native.control(session.libraryItemId, 'speed', speed);
       return;
@@ -820,6 +834,7 @@ export function AudioPlayer({
     if (!native || state.itemId !== session.libraryItemId) return;
     if (iosListener && state.session?.sessionId !== session.sessionId) return;
     setPlaybackError(state.error);
+    if (Number.isFinite(state.position)) observePosition(state.position);
     setGlobalTime(state.position);
     setPlaying(state.playing);
     if (state.autoplayBlocked || (state.error && !state.started)) {
@@ -1132,7 +1147,7 @@ export function AudioPlayer({
           role="dialog"
           aria-modal="true"
           aria-label="Now Playing"
-          className="fixed inset-0 z-50 bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden"
+          className={`fixed inset-0 z-50 bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pt-[env(safe-area-inset-top)] overflow-hidden ${expandedNavigation ? '' : 'pb-[env(safe-area-inset-bottom)]'}`}
           style={{ '--player-accent': ambient.primary } as CSSProperties}
         >
           <div
@@ -1165,6 +1180,12 @@ export function AudioPlayer({
               >
                 <X aria-hidden="true" className="size-5" />
               </button>
+              {onRead && (
+                <button type="button" aria-label="Read ebook" onClick={onRead} disabled={controlsLocked}
+                  className="grid size-12 shrink-0 place-items-center rounded-xl text-[var(--text-secondary)] disabled:opacity-50">
+                  <BookOpen className="size-5" />
+                </button>
+              )}
               {onDownload && (
                 <button
                   type="button"
@@ -1449,7 +1470,7 @@ export function AudioPlayer({
                 <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
                   Chapters ({session.chapters.length})
                 </h3>
-                {session.chapters.map((ch) => {
+                {session.chapters.map((ch, index) => {
                   const isCurrent = activeChapter?.id === ch.id;
                   return (
                     <button
@@ -1476,8 +1497,8 @@ export function AudioPlayer({
                           : undefined
                       }
                     >
-                      <span className="text-sm font-medium truncate">
-                        {ch.title}
+                      <span className="min-w-0 break-words text-sm font-medium">
+                        {ch.title?.trim() || `Chapter ${index + 1}`}
                       </span>
                       <span className="text-xs text-[var(--text-secondary)] shrink-0 tabular-nums">
                         {formatTimestamp(Math.max(0, ch.end - ch.start))}
@@ -1868,11 +1889,9 @@ export function AudioPlayer({
                   <span>Chapters</span>
                 </button>
               </div>
-              <details className="text-xs text-[var(--text-secondary)]"><summary>Player options</summary>
-                <ReportProblem key={session.libraryItemId} title={session.title} recording={session.libraryItemId} position={globalTime}/>
-              </details>
             </div>
           </div>
+          {expandedNavigation}
         </div>
       )}
     </>

@@ -6,6 +6,7 @@ Set up the published **AudioStream Web v0.3.1**, sign in, and play a book from y
 - [Choose a Docker network and enable HTTPS](networking.md)
 - [Add an audiobook source and verify Import & Play](add-an-audiobook-source.md)
 - [Listen, browse, and download books](listening.md)
+- [Set up the ebook reader and passage sync on a source build](ereader.md)
 - [Configure, back up, and troubleshoot your installation](operations.md)
 - [Verify the unified audiobook release](release-validation.md)
 

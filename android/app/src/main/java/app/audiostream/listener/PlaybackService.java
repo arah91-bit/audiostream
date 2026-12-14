@@ -200,7 +200,16 @@ public final class PlaybackService extends Service {
 
     void open(ListenerLibrary selected, String item, String title, boolean connected, boolean autoPlay,
               JSONObject acquisitionSession) {
-        if (acquisitionSession == null && belongsTo(selected) && item.equals(this.item)
+        open(selected, item, title, connected, autoPlay, acquisitionSession, null);
+    }
+
+    void openPassage(ListenerLibrary selected, ReaderPassage passage, boolean connected, boolean autoPlay) {
+        open(selected, passage.item(), passage.title(), connected, autoPlay, null, passage);
+    }
+
+    private void open(ListenerLibrary selected, String item, String title, boolean connected, boolean autoPlay,
+                      JSONObject acquisitionSession, ReaderPassage passage) {
+        if (passage == null && acquisitionSession == null && belongsTo(selected) && item.equals(this.item)
                 && error == null && (connected || local)) {
             if (connected) refreshProgress(selected);
             if (autoPlay) resume();
@@ -213,7 +222,8 @@ public final class PlaybackService extends Service {
         this.title = title;
         online = connected;
         playWhenReady = autoPlay;
-        pendingAutoplay = acquisitionSession != null;
+        pendingAutoplay = acquisitionSession != null || (passage != null && autoPlay);
+        if (passage != null) requestedPosition = passage.time();
         loading = true;
         try {
             startService(new Intent(this, PlaybackService.class));
@@ -226,10 +236,13 @@ public final class PlaybackService extends Service {
         int request = opening;
         requests.execute(() -> {
             try {
-                JSONObject downloaded = selected.localSession(item);
+                JSONObject downloaded = passage == null || passage.local() ? selected.localSession(item) : null;
                 JSONObject next = connected && acquisitionSession != null ? acquisitionSession : downloaded;
                 String winner = null;
-                if (connected) {
+                if (passage != null) {
+                    // The reader already opened the session. A second /play would restore stale progress.
+                    next = passage.playbackSession(downloaded);
+                } else if (connected) {
                     try {
                         String pending = selected.progress.pendingPosition(item);
                         winner = selected.progress.flush(item);
@@ -248,11 +261,15 @@ public final class PlaybackService extends Service {
                     }
                 }
                 if (next == null) throw new IOException("Download this audiobook to play offline.");
-                boolean offline = next == downloaded;
+                boolean offline = passage == null ? next == downloaded : passage.local();
                 JSONObject opened = next;
                 String reconciled = winner;
                 clock.post(() -> {
                     if (request != opening) return;
+                    if (selected.client.generation() != selected.generation) {
+                        stopPlayback();
+                        return;
+                    }
                     session = opened;
                     local = offline;
                     this.title = opened.optString("title", title);
@@ -269,6 +286,11 @@ public final class PlaybackService extends Service {
                         });
                     });
                     double position = opened.optDouble("currentTime", 0);
+                    if (passage != null) {
+                        // Honor zero too. Record this like a user seek before starting output.
+                        loadTrack(position, true);
+                        return;
+                    }
                     try {
                         // A reconnect or seek can change the journal before the opening reaches the player.
                         String saved = offline ? selected.progress.localPosition(item) : selected.progress.pendingPosition(item);

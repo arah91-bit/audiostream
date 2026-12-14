@@ -18,10 +18,10 @@ export function MissingRecordingRequest({ query, onSaved }: { query: string; onS
     setSaving(true);
     setError('');
     try {
-      const { request, item } = await api.requestRecording({ query, title, author, performance });
+      const { item } = await api.requestRecording({ query, title, author, performance });
       onSaved(item);
       setOpen(false);
-      setStatus(request.deliveryStatus === 'delivered' ? 'Saved. The admin has been notified.' : 'Saved for admin attention.');
+      setStatus('Added to the automatic download queue.');
     } catch {
       setError('AudioStream could not save your request. Try again.');
     } finally {

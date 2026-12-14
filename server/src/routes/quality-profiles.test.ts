@@ -112,7 +112,7 @@ it.each([
       expect(result.json().job).toMatchObject({
         asins,
         status: 'failed',
-        message: expect.stringContaining('missing Part 2 of 3'),
+        queuedForDownload: true,
       });
     });
     expect(submit).not.toHaveBeenCalled();

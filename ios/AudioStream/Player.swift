@@ -107,11 +107,13 @@ final class Player {
             }
             return
         }
-        if session?["sessionId"] as? String == manifest["sessionId"] as? String && itemID == id { return }
+        let passage = acquisition ? nil : ProgressJournal.passageTime(manifest["passageTime"], duration: duration)
+        if passage == nil && session?["sessionId"] as? String == manifest["sessionId"] as? String && itemID == id { return }
         stop()
         acquisitionAutoplayPending = acquisition
         itemID = id
         session = manifest
+        session?.removeValue(forKey: "passageTime")
         self.tracks = tracks
         self.duration = duration
         let serverPosition = manifest["currentTime"] as? Double ?? 0
@@ -137,7 +139,10 @@ final class Player {
                 self.updateNowPlaying()
             }
         }
-        seek(lastJournalPosition)
+        // An explicit reader handoff acts like a seek, including a rewind to zero.
+        // Checkpoint it so an older pending sync cannot move us back on reconnect.
+        seek(passage ?? lastJournalPosition)
+        if let passage, position == passage, failure == nil { checkpoint() }
     }
 
     func control(item: String, command: String, value: Double) {

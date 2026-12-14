@@ -173,13 +173,18 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
             }
             return (200, String(decoding: try JSONSerialization.data(withJSONObject: json), as: UTF8.self))
         }
+        let reader = ReaderEndpoint(method: method, path: path)
         guard ["GET", "PUT", "POST", "DELETE", "PATCH"].contains(method),
-              Self.allowed(path), (!path.hasPrefix("/api/auth/") || (method == "GET" && path == "/api/auth/me")) else {
+              Self.allowed(path) || reader == .json,
+              !path.hasPrefix("/api/auth/") || (method == "GET" && path == "/api/auth/me") else {
             return (403, "{}")
         }
         let body: Data? = method == "GET" ? nil : Data((payload.isEmpty ? "{}" : payload).utf8)
         let (data, response) = try await client.data(method, path, body: body, listener: listener)
         try Task.checkCancellation()
+        if let reader, !reader.accepts(status: response.statusCode, mime: response.mimeType) {
+            return ((400...599).contains(response.statusCode) ? response.statusCode : 502, "{}")
+        }
         if path == "/api/auth/me", response.statusCode == 200,
            let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
            let user = result["user"] as? [String: Any], !validateIdentity(user) {
@@ -216,17 +221,27 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
     }
 
     private func serve(_ task: WKURLSchemeTask) async throws {
-        guard !closed, let url = task.request.url, url.host == origin.host,
+        guard !closed, let url = task.request.url, url.scheme == Self.scheme, url.host == origin.host,
+              url.user == nil, url.password == nil, url.port == nil,
               task.request.httpMethod == "GET", let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw ListenerError("Invalid listener URL")
         }
         let path = components.percentEncodedPath
         if path.hasPrefix("/api/") {
+            let endpoint = path + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
+            if let reader = ReaderEndpoint(method: "GET", path: endpoint), reader != .json {
+                let source = task.request.value(forHTTPHeaderField: "Origin")
+                guard components.fragment == nil,
+                      source == nil || source == "null" || source == String(origin.absoluteString.dropLast()) else {
+                    throw ListenerError("Invalid reader origin")
+                }
+                try await serveReader(task, url: url, endpoint: endpoint, reader: reader)
+                return
+            }
             let isEvent = path.hasPrefix("/api/jobs/") && path.hasSuffix("/events")
             guard isEvent || path.hasPrefix("/api/covers/") else {
                 throw ListenerError("Unknown listener asset")
             }
-            let endpoint = path + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
             if isEvent {
                 let (bytes, response) = try await client.bytes(endpoint, listener: listener)
                 try Task.checkCancellation()
@@ -260,9 +275,37 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         let asset = directory.appendingPathComponent(file)
         let data = try Data(contentsOf: asset)
         let ext = asset.pathExtension
-        let mime = ext == "js" ? "text/javascript" : UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+        let mime = ["js", "mjs"].contains(ext) ? "text/javascript" : UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
         respond(task, url: url, status: 200, headers: ["Content-Type": mime, "Content-Security-Policy": Self.policy])
         task.didReceive(data)
+    }
+
+    private func serveReader(_ task: WKURLSchemeTask, url: URL, endpoint: String, reader: ReaderEndpoint) async throws {
+        var mime = ""
+        var expected: Int64 = -1
+        var received = 0
+        try await client.transfer(endpoint, listener: listener, response: { response in
+            try Task.checkCancellation()
+            expected = response.expectedContentLength
+            guard let type = response.mimeType, reader.accepts(status: response.statusCode, mime: type),
+                  expected != 0, expected <= Int64(reader.binaryLimit) else {
+                throw ListenerError("Invalid reader asset response")
+            }
+            mime = type
+        }, chunk: { data in
+            try Task.checkCancellation()
+            guard received + data.count <= reader.binaryLimit else { throw ListenerError("Reader asset too large") }
+            // ServerClient emits 256 KiB blocks and a final partial block.
+            if received == 0 {
+                guard ReaderEndpoint.validPrefix(data, mime: mime) else { throw ListenerError("Invalid reader asset") }
+                respond(task, url: url, status: 200, headers: [
+                    "Content-Type": mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"
+                ])
+            }
+            received += data.count
+            task.didReceive(data)
+        })
+        guard received > 0, expected < 0 || received == expected else { throw ListenerError("Incomplete reader asset") }
     }
 
     private func respond(_ task: WKURLSchemeTask, url: URL, status: Int, headers: [String: String]) {

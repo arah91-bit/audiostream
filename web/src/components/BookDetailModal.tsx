@@ -1,3 +1,5 @@
+import { ebookStatus } from '../ebookStatus';
+import type { EbookImport } from '@audiostream/shared';
 import { ReportProblem } from './Reports';
 import { CatalogAttribution } from './CatalogAttribution';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -6,6 +8,7 @@ import {
   Bookmark,
   Check,
   CheckCircle2,
+  Clock,
   Download,
   ListPlus,
   Loader2,
@@ -55,6 +58,8 @@ interface Props {
   onGrabEdition: (title: string, edition: Edition, explicit?: boolean) => void;
   onSelectEdition?: () => void;
   onImportAndSave?: (title: string, edition: Edition) => void;
+  onImportAndRead?: (title: string, edition: Edition) => void;
+  ebook?: EbookImport;
   onSelectAuthor?: (authorName: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
   onSelectNarrator?: (narratorName: string) => void;
@@ -88,6 +93,8 @@ export function BookDetailModal({
   onGrabEdition,
   onSelectEdition,
   onImportAndSave,
+  onImportAndRead,
+  ebook,
   onSelectAuthor,
   onSelectSeries,
   onSelectNarrator,
@@ -384,6 +391,9 @@ export function BookDetailModal({
               <p className="text-sm text-[var(--text-secondary)]">Import is unavailable for this recording.</p>
             )}
 
+            {ebook && ebook.status !== 'ready' && (
+              <p role="status" className="text-xs text-[var(--text-secondary)]">{ebookStatus(ebook)}</p>
+            )}
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
@@ -418,15 +428,21 @@ export function BookDetailModal({
                 />
                 {isSaved ? 'Saved' : 'Save'}
               </button>
-              {!resolvedItemId && (
+              {(ebook || resolvedItemId || (canImport && selected.primaryAsin)) && onImportAndRead && (
                 <button
                   type="button"
-                  onClick={() => onImportAndSave?.(book.title, selected)}
-                  disabled={!onImportAndSave || !canImport || isGrabbingThis}
+                  onClick={() => onImportAndRead(book.title, selected)}
                   className="flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40"
                 >
                   <Download className="w-4 h-4" />
-                  Import &amp; Save
+                  {ebook?.status === 'ready' ? 'Read' : ebook && ebook.status !== 'searching' ? 'Retry ebook' : 'Import & Read'}
+                </button>
+              )}
+              {!resolvedItemId && onImportAndSave && (
+                <button type="button" disabled={!canImport || isGrabbingThis}
+                  onClick={() => onImportAndSave(book.title, selected)}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2.5 text-xs font-semibold disabled:opacity-50">
+                  <Download className="size-4" /> Import &amp; Save
                 </button>
               )}
               {resolvedItemId && (
@@ -508,7 +524,14 @@ export function BookDetailModal({
               </p>
             )}
 
-            {isFailedThis && (
+            {isFailedThis && activeGrab.queuedForDownload && (
+              <div role="status" className="mt-3 flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] p-3 text-xs text-[var(--text-primary)]">
+                <Clock className="h-4 w-4 shrink-0" />
+                <p>{activeGrab.message}</p>
+              </div>
+            )}
+
+            {isFailedThis && !activeGrab.queuedForDownload && (
               <div className="mt-3 rounded-xl bg-red-500/10 border border-red-500/30 p-3 flex items-start gap-2.5 text-xs text-red-300">
                 <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                 <div>

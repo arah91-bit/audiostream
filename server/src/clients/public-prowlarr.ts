@@ -51,6 +51,7 @@ export function validatePublicProwlarr(settings: Settings): void {
 export const firstPassSeeders = 10;
 
 export interface PublicRelease {
+  size?: number;
   seeders?: number;
   title: string;
   hash: string;
@@ -104,11 +105,11 @@ export class PublicProwlarr {
     }
   }
 
-  async search(query: string, permitted = (_id: number) => true): Promise<{ releases: PublicRelease[]; hasRejectedRows: boolean }> {
+  async search(query: string, permitted = (_id: number) => true, category: 3030 | 7020 = audiobookCategory): Promise<{ releases: PublicRelease[]; hasRejectedRows: boolean }> {
     const allowed = this.ids.filter(permitted);
     if (!allowed.length) return { releases: [], hasRejectedRows: false };
     await this.verifyApprovedIndexers(allowed);
-    const params = new URLSearchParams({ query, type: 'search', categories: String(audiobookCategory) });
+    const params = new URLSearchParams({ query, type: 'search', categories: String(category) });
     for (const id of allowed) params.append('indexerIds', String(id));
     const raw = await this.request(`api/v1/search?${params}`, 90_000);
     if (!Array.isArray(raw)) throw new Error('Public Prowlarr returned invalid releases.');
@@ -121,11 +122,11 @@ export class PublicProwlarr {
         hasRejectedRows = true;
         return [];
       }
-      if (!Array.isArray(row.categories) || !row.categories.some((category) => isObject(category) &&
-            category.id === audiobookCategory) || typeof row.title !== 'string' || row.title.length > 512 ||
+      if (!Array.isArray(row.categories) || !row.categories.some((entry) => isObject(entry) &&
+            entry.id === category) || typeof row.title !== 'string' || row.title.length > 512 ||
           typeof row.infoHash !== 'string' || !/^[a-f0-9]{40}$/i.test(row.infoHash)) return [];
       const seeders = typeof row.seeders === 'number' && Number.isSafeInteger(row.seeders) && row.seeders >= 0 ? row.seeders : undefined;
-      return [{ seeders, title: row.title, hash: row.infoHash.toLowerCase(), indexerId: row.indexerId }];
+      return [{ ...(category === 7020 && typeof row.size === 'number' && { size: row.size }), seeders, title: row.title, hash: row.infoHash.toLowerCase(), indexerId: row.indexerId }];
     });
     return { releases, hasRejectedRows };
   }

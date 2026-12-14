@@ -1,0 +1,16 @@
+services:
+  audiostream:
+    image: audiostream:local
+    build: .
+    environment:
+      - EBOOK_CATALOGS
+      - EBOOK_GUTENBERG
+      - EBOOK_ANNA_URL
+      - EBOOK_ANNA_KEY
+      - EBOOK_ANNA_INDEX
+      - EBOOK_ANNA_OPDS
+      - EBOOK_ANNA_MEMBER_DELIVERY
+      - EBOOK_ANNA_DOWNLOAD_ORIGINS
+      - EBOOK_MOBILISM_OPDS
+      - EBOOK_MOBILISM_DOWNLOAD_ORIGINS
+      - AUDIOSTREAM_DOWNLOAD_MOUNT

@@ -48,14 +48,14 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
       if (typeof unfinished?.intent === 'string') {
         const intent: PlaybackIntent = JSON.parse(unfinished.intent);
         if (position && matchesChange(position, intent) && matchesReceipt(position, intent)) {
-          save.run(user.id, libraryItemId, intent.changedAt, version(position));
+          save.run(user.id, libraryItemId, intent.changedAt, playbackPositionVersion(position));
         }
         removeIntent.run(user.id, libraryItemId);
       }
       const previous = read.get(user.id, libraryItemId);
       // ABS can timestamp writes on receipt. Use the listening timestamp while
       // the upstream version still matches our accepted change.
-      const previousAt = position && previous?.upstream_version === version(position)
+      const previousAt = position && previous?.upstream_version === playbackPositionVersion(position)
         ? Number(previous.changed_at)
         : position?.lastUpdate ?? 0;
       if (position && changedAt <= previousAt) {
@@ -63,7 +63,7 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
       }
       const intent: PlaybackIntent = {
         changedAt,
-        before: position ? version(position) : null,
+        before: position ? playbackPositionVersion(position) : null,
         expected: { currentTime: expected.currentTime, isFinished: expected.isFinished },
         sentAt: Date.now(),
       };
@@ -77,7 +77,7 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
       const updated = await abs.getItemProgress(absToken, libraryItemId);
       if (!updated) throw new Error('Audiobookshelf did not return the updated position');
       const accepted = matchesChange(updated, intent) && matchesReceipt(updated, intent);
-      if (accepted) save.run(user.id, libraryItemId, changedAt, version(updated));
+      if (accepted) save.run(user.id, libraryItemId, changedAt, playbackPositionVersion(updated));
       removeIntent.run(user.id, libraryItemId);
       return { applied: accepted, position: updated, changedAt: accepted ? changedAt : updated.lastUpdate };
     });
@@ -90,12 +90,12 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
   };
 }
 
-function version(position: AbsUserProgress) {
+export function playbackPositionVersion(position: AbsUserProgress) {
   return JSON.stringify([position.lastUpdate, position.currentTime, position.isFinished]);
 }
 
 function matchesChange(position: AbsUserProgress, intent: PlaybackIntent): boolean {
-  return version(position) !== intent.before &&
+  return playbackPositionVersion(position) !== intent.before &&
     (intent.expected.currentTime === undefined || position.currentTime === intent.expected.currentTime) &&
     (intent.expected.isFinished === undefined || position.isFinished === intent.expected.isFinished);
 }

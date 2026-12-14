@@ -52,11 +52,57 @@ struct OfflineSupportTests {
             }
         }
         let client = ServerClient(server)
+        checkReader()
         try await checkDownload(client, other: ServerClient(other))
         try await checkWeakValidator(client)
         await checkJournal(client, other: ServerClient(other))
         await checkRewindAfterReconnect(client)
         try await checkListeningAfterReconnect(client)
+    }
+
+    private static func checkReader() {
+        for (method, path) in [
+            ("GET", "/api/ebooks"), ("POST", "/api/ebooks"),
+            ("GET", "/api/ebooks/attached?itemId=book"),
+            ("GET", "/api/ebooks/chapters?id=abs%3A%3Abook%2Fvolume"),
+            ("POST", "/api/ebooks/retry?id=book"), ("POST", "/api/passages/checkpoint"),
+            ("POST", "/api/passages/resolve")
+        ] {
+            precondition(ReaderEndpoint(method: method, path: path) == .json)
+        }
+        let image = "/api/ebooks/image?id=abs%3Abook&chapter=0&index=12"
+        precondition(ReaderEndpoint(method: "GET", path: image) == .image)
+        precondition(ReaderEndpoint(method: "GET", path: "/api/ebooks/file?id=a") == .pdf)
+        for (method, path) in [
+            ("DELETE", "/api/ebooks"), ("GET", "/api/ebooks/owner"),
+            ("GET", "/api/passages/resolve"), ("POST", "/api/passages/other"),
+            ("POST", image), ("GET", image + "&index=1"), ("GET", image + "0000"),
+            ("GET", image + "#bad"), ("GET", image + "&url=other"), ("GET", image + "x"),
+            ("GET", "/api/ebooks/file?id="), ("POST", "/api/ebooks/file?id=a"),
+            ("GET", "/api/ebooks/file?id=a&id=b"), ("GET", "/api/ebooks/../admin?id=a"),
+            ("GET", "https://other.example/api/ebooks/file?id=a")
+        ] {
+            precondition(ReaderEndpoint(method: method, path: path) == nil)
+        }
+        precondition(ReaderEndpoint.json.accepts(status: 202, mime: "application/json"))
+        precondition(ReaderEndpoint.json.accepts(status: 401, mime: "application/json"))
+        precondition(!ReaderEndpoint.json.accepts(status: 200, mime: "text/html"))
+        precondition(ReaderEndpoint.pdf.accepts(status: 200, mime: "application/pdf"))
+        precondition(!ReaderEndpoint.pdf.accepts(status: 206, mime: "application/pdf"))
+        precondition(!ReaderEndpoint.pdf.accepts(status: 200, mime: "application/epub+zip"))
+        precondition(ReaderEndpoint.image.accepts(status: 200, mime: "image/jpeg"))
+        precondition(!ReaderEndpoint.image.accepts(status: 404, mime: "image/jpeg"))
+        precondition(!ReaderEndpoint.image.accepts(status: 200, mime: "image/svg+xml"))
+        precondition(ReaderEndpoint.validPrefix(Data("%PDF-1.4".utf8), mime: "application/pdf"))
+        precondition(ReaderEndpoint.validPrefix(Data("RIFF1234WEBP".utf8), mime: "image/webp"))
+        precondition(!ReaderEndpoint.validPrefix(Data("<html>".utf8), mime: "application/pdf"))
+        precondition(!ReaderEndpoint.validPrefix(Data("<svg>".utf8), mime: "image/png"))
+
+        precondition(ProgressJournal.passageTime(0, duration: 100) == 0)
+        precondition(ProgressJournal.passageTime(12.5, duration: 100) == 12.5)
+        for value: Any in [false, true, NSNull(), "12", -1, 101, Double.infinity, Double.nan] {
+            precondition(ProgressJournal.passageTime(value, duration: 100) == nil)
+        }
     }
 
     private static func checkDownload(_ client: ServerClient, other: ServerClient) async throws {
@@ -94,7 +140,10 @@ struct OfflineSupportTests {
         } catch is ListenerError {}
         precondition(restored.manifest("book") == nil)
         invalid = false
-        _ = try await restored.save(session)
+        var handoff = session
+        handoff["passageTime"] = 0
+        _ = try await restored.save(handoff)
+        precondition(restored.manifest("book")?["passageTime"] == nil)
         let completed = restored.localTrack("book", index: 0, pathExtension: "m4b")!
         let written = try Data(contentsOf: completed)
         precondition(written == prefix + suffix)

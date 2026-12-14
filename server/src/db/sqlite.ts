@@ -63,6 +63,49 @@ export function openDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY (user_id, item_id)
     );
 
+    CREATE TABLE IF NOT EXISTS ebook_assets (
+      revision TEXT PRIMARY KEY,
+      format TEXT NOT NULL,
+      bytes BLOB NOT NULL,
+      chapters_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ebook_imports (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      book_json TEXT NOT NULL,
+      edition_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      source TEXT,
+      revision TEXT REFERENCES ebook_assets(revision),
+      attached_item_id TEXT,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, book_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS attached_ebooks (
+      item_id TEXT PRIMARY KEY,
+      revision TEXT NOT NULL REFERENCES ebook_assets(revision)
+    );
+
+    CREATE TABLE IF NOT EXISTS passage_maps (
+      item_id TEXT NOT NULL,
+      ebook_revision TEXT NOT NULL,
+      audio_revision TEXT NOT NULL,
+      anchors_json TEXT NOT NULL,
+      PRIMARY KEY (item_id, ebook_revision, audio_revision)
+    );
+
+    CREATE TABLE IF NOT EXISTS passage_positions (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      ebook_revision TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      value REAL NOT NULL,
+      changed_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, book_id, ebook_revision)
+    );
+
     CREATE TABLE IF NOT EXISTS user_preferences (
       user_id TEXT PRIMARY KEY,
       theme TEXT NOT NULL DEFAULT 'dark',
@@ -197,6 +240,12 @@ export function openDatabase(dbPath: string): DatabaseSync {
       library_item_id TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS recording_request_schedule (
+      request_id TEXT PRIMARY KEY REFERENCES recording_requests(id),
+      release_at INTEGER,
+      next_attempt_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS recording_request_retry_targets (
       request_id TEXT PRIMARY KEY REFERENCES recording_requests(id),
       library_item_id TEXT NOT NULL
@@ -249,5 +298,24 @@ export function openDatabase(dbPath: string): DatabaseSync {
     db.exec(`CREATE TRIGGER IF NOT EXISTS history_on_${trigger} AFTER ${operation} ON saved_books
       BEGIN INSERT OR IGNORE INTO acquisition_history ${select} AND user_id=NEW.user_id AND book_id=NEW.book_id; END`);
   }
+  ensureEbookVolumes(db);
   return db;
+}
+
+export function ensureEbookVolumes(db: DatabaseSync) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ebook_volumes (
+      user_id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      parent_id TEXT NOT NULL,
+      ordinal INTEGER NOT NULL,
+      total INTEGER NOT NULL,
+      start_seconds REAL NOT NULL,
+      end_seconds REAL NOT NULL,
+      PRIMARY KEY(user_id, book_id),
+      UNIQUE(user_id, parent_id, ordinal),
+      FOREIGN KEY(user_id, book_id) REFERENCES ebook_imports(user_id, book_id) ON DELETE CASCADE,
+      CHECK (ordinal > 0 AND total >= ordinal AND end_seconds > start_seconds AND start_seconds >= 0)
+    );
+  `);
 }

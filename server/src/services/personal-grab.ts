@@ -37,7 +37,7 @@ export class NoCompatiblePersonalRelease extends Error {}
 export interface PersonalDownloader {
   find(tag: string): Promise<string | null>;
   add(tag: string, payload: string | Uint8Array<ArrayBuffer>): Promise<string | void>;
-  inspect(id: string): Promise<{ progress: number; files?: StagedAudioFile[] } | null>;
+  inspect(id: string): Promise<{ progress: number; storage?: string; files?: StagedAudioFile[] } | null>;
 }
 
 export interface PersonalDownloadRoute {
@@ -149,7 +149,7 @@ export class PersonalGrab {
       try {
         const remoteId = await downloader.find(marker);
         if (!remoteId) continue;
-        const files = (await downloader.inspect(remoteId))?.files;
+        const files = (await withLibraryStorage(this.stop.signal, update, () => downloader.inspect(remoteId)))?.files;
         if (!files?.length) continue;
         const item = await this.publishers.get(route.protocol)!.acquire(id, async () =>
           ({ ...recording, verifyNarrators: true, files }), update);
@@ -253,7 +253,7 @@ export class PersonalGrab {
         WHERE job_id = ? AND scope = ?`).run(protocol, routeScope, fingerprint(selectedRelease), Number(preferred?.verifyNarrators), id, scope);
     }
 
-    await checkLocalImportMounts(config);
+    await withLibraryStorage(signal, update, () => checkLocalImportMounts(config));
     const markerFields = [id, scope, routeScope];
     if (rejected.size) markerFields.push(selectedRelease ? fingerprint(selectedRelease) : stored.release!);
     const marker = 'audiostream-' + digest(JSON.stringify(markerFields)).slice(0, 32);
@@ -273,11 +273,14 @@ export class PersonalGrab {
       return payload;
     };
 
+    // The publisher may reopen the plan after a failed stream. Keep the
+    // downloader's confirmed ID even if its tag lookup is briefly empty.
+    let confirmedId = stored.remote_id;
     return publisher.acquire(id, async () => {
       const remember = (remoteId: string) => this.db.prepare(
         'UPDATE personal_grabs SET remote_id = ? WHERE job_id = ? AND scope = ?',
       ).run(remoteId, id, scope);
-      let remoteId = stored.remote_id ?? await downloader.find(marker);
+      let remoteId = confirmedId ?? await downloader.find(marker);
       if (!remoteId) {
         const payload = await getPayload();
         signal.throwIfAborted();
@@ -299,6 +302,7 @@ export class PersonalGrab {
         if (!remoteId) throw new AcquisitionError('The local downloader did not register the selected recording.');
       }
       remember(remoteId);
+      confirmedId = remoteId;
       const deadline = Date.now() + 24 * 60 * 60_000;
       while (Date.now() < deadline) {
         signal.throwIfAborted();

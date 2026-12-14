@@ -11,6 +11,8 @@ interface BottomNavProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   hasSession: boolean;
+  persistentPlayerTab?: boolean;
+  expanded?: boolean;
   onOpenNowPlaying: () => void;
 }
 
@@ -18,37 +20,39 @@ export function BottomNav({
   activeTab,
   onSelectTab,
   hasSession,
+  persistentPlayerTab = false,
+  expanded = false,
   onOpenNowPlaying,
 }: BottomNavProps) {
   return (
     <nav
       aria-label="Primary"
-      className="fixed bottom-0 inset-x-0 z-30 pb-[env(safe-area-inset-bottom)] border-t border-[var(--border-subtle)] bg-[var(--bg-nav)] backdrop-blur-xl"
+      className={`${expanded ? 'relative shrink-0 z-10' : 'fixed bottom-0 inset-x-0 z-30'} pb-[env(safe-area-inset-bottom)] border-t border-[var(--border-subtle)] bg-[var(--bg-nav)] backdrop-blur-xl`}
     >
-      <div className={`mx-auto grid h-16 max-w-lg items-center px-2 ${hasSession ? 'grid-cols-3' : 'grid-cols-4'}`}>
+      <div className={`mx-auto grid h-16 max-w-lg items-center px-2 ${hasSession && !persistentPlayerTab ? 'grid-cols-3' : 'grid-cols-4'}`}>
         <NavButton
           label="Home"
-          active={activeTab === 'home'}
+          active={!expanded && activeTab === 'home'}
           onClick={() => onSelectTab('home')}
           icon={<Home className="size-5" />}
         />
         <NavButton
           label="Browse"
-          active={activeTab === 'browse'}
+          active={!expanded && activeTab === 'browse'}
           onClick={() => onSelectTab('browse')}
           icon={<Compass className="size-5" />}
         />
-        {!hasSession && (
+        {(!hasSession || persistentPlayerTab) && (
           <NavButton
             label="Now Playing"
-            active={false}
+            active={expanded}
             onClick={onOpenNowPlaying}
             icon={<Headphones className="size-5" />}
           />
         )}
         <NavButton
           label="Settings"
-          active={activeTab === 'settings' || activeTab === 'saved'}
+          active={!expanded && (activeTab === 'settings' || activeTab === 'saved')}
           onClick={() => onSelectTab('settings')}
           icon={<Settings className="size-5" />}
         />

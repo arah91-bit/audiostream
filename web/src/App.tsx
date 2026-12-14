@@ -1,3 +1,4 @@
+import { EbookReader } from './components/EbookReader';
 import { isWorkRecording } from '@audiostream/shared';
 import { isListenerVisible, subscribeAndroidForeground, nativeListener, fetchForListener, readAndroidIdentity, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from './androidListener';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -26,6 +27,8 @@ import {
   CatalogCollectionType,
   CatalogSortOption,
   Edition,
+  EbookImport,
+  PassagePosition,
   GrabJob,
   HomeFeed,
   LibraryItem,
@@ -98,6 +101,14 @@ function appendUniqueBooks(
   const seen = new Set(base.map((b) => b.id));
   const additions = next.filter((b) => !seen.has(b.id));
   return additions.length > 0 ? [...base, ...additions] : base;
+}
+
+// Each volume covers a range on the full recording's timeline. At a
+// shared boundary the opening word belongs to the following volume.
+function coversTime(item: EbookImport, time: number | null | undefined) {
+  const v = item.volume;
+  return !v || (time != null && Number.isFinite(time) && v.start >= 0 && v.end > v.start &&
+    time >= v.start && (time < v.end || (v.number === v.total && time === v.end)));
 }
 
 function libraryItemToCatalogBook(item: LibraryItem): CatalogBook {
@@ -274,6 +285,8 @@ interface PlaybackOptions {
   expandPlayer?: boolean;
   autoPlay?: boolean;
   preferDownload?: boolean;
+  resumeTime?: number;
+  passageGuard?: () => boolean;
   acquisition?: { book: CatalogBook; job: GrabJob; intent: GrabIntent; canAutoplay: () => boolean };
 }
 
@@ -332,7 +345,23 @@ function ListenerApp({
     launcher?: HTMLButtonElement;
   } | null>(null);
   const selectedBook = bookDetail?.book ?? null;
+  const [ebooks, setEbooks] = useState<EbookImport[]>([]);
+  // Older servers have no reader API. Packaged apps wait for a successful
+  // capability response before offering ebook actions.
+  const [webReaderEnabled, setWebReaderEnabled] = useState(!nativeListener);
+  const readerControls = useRef<{ dismiss: () => boolean }>(null);
+  const [readerFullscreen, setReaderFullscreen] = useState(false);
+  const [attachment, setAttachment] = useState<EbookImport | null>(null);
+  const [reading, setReading] = useState<{ item: EbookImport; word?: number; syncing: boolean } | null>(null);
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
+  const passageRequest = useRef(0);
+  const ebookIntent = useRef<string | null>(null);
+  const latestText = useRef<PassagePosition | undefined>(undefined);
+  const lastTextUpload = useRef(0);
   function setSelectedBook(book: CatalogBook | null, launcher?: HTMLButtonElement) {
+    ebookIntent.current = null;
+    passageRequest.current++;
     cancelGrabAutoplay();
     setBookDetail(book ? { initialBookId: book.id, book, launcher } : null);
   }
@@ -355,6 +384,7 @@ function ListenerApp({
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const readerAvailable = webReaderEnabled && (!nativeListener || (isOnline && !needsSignIn));
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [catalogView, setCatalogView] = useState<{
     type: CatalogCollectionType;
@@ -895,9 +925,12 @@ function ListenerApp({
 
   useEffect(() => {
     const goBack = () => {
+      if (nativeListener && readerControls.current?.dismiss()) return true;
       cancelGrabAutoplay();
       if (selectedBookRef.current) {
         setSelectedBook(null);
+      } else if (readingRef.current) {
+        closeReader();
       } else if (playerExpandedRef.current) {
         setPlayerExpanded(false);
       } else if (catalogViewRef.current) {
@@ -919,6 +952,11 @@ function ListenerApp({
       return true;
     };
     const handlePopState = () => {
+      if (readerControls.current?.dismiss()) {
+        // Stay at the reader's history depth until its overlays are dismissed.
+        window.history.pushState({ audiostreamNav: true }, '');
+        return;
+      }
       isPopStateRef.current = goBack();
     };
     if (nativeListener) window.handleAndroidBack = goBack;
@@ -1072,11 +1110,11 @@ function ListenerApp({
   }
 
   useEffect(() => {
-    if (!nativeListener || !user || session) return;
+    if (!nativeListener || !user || session || reading) return;
     const restore = (current: AndroidPlayback) => {
-      if (current.session) {
+      if (current.session && !readingRef.current) {
         setSessionAutoPlay(false);
-        setSession({ ...current.session, currentTime: current.position });
+        setSession({ ...current.session, passageTime: undefined, currentTime: current.position });
       }
     };
     const current = readAndroidPlayback();
@@ -1086,7 +1124,7 @@ function ListenerApp({
       const current = window.AudioStreamAndroid ? readAndroidPlayback() : state;
       if (current) restore(current);
     });
-  }, [user, session]);
+  }, [user, session, reading]);
 
   async function closeUnstartedWebSession(playback: PlaybackSession) {
     if (playback.sessionId.startsWith('offline-')) return;
@@ -1118,7 +1156,7 @@ function ListenerApp({
     options?: PlaybackOptions
   ): Promise<boolean | undefined> {
     if (!options?.acquisition) cancelGrabAutoplay();
-    const canStart = options?.acquisition?.canAutoplay ?? (() => true);
+    const canStart = () => (options?.acquisition?.canAutoplay() ?? true) && (options?.passageGuard?.() ?? true);
     // Wait for any superseded request to close the session it opened.
     const previous = playRequest.current;
     const request: Promise<boolean | undefined> = Promise.resolve(previous)
@@ -1139,6 +1177,11 @@ function ListenerApp({
     isCurrent = () => true
   ): Promise<boolean | undefined> {
     const launchSession = (nextSession: PlaybackSession) => {
+      setReading(null);
+      if (options?.resumeTime !== undefined && Number.isFinite(options.resumeTime)) {
+        const currentTime = Math.max(0, Math.min(nextSession.duration, options.resumeTime));
+        nextSession = { ...nextSession, currentTime, ...(nativeListener && { passageTime: currentTime }) };
+      }
       if (acquisitionPlayback.current) settleAcquisitionPlayback(acquisitionPlayback.current.sessionId, false);
       setSessionAutoPlay(options?.autoPlay !== false);
       if (!nativeListener) activeWebSession.current = nextSession;
@@ -1183,7 +1226,25 @@ function ListenerApp({
         }
       }
       const supportedMimeTypes = nativeListener ? undefined : browserAudioMimeTypes();
+      // Home can resume before the reader or player has loaded the imports.
+      const resolveStart = !nativeListener && webReaderEnabled && options?.resumeTime === undefined && !options?.acquisition;
+      const imports = resolveStart && !pairedEbook(itemId)
+        ? api.ebooks(AbortSignal.timeout(2500)).catch(() => null) : null;
       const res = await api.startPlay(itemId, supportedMimeTypes, Boolean(options?.acquisition));
+      if (isCurrent() && resolveStart) {
+        const refreshed = await imports;
+        const items = Array.isArray(refreshed?.items) ? refreshed.items : ebooks;
+        if (isCurrent() && refreshed?.enabled !== false && items !== ebooks) {
+          setEbooks(previous => previous === ebooks ? items : previous);
+        }
+        const paired = refreshed?.enabled === false ? null : pairedEbook(itemId, res.session.currentTime, items);
+        if (isCurrent() && paired?.asset?.format === 'epub' && (book || paired.volume)) {
+          const match = await api.resolvePassage(paired.book.id, paired.asset.revision, 'audio').catch(() => null);
+          if (match?.time != null && coversTime(paired, match.time)) {
+            res.session.currentTime = Math.min(res.session.duration, match.time);
+          }
+        }
+      }
       if (!isCurrent()) {
         await closeUnstartedWebSession(res.session);
         return;
@@ -2077,7 +2138,177 @@ function ListenerApp({
     void openCatalogCollection('publisher', publisher);
   }
 
+  const attachmentId = selectedBook?.libraryItemId ?? selectedBook?.defaultEdition.libraryItemId ?? session?.libraryItemId;
+  useEffect(() => {
+    if (!attachmentId || !isOnline || needsSignIn || (nativeListener && !webReaderEnabled)) return;
+    const controller = new AbortController();
+    void api.attachedEbook(attachmentId, controller.signal)
+      .then(({ item }) => { if (!controller.signal.aborted) setAttachment(item); }).catch(() => {});
+    return () => controller.abort();
+  }, [attachmentId, isOnline, needsSignIn, webReaderEnabled]);
+
+  const watchEbooks = isOnline && !needsSignIn && (!nativeListener || foreground) &&
+    (selectedBook !== null || playerExpanded || activeTab === 'saved' || reading !== null);
+  useEffect(() => {
+    if (!watchEbooks) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const { items, enabled } = await api.ebooks(controller.signal);
+        if (!controller.signal.aborted && Array.isArray(items)) {
+          setWebReaderEnabled(enabled !== false);
+          setEbooks(items);
+        }
+      } catch {
+        // Keep the last known imports while the server reconnects.
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(() => void refresh(), 1800);
+      }
+    }
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [watchEbooks]);
+
+  function pairedEbook(itemId?: string | null, time?: number, items = ebooks) {
+    if (!readerAvailable || !itemId) return null;
+    const ready = items.filter(item => item.status === 'ready' && item.asset && item.book.libraryItemId === itemId);
+    if (attachment?.status === 'ready' && attachment.asset && attachment.book.libraryItemId === itemId &&
+        !ready.some(item => item.book.id === attachment.book.id)) ready.unshift(attachment);
+    const volumes = ready.filter(item => item.volume);
+    if (!volumes.length) return ready[0] ?? null;
+    if (time === undefined) return volumes.sort((a, b) => a.volume!.number - b.volume!.number)[0];
+    const matching = volumes.filter(item => coversTime(item, time));
+    return matching.length === 1 ? matching[0] : null;
+  }
+
+  function savePassage(item: EbookImport, position: PassagePosition, mirror = false) {
+    if (item.asset?.format === 'epub' && item.book.libraryItemId &&
+        (position.kind !== 'audio' || coversTime(item, position.value))) {
+      void api.passageCheckpoint(item.book.id, item.asset.revision, position, mirror).catch(() => {});
+    }
+  }
+
+  const recordReading = useCallback((word: number) => {
+    const open = readingRef.current?.item;
+    if (!open) return;
+    latestText.current = { kind: 'text', value: word, changedAt: Math.max(Date.now(), (latestText.current?.changedAt ?? 0) + 1) };
+    if (Date.now() - lastTextUpload.current >= 1200) {
+      lastTextUpload.current = Date.now();
+      savePassage(open, latestText.current);
+    }
+  }, []);
+  useEffect(() => {
+    function checkpoint() {
+      const open = readingRef.current?.item;
+      if (open && latestText.current) savePassage(open, latestText.current, true);
+    }
+    window.addEventListener('pagehide', checkpoint);
+    return () => window.removeEventListener('pagehide', checkpoint);
+  }, []);
+
+  function closeReader() {
+    const open = readingRef.current?.item;
+    if (open && latestText.current) savePassage(open, latestText.current, true);
+    passageRequest.current++;
+    latestText.current = undefined;
+    setReading(null);
+  }
+
+  async function openEbook(item: EbookImport, fromPlayer = false) {
+    if (!readerAvailable || item.status !== 'ready') return;
+    const observed = session?.libraryItemId === item.book.libraryItemId ? playerControls.current?.passagePosition() : undefined;
+    if (fromPlayer) {
+      const live = pairedEbook(session?.libraryItemId, observed?.time ?? playbackState.globalTime);
+      if (!live) return;
+      item = live;
+    }
+    const position: PassagePosition | undefined = observed?.timestamp && coversTime(item, observed.time)
+      ? { kind: 'audio', value: observed.time, changedAt: observed.timestamp } : undefined;
+    const previous = readingRef.current?.item;
+    if (previous && latestText.current) savePassage(previous, latestText.current, true);
+    lastTextUpload.current = 0;
+    setSelectedBook(null);
+    const request = ++passageRequest.current;
+    if (nativeListener && session) {
+      playingRef.current = false;
+      nativeListener.control(session.libraryItemId, 'stop', 0);
+    }
+    const closing = closeWebPlayback();
+    setPlayerExpanded(false);
+    setSession(null);
+    latestText.current = undefined;
+    const asset = item.asset;
+    const paired = item.book.libraryItemId && asset?.format === 'epub';
+    setReading({ item, syncing: Boolean(paired) });
+    if (!paired) return;
+    const projection = await api.resolvePassage(item.book.id, asset.revision, 'text', position).catch(() => null);
+    if (passageRequest.current === request) {
+      const sameText = projection?.position?.kind === 'text';
+      const word = sameText || coversTime(item, projection?.time) ? projection?.word ?? undefined : undefined;
+      setReading({ item, word, syncing: false });
+    }
+    await closing;
+  }
+
+  async function listenFromReader() {
+    const item = readingRef.current?.item;
+    const itemId = item?.book.libraryItemId;
+    if (!item || !itemId || readingRef.current?.syncing) return;
+    const request = ++passageRequest.current;
+    const current = () => request === passageRequest.current;
+    setReading((open) => open ? { ...open, syncing: true } : open);
+    const asset = item.asset;
+    const projection = asset?.format === 'epub'
+      ? await api.resolvePassage(item.book.id, asset.revision, 'audio', latestText.current).catch(() => null)
+      : null;
+    if (!current()) return;
+    // Only the server can establish that the recording and its speech map
+    // are still current. Never invent a start time for a stale volume or gap.
+    const resumeTime = projection?.time ?? undefined;
+    const unmapped = asset?.format === 'epub' && (projection == null ||
+      (resumeTime == null && (projection.position != null || latestText.current != null)));
+    if (unmapped || !coversTime(item, resumeTime)) {
+      setReading(open => open ? { ...open, syncing: false } : open);
+      setNotice('No matching audio position for this passage.');
+      setTimeout(() => setNotice(null), 4000);
+      return;
+    }
+    const opened = await playLibraryItem(itemId, item.book, {
+      resumeTime, passageGuard: current, skipAutoSeries: true,
+    });
+    if (!opened && current()) setReading((open) => open ? { ...open, syncing: false } : open);
+  }
+
+  function startCompanion(book: CatalogBook, edition: Edition) {
+    if (!readerAvailable || (!edition.primaryAsin && !getEditionLibraryItemId(book, edition))) return;
+    void api.startEbook(book, edition.primaryAsin).then(({ item }) => {
+      if (item) setEbooks((previous) => [item, ...previous.filter((other) => other.book.id !== item.book.id)]);
+    }).catch(() => {
+      if (ebookIntent.current !== book.id) return;
+      setNotice('Could not start the ebook search. Try again from the book details.');
+      setTimeout(() => setNotice(null), 4000);
+    });
+  }
+
+  useEffect(() => {
+    if (!selectedBook || ebookIntent.current !== selectedBook.id) return;
+    const item = ebooks.find((candidate) => candidate.book.id === selectedBook.id && candidate.status === 'ready') ??
+      ebooks.find((candidate) => candidate.volume?.parentId === selectedBook.id && candidate.status === 'ready');
+    if (item) void openEbook(item);
+  }, [ebooks, selectedBook?.id]);
+
+  useEffect(() => {
+    if (!webReaderEnabled && readingRef.current) closeReader();
+  }, [webReaderEnabled]);
+
   function handleSelectTab(tab: NavTab) {
+    if (playerExpanded) {
+      setPlayerExpanded(false);
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('nav[aria-label="Primary"] [aria-current="page"]')?.focus());
+    }
+    closeReader();
+    ebookIntent.current = null;
     cancelGrabAutoplay();
     setCatalogView(null);
     if (tab === 'browse') {
@@ -2091,6 +2322,8 @@ function ListenerApp({
     .sort((a, b) => (b.progress?.lastUpdate ?? 0) - (a.progress?.lastUpdate ?? 0));
 
   const resolvedDownloadItemId = selectedBook?.libraryItemId ?? selectedBook?.defaultEdition.libraryItemId;
+  const selectedEbook = pairedEbook(resolvedDownloadItemId) ?? ebooks.find((item) => item.book.id === selectedBook?.id);
+  const playingEbook = pairedEbook(session?.libraryItemId, playbackState.globalTime);
 
   const readyNoticeItemId = readyNotice?.unstartedGrab?.libraryItemId;
   const readyNoticeControls = readyNotice && readyNoticeItemId && foreground && !playerExpanded && (
@@ -2119,7 +2352,12 @@ function ListenerApp({
             </button>
           </div>
         )}
-        {catalogView ? (
+        {reading ? (
+          <EbookReader ref={readerControls} key={JSON.stringify([user.id, reading.item.book.id, reading.item.asset?.revision])} item={reading.item} listenerId={user.id}
+            volumes={ebooks} onSelectVolume={(item) => void openEbook(item)}
+            initialWord={reading.word} syncing={reading.syncing} onPosition={recordReading} onFullscreenChange={setReaderFullscreen}
+            onHome={() => handleSelectTab('home')} onListen={reading.item.book.libraryItemId ? listenFromReader : undefined} />
+        ) : catalogView ? (
           <CatalogCollectionView
             type={catalogView.type}
             name={catalogView.name}
@@ -2288,6 +2526,8 @@ function ListenerApp({
               Back to Settings
             </button>
             <SavedView
+              ebooks={readerAvailable ? ebooks : []}
+              onRead={(item) => void openEbook(item)}
               items={savedItems}
               queue={queue}
               downloads={downloads}
@@ -2325,6 +2565,11 @@ function ListenerApp({
               onRemoveDownload={(id) => void handleRemoveDownload(id)}
               onLogout={onLogout}
               onOpenSaved={() => handleSelectTab('saved')}
+              playbackReport={session ? {
+                title: session.title,
+                recording: session.libraryItemId,
+                position: playbackState.globalTime,
+              } : undefined}
             />
             {nativeListener && (
               <button type="button" onClick={() => nativeListener?.changeServer()}
@@ -2376,25 +2621,33 @@ function ListenerApp({
             }
           }}
           onGrabEdition={(title, ed, explicit) => {
+            ebookIntent.current = null;
+            if (!selectedBook.inLibrary) startCompanion(selectedBook, ed);
             if (selectedQueueItem) {
               handlePlayQueueItem({ ...selectedQueueItem, edition: ed }, { explicitEdition: explicit });
             } else {
               void handleGrabEdition(title, ed, selectedBook, { explicitEdition: explicit });
             }
           }}
-          onImportAndSave={(title, ed) => {
-            if (
-              !savedItems.some(
-                (item) => item.id === selectedBook.id && item.isBookmarked
-              )
-            ) {
+          ebook={readerAvailable ? selectedEbook : undefined}
+          onImportAndSave={nativeListener ? (title, edition) => {
+            if (!savedItems.some((item) => item.id === selectedBook.id && item.isBookmarked)) {
               void handleToggleSave(selectedBook);
             }
-            void handleGrabEdition(title, ed, selectedBook, {
-              playOnReady: false,
-            });
+            void handleGrabEdition(title, edition, selectedBook, { playOnReady: false });
             setNotice('Importing to Saved...');
             setTimeout(() => setNotice(null), 2500);
+          } : undefined}
+          onImportAndRead={!readerAvailable ? undefined : (title, edition) => {
+            if (selectedEbook?.status === 'ready') { void openEbook(selectedEbook); return; }
+            cancelGrabAutoplay();
+            ebookIntent.current = selectedBook.id;
+            const owned = selectedBook.inLibrary || Boolean(getEditionLibraryItemId(selectedBook, edition));
+            if (selectedEbook?.status !== 'searching') startCompanion(selectedBook, edition);
+            if (owned) return;
+            if (!activeGrab || activeGrab.status === 'failed') {
+              void handleGrabEdition(title, edition, selectedBook, { playOnReady: false });
+            }
           }}
           onSelectAuthor={handleSelectAuthor}
           onSelectSeries={handleSelectSeries}
@@ -2459,6 +2712,15 @@ function ListenerApp({
             }
           }}
           onAudioStarted={() => settleAcquisitionPlayback(session.sessionId, true)}
+          expandedNavigation={!nativeListener && playerExpanded ? (
+            <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} hasSession persistentPlayerTab expanded
+              onOpenNowPlaying={handleOpenNowPlaying} />
+          ) : undefined}
+          onRead={playingEbook ? () => void openEbook(playingEbook, true) : undefined}
+          onPassageCheckpoint={nativeListener ? undefined : (time, timestamp) => {
+            const paired = pairedEbook(session.libraryItemId, time);
+            if (paired) savePassage(paired, { kind: 'audio', value: time, changedAt: timestamp });
+          }}
           onPlaybackStateChange={handlePlaybackStateChange}
           queue={queue}
           onAddToQueue={(b, ed) => void handleAddToQueue(b, ed)}
@@ -2502,11 +2764,12 @@ function ListenerApp({
         />
       )}
 
-      {!playerExpanded && (
+      {!playerExpanded && !readerFullscreen && (
         <BottomNav
           activeTab={activeTab}
           onSelectTab={handleSelectTab}
           hasSession={Boolean(session)}
+          persistentPlayerTab={!nativeListener}
           onOpenNowPlaying={handleOpenNowPlaying}
         />
       )}

@@ -1,7 +1,7 @@
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { LocalSabnzbd } from '../clients/local-sabnzbd.js';
-import { localAudioFiles, safeRelativePath, type LocalAudioMapping } from './local-audio-files.js';
+import { localAudioFiles, readAudioDownload, safeRelativePath, type LocalAudioMapping } from './local-audio-files.js';
 import { audioExtension, type StagedAudioFile } from './staged-audio-publisher.js';
 
 async function completedFiles(mapping: LocalAudioMapping, storage: string, signal: AbortSignal): Promise<StagedAudioFile[]> {
@@ -45,11 +45,13 @@ export function createSabnzbdAdapter(settings: Readonly<Record<string, string>>,
     async inspect(id: string): Promise<{ progress: number; files?: StagedAudioFile[] } | null> {
       const status = await sab.inspect(id);
       if (!status) return null;
-      if (!status.storage) return { progress: status.progress };
+      const { storage } = status;
+      if (!storage) return { progress: status.progress };
       try {
-        return { progress: 100, files: await completedFiles(mapping, status.storage, signal) };
-      } catch {
-        throw new Error('Local SABnzbd did not produce safely mounted, complete audiobook files.');
+        const files = await readAudioDownload(mapping, () => completedFiles(mapping, storage, signal), signal);
+        return { progress: 100, files };
+      } catch (cause) {
+        throw new Error('Local SABnzbd did not produce safely mounted, complete audiobook files.', { cause });
       }
     },
   };

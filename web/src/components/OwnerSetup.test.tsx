@@ -243,3 +243,75 @@ it('lets the owner compare titles and combine or separate recordings', async () 
     body: JSON.stringify({ operation: 'separate', left: ['second'], right: ['first'] }),
   }));
 });
+
+it('recovers an ebook for the selected listener and clears the private download link', async () => {
+  const book = {
+    title: 'The Time Machine', bookId: 'time-machine', asin: '1234567890', authors: ['H. G. Wells'],
+    status: 'needs-review', updatedAt: 1800,
+  };
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    if (input === '/api/owner/session') return new Response(null, { status: 204 });
+    if (input === '/api/version') return Response.json({ version: 'test' });
+    if (input === '/api/owner/configuration') return Response.json({ ready: true, settings: {}, secretsConfigured: {} });
+    if (input === '/api/owner/ebooks') return Response.json({
+      items: [{ ...book, userId: 'lee' }, { ...book, userId: 'jo', status: 'unavailable' }],
+    });
+    if (input === '/api/owner/ebooks/import') return Response.json({ format: 'epub' });
+    throw new Error('Unexpected request');
+  });
+  const user = userEvent.setup();
+  window.history.replaceState(null, '', '/setup#ebooks');
+  render(<OwnerSetup />);
+  const choice = await screen.findByRole('combobox', { name: 'Ebook request' });
+  await user.selectOptions(choice, screen.getByRole('option', { name: /The Time Machine.*jo/ }));
+  expect(screen.getByText(/No matching ebook found/)).toBeVisible();
+  const url = 'https://books.example/novel.epub?key=private';
+  await user.click(screen.getByLabelText('Download URL'));
+  await user.paste(url);
+  await user.click(screen.getByRole('button', { name: 'Import ebook' }));
+  expect(await screen.findByText(/EPUB.*The Time Machine.*jo/)).toBeVisible();
+  expect(fetch).toHaveBeenCalledWith('/api/owner/ebooks/import', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ userId: 'jo', bookId: book.bookId, updatedAt: book.updatedAt, url }),
+  }));
+  expect(screen.queryByDisplayValue(url)).not.toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: /The Time Machine.*jo/ })).not.toBeInTheDocument();
+  expect(screen.getByText(/Edition needs review/i)).toBeVisible();
+});
+
+it('keeps rejected ebook requests available and lets the owner correct the URL', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (input === '/api/owner/session') return new Response(null, { status: 204 });
+    if (input === '/api/version') return Response.json({ version: 'test' });
+    if (input === '/api/owner/configuration') return Response.json({ ready: true, settings: {}, secretsConfigured: {} });
+    if (input === '/api/owner/ebooks') return Response.json({ items: [{
+      title: 'Persuasion', bookId: 'persuasion', authors: ['Jane Austen'], asin: '9876543210',
+      userId: 'lee', status: 'failed', updatedAt: 2700,
+    }] });
+    if (input === '/api/owner/ebooks/import') {
+      return JSON.parse(String(init?.body)).url.endsWith('.pdf')
+        ? Response.json({ format: 'pdf' })
+        : Response.json({ error: 'This file is not a readable ebook.' }, { status: 422 });
+    }
+    throw new Error('Unexpected request');
+  });
+  const user = userEvent.setup();
+  window.history.replaceState(null, '', '/setup#ebooks');
+  render(<OwnerSetup />);
+  const input = await screen.findByLabelText('Download URL');
+  const submit = screen.getByRole('button', { name: 'Import ebook' });
+  await user.click(input);
+  await user.paste('https://lee:password@books.example/novel.pdf');
+  await user.click(submit);
+  expect(fetch).not.toHaveBeenCalledWith('/api/owner/ebooks/import', expect.anything());
+  expect(screen.getByRole('alert')).toHaveTextContent(/without a username or password/);
+  await user.clear(input);
+  await user.paste('https://books.example/novel');
+  await user.click(submit);
+  expect(await screen.findByRole('alert')).toHaveTextContent('This file is not a readable ebook.');
+  await user.type(input, '.pdf');
+  await user.click(submit);
+  expect(await screen.findByText(/PDF.*Persuasion.*lee/)).toBeVisible();
+  expect(screen.getByText('No ebook imports need attention.')).toBeVisible();
+  await user.click(screen.getByRole('link', { name: 'Set up Pushbullet alerts' }));
+  expect(await screen.findByLabelText(/Pushbullet access token/)).toBeVisible();
+});

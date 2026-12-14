@@ -72,13 +72,17 @@ html[data-theme="light"] {
   max-height: min(75dvh, 38rem);
   margin: 0 auto;
   padding: 0 0 env(safe-area-inset-bottom);
-  overflow: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
   border: 1px solid var(--border-subtle);
   border-radius: 28px 28px 0 0;
   background: var(--bg-surface-elevated);
   color: var(--text-primary);
   box-shadow: 0 -16px 48px #0004;
+}
+
+.player-sheet[open] {
+  display: flex;
+  flex-direction: column;
 }
 
 .player-sheet::backdrop {

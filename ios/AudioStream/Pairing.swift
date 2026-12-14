@@ -66,6 +66,78 @@ struct ListenerError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+// Only the reader's JSON calls go through the message bridge. Keep the binary
+// routes separate so a file can never be interpreted as a script or JSON.
+enum ReaderEndpoint {
+    case json, image, pdf
+
+    init?(method: String, path: String) {
+        guard path.hasPrefix("/api/"), let url = URLComponents(string: path),
+              url.fragment == nil, url.host == nil, url.scheme == nil else { return nil }
+        let fields = url.queryItems ?? []
+        func has(_ names: String...) -> Bool {
+            guard names.count == fields.count else { return false }
+            return names.allSatisfy { name in
+                guard let value = fields.first(where: { $0.name == name })?.value,
+                      !value.isEmpty else { return false }
+                if name == "chapter" || name == "index" {
+                    return value.utf8.count <= 5 && value.utf8.allSatisfy { (48...57).contains($0) }
+                }
+                return true
+            }
+        }
+        switch (method, url.percentEncodedPath) {
+        case ("GET", "/api/ebooks"), ("POST", "/api/ebooks"),
+             ("POST", "/api/passages/checkpoint"), ("POST", "/api/passages/resolve"):
+            guard url.query == nil else { return nil }
+            self = .json
+        case ("GET", "/api/ebooks/attached"):
+            guard has("itemId") else { return nil }
+            self = .json
+        case ("GET", "/api/ebooks/chapters"), ("POST", "/api/ebooks/retry"):
+            guard has("id") else { return nil }
+            self = .json
+        case ("GET", "/api/ebooks/image"):
+            guard has("id", "chapter", "index") else { return nil }
+            self = .image
+        case ("GET", "/api/ebooks/file"):
+            guard has("id") else { return nil }
+            self = .pdf
+        default: return nil
+        }
+    }
+
+    func accepts(status: Int, mime: String?) -> Bool {
+        switch self {
+        case .json:
+            return (status == 200 || status == 202 || (400...599).contains(status)) && mime == "application/json"
+        case .image:
+            return status == 200 && ["image/jpeg", "image/png", "image/gif", "image/webp"].contains(mime ?? "")
+        case .pdf:
+            return status == 200 && mime == "application/pdf"
+        }
+    }
+
+    var binaryLimit: Int {
+        switch self {
+        case .image: return 5 * 1024 * 1024
+        case .pdf: return 64 * 1024 * 1024
+        case .json: return 0
+        }
+    }
+
+    static func validPrefix(_ data: Data, mime: String) -> Bool {
+        switch mime {
+        case "application/pdf": return data.starts(with: "%PDF-".utf8)
+        case "image/jpeg": return data.starts(with: [0xff, 0xd8])
+        case "image/png": return data.starts(with: [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10])
+        case "image/gif": return data.starts(with: "GIF87a".utf8) || data.starts(with: "GIF89a".utf8)
+        case "image/webp": return data.starts(with: "RIFF".utf8) && data.dropFirst(8).starts(with: "WEBP".utf8)
+        default: return false
+        }
+    }
+}
+
 struct AudioRange {
     let first: Int64
     let last: Int64

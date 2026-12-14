@@ -58,7 +58,7 @@ describe('GrabJob recovery', () => {
     }
   });
 
-  async function setup(status: SpokarrRequest['status'], appConfig = config) {
+  async function setup(status: SpokarrRequest['status'], appConfig = config, scheduleRetries = false) {
     const remote: SpokarrRequest = {
       id: 'request-1',
       asin,
@@ -75,6 +75,7 @@ describe('GrabJob recovery', () => {
       getBook: vi.fn(async () => ({
         asin,
         title,
+        release: catalog.items.find((book) => book.asin === asin)?.release,
         request: { ...remote },
         status: { state: remote.status, absId: remote.absId },
       })),
@@ -107,6 +108,7 @@ describe('GrabJob recovery', () => {
       const db = openDatabase(appConfig.dbPath);
       const app = await buildApp({
         config: appConfig,
+        ...(scheduleRetries && { initialInstallationSettings: { absApiKey: 'service-test-key' } }),
         db,
         spokarr,
         abs,
@@ -116,7 +118,11 @@ describe('GrabJob recovery', () => {
       return { app, db };
     }
     const { app, db } = await openApp();
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({
+      toFake: scheduleRetries
+        ? ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']
+        : ['Date', 'setTimeout', 'clearTimeout'],
+    });
     return { app, remote, triggerScan, db, openApp, library, getLibraryItems, catalog, search, createAndApproveRequest };
   }
 
@@ -188,7 +194,7 @@ describe('GrabJob recovery', () => {
     expect((await queue()).json().requests).toEqual([]);
 
     const first = (await play({ title, asins: [asin] })).json().job;
-    expect(first).toMatchObject({ status: 'failed', message: 'Acquisition is unavailable. Saved for admin attention.' });
+    expect(first).toMatchObject({ status: 'failed', message: 'Added to the automatic download queue.' });
     const events = await app.inject({ url: `/api/jobs/${first.id}/events`, headers });
     expect(events.statusCode).toBe(200);
     expect(events.body).toContain('"status":"failed"');
@@ -408,7 +414,10 @@ describe('GrabJob recovery', () => {
     remote.status = 'not_found';
 
     const recovered = await openApp();
-    expect(await savedGrab(recovered.app)).toMatchObject({ status: 'failed' });
+    expect(await savedGrab(recovered.app)).toMatchObject({
+      status: 'failed',
+      message: 'Added to the automatic download queue.',
+    });
     const saved = await recovered.app.inject({ url: '/api/saved', headers });
     expect(saved.json().items).toMatchObject([{
       recordingRequest: { deliveryStatus: 'delivered' },
@@ -419,6 +428,36 @@ describe('GrabJob recovery', () => {
         body: expect.stringContaining(title),
       })
     );
+  });
+
+  it('queues an unreleased edition for its catalog release without searching for a download', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 200 })));
+    const { app, catalog, createAndApproveRequest, db, openApp, remote } =
+      await setup('not_found', pushbulletConfig(), true);
+    vi.setSystemTime(new Date('2099-12-10T12:00:00Z'));
+    catalog.items = [{ asin, title, release: '2099-12-15', authors: ['Elizabeth Moon'] }];
+
+    await startGrab(app);
+
+    expect(await savedGrab(app)).toMatchObject({
+      message: 'Added to the automatic download queue. It will be available on or soon after December 15, 2099.',
+    });
+    expect(createAndApproveRequest).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT next_attempt_at FROM recording_request_schedule').get()).toMatchObject({
+      next_attempt_at: Date.parse('2099-12-15'),
+    });
+
+    await apps.pop()!.close();
+    const { app: restarted } = await openApp();
+    await restarted.ready();
+    vi.setSystemTime(Date.parse('2099-12-15') - 2 * minute);
+    await vi.advanceTimersByTimeAsync(minute);
+    expect(createAndApproveRequest).not.toHaveBeenCalled();
+
+    remote.status = 'downloading';
+    await vi.advanceTimersByTimeAsync(minute);
+    expect(createAndApproveRequest).toHaveBeenCalledExactlyOnceWith(asin);
+    expect(await savedGrab(restarted)).toMatchObject({ status: 'downloading' });
   });
 
   it('deduplicates a recording across restarts and new acquisition attempts', async () => {

@@ -1,4 +1,4 @@
-import type { Edition } from '@audiostream/shared';
+import type { Edition, PlaybackSession } from '@audiostream/shared';
 import {
   connectionUrlSetting,
   type ConfigurationSetting,
@@ -128,6 +128,94 @@ export class AudnexusClient {
     });
     const current = this.settings();
     return current.audnexusEnabled === 'true' && current.audnexusUrl === audnexusUrl ? results : [];
+  }
+}
+
+function isNumberedChapter(title: unknown): boolean {
+  const label = text(title);
+  return !label || /^(?:(?:chapter|part|track)\s+)?\d+[.)]?$/i.test(label);
+}
+
+async function findChapterEdition(title: string, author: string, duration: number, signal: AbortSignal) {
+  const clean = (name: string) => name.replace(/\s*\(unabridged\)\s*$/i, '').trim().toLowerCase();
+  const url = new URL('https://api.audible.com/1.0/catalog/products');
+  url.search = new URLSearchParams({ title: clean(title), author, num_results: '10',
+    response_groups: 'contributors,product_desc,product_attrs' }).toString();
+  const response = await fetch(url, { signal, redirect: 'error' });
+  if (!response.ok) { await response.body?.cancel(); return null; }
+  const data = await response.json();
+  const matches = Array.isArray(data.products) && data.products.filter((book: Record<string, unknown>) =>
+    clean(text(book.title)) === clean(title) && typeof book.runtime_length_min === 'number' &&
+    Math.abs(book.runtime_length_min * 60 - duration) < 90 && Array.isArray(book.authors) &&
+    book.authors.some(person => clean(text(person?.name)) === clean(author)));
+  return matches.length === 1 ? text(matches[0].asin) : null;
+}
+
+/** Fill placeholder titles only when the catalog and library describe the same chapter sequence. */
+export async function fillChapterTitles(
+  settings: Readonly<Record<string, string>> | undefined,
+  asin: string | null,
+  chapters: PlaybackSession['chapters'],
+  title = '', author = '',
+): Promise<PlaybackSession['chapters']> {
+  if (settings?.audnexusEnabled !== 'true' ||
+    !chapters.some(({ title }) => isNumberedChapter(title))) return chapters;
+
+  try {
+    const signal = AbortSignal.timeout(3500);
+    const duration = chapters.at(-1)!.end;
+    if (!asin && title && author) asin = await findChapterEdition(title, author, duration, signal);
+    if (!asin || !/^[A-Z0-9]{10}$/.test(asin)) return chapters;
+    const url = new URL(`${settings.audnexusUrl.replace(/\/$/, '')}/books/${asin}/chapters`);
+    url.searchParams.set('region', region);
+    const response = await fetch(url, { redirect: 'error', signal });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return chapters;
+    }
+    const catalog: unknown = await response.json();
+    if (!isObject(catalog) || catalog.asin !== asin || catalog.isAccurate !== true || !Array.isArray(catalog.chapters)) return chapters;
+
+    if (catalog.chapters.length !== chapters.length) {
+      if (catalog.chapters.length < 3 || catalog.chapters.length > chapters.length ||
+        typeof catalog.runtimeLengthMs !== 'number' || Math.abs(duration - catalog.runtimeLengthMs / 1000) > 15) return chapters;
+      const starts = new Map<number, string>();
+      let previous = -1;
+      for (const entry of catalog.chapters) {
+        if (!entry || typeof entry.startOffsetMs !== 'number') return chapters;
+        const matches = chapters.flatMap((ch, i) => Math.abs(ch.start - entry.startOffsetMs / 1000) <= 8 ? [i] : []);
+        if (matches.length !== 1 || matches[0] <= previous) return chapters;
+        previous = matches[0];
+        starts.set(previous, text(entry.title));
+      }
+      if (!starts.has(0)) return chapters;
+      let name = '';
+      return chapters.map((ch, index) => {
+        const first = starts.has(index);
+        if (first) name = starts.get(index)!;
+        return isNumberedChapter(ch.title) && !isNumberedChapter(name)
+          ? { ...ch, title: first ? name : name + ' (continued)' } : ch;
+      });
+    }
+
+    const titles = catalog.chapters.map((entry, index) => {
+      const { start, end } = chapters[index];
+      if (!isObject(entry) || typeof entry.startOffsetMs !== 'number' ||
+        typeof entry.lengthMs !== 'number' || entry.lengthMs <= 0 ||
+        !(Math.abs(start - entry.startOffsetMs / 1000) <= 2 &&
+          Math.abs(end - (entry.startOffsetMs + entry.lengthMs) / 1000) <= 2)) return null;
+      return text(entry.title);
+    });
+    if (titles.includes(null)) return chapters;
+
+    return chapters.map((chapter, index) => {
+      const title = titles[index];
+      return title && isNumberedChapter(chapter.title) && !isNumberedChapter(title)
+        ? { ...chapter, title }
+        : chapter;
+    });
+  } catch {
+    return chapters;
   }
 }
 

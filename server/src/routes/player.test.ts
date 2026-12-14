@@ -310,6 +310,66 @@ describe('player download proxy routes (app.inject)', () => {
     );
   });
 
+  it.each(['matching edition', 'different timing', 'different edition', 'offline provider', 'disabled provider'])(
+    'returns chapter titles for live and offline sessions with %s',
+    async (scenario) => {
+      const config = makeTestConfig();
+      const catalog = 'https://catalog.test';
+      const asin = 'B012345678';
+      const enabled = scenario !== 'disabled provider';
+      const abs = new AbsClient(config.absUrl, config.absLibraryId, () => ({
+        audnexusUrl: catalog, audnexusEnabled: String(enabled),
+      }));
+      const app = await buildApp({ config, db: openDatabase(':memory:'), abs });
+      apps.push(app);
+      const chapters = [
+        { id: 2, start: 0, end: 120, title: '1' },
+        { id: 3, start: 120, end: 240, title: 'Chapter 2' },
+        { id: 4, start: 240, end: 360, title: 'Library title' },
+      ];
+      const track = { index: 1, ino: 'track', startOffset: 0, duration: 360, mimeType: 'audio/mp4' };
+      const metadata = { asin };
+      const fetchStub = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin === catalog) {
+          expect(url.pathname).toBe(`/books/${asin}/chapters`);
+          expect(new Headers(init?.headers).has('Authorization')).toBe(false);
+          if (scenario === 'offline provider') throw new Error('Unavailable');
+          return Response.json({
+            asin: scenario === 'different edition' ? 'B987654321' : asin,
+            isAccurate: true,
+            chapters: [
+              { title: 'Prologue', startOffsetMs: 0, lengthMs: 120000 },
+              { title: 'Across the Sea', startOffsetMs: scenario === 'different timing' ? 130000 : 120000, lengthMs: 120000 },
+              { title: 'Catalog title', startOffsetMs: 240000, lengthMs: 120000 },
+            ],
+          });
+        }
+        if (url.pathname.endsWith('/play')) {
+          return Response.json({ id: 'session', libraryItemId: 'item-1', duration: 360,
+            chapters, mediaMetadata: metadata, audioTracks: [track] });
+        }
+        return Response.json({ media: { duration: 360, metadata, chapters, tracks: [track] } });
+      });
+      const expected = scenario === 'matching edition'
+        ? [{ ...chapters[0], title: 'Prologue' }, { ...chapters[1], title: 'Across the Sea' }, chapters[2]]
+        : chapters;
+
+      try {
+        const headers = { cookie: authCookie(config) };
+        const live = await app.inject({ method: 'POST', url: '/api/player/item-1/play', headers });
+        const download = await app.inject({ url: '/api/player/item-1/download-session', headers });
+        expect(live.statusCode).toBe(200);
+        expect(download.statusCode).toBe(200);
+        expect(live.json().session.chapters).toEqual(expected);
+        expect(download.json().session.chapters).toEqual(expected);
+        expect(fetchStub.mock.calls.filter(([url]) => String(url).startsWith(catalog))).toHaveLength(enabled ? 2 : 0);
+      } finally {
+        fetchStub.mockRestore();
+      }
+    }
+  );
+
   it('requires supplied chapter metadata for downloads and accepts an empty chapter list', async () => {
     const config = makeTestConfig();
     const app = await buildApp({ config, db: openDatabase(':memory:'), abs: new AbsClient(config.absUrl, config.absLibraryId) });
