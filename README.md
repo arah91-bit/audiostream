@@ -50,12 +50,12 @@ AudioStream is a lightweight web app you run alongside Audiobookshelf and Spokar
 
 ## Download the mobile apps
 
-The [Android prerelease](https://github.com/arah91-bit/audiostream/releases/tag/android-v0.1.3) includes the release-signed APK and its checksum. The [iPhone preview](https://github.com/arah91-bit/audiostream/releases/tag/mobile-preview-0.1.0) includes the unsigned device and simulator builds. Both apps live in this repository alongside the shared web and server code, and connect to the AudioStream server you host.
+[Android 0.1.4](https://github.com/arah91-bit/audiostream/releases/tag/android-v0.1.4) and [iPhone 0.1.1](https://github.com/arah91-bit/audiostream/releases/tag/ios-v0.1.1) include the [ebook reader](#read-an-ebook). Connect either app to your AudioStream server to read online. Each prerelease includes SHA-256 checksums for its downloads.
 
 | Platform | Download | Source and build instructions |
 | --- | --- | --- |
-| Android | [APK for sideloading](https://github.com/arah91-bit/audiostream/releases/download/android-v0.1.3/AudioStream-Android.apk) (0.1.3, release-signed, Android 8.0+) | [Android source](android/) · [Build instructions](android/README.md) |
-| iPhone | [Unsigned IPA](https://github.com/arah91-bit/audiostream/releases/download/mobile-preview-0.1.0/AudioStream-iPhone-Unsigned.ipa) (sign before installing, iOS 17+) · [Xcode Simulator ZIP](https://github.com/arah91-bit/audiostream/releases/download/mobile-preview-0.1.0/AudioStream-iPhone-Simulator.zip) | [iPhone source](ios/) · [Build and signing instructions](ios/README.md) |
+| Android | [APK for sideloading](https://github.com/arah91-bit/audiostream/releases/download/android-v0.1.4/AudioStream-Android.apk) (release-signed, Android 8.0+) | [Android source](android/) · [Build instructions](android/README.md) |
+| iPhone | [Unsigned IPA](https://github.com/arah91-bit/audiostream/releases/download/ios-v0.1.1/AudioStream-iPhone-Unsigned.ipa) (sign before installing, iOS 17+) · [Xcode Simulator ZIP](https://github.com/arah91-bit/audiostream/releases/download/ios-v0.1.1/AudioStream-iPhone-Simulator.zip) | [iPhone source](ios/) · [Build and signing instructions](ios/README.md) |
 
 ## Development
 

@@ -34,7 +34,13 @@ To find `absLibraryId`, use the chosen library's `id` from Audiobookshelf's auth
 
 After connecting Audiobookshelf, sign in to AudioStream on the web with an Audiobookshelf admin or root account. Select **Dashboard** at the top right of Home to reopen the connection settings.
 
-To recover the owner dashboard, run the [one-time code command](README.md#install-and-play-your-first-book) again. Redeeming the new code replaces previous owner access. For scripted access and legacy environment migration, see the [versioned operator reference](https://github.com/arah91-bit/audiostream/blob/v0.1.1/README.md#manage-the-installation-from-files).
+To regain access to the owner dashboard, run this command from your AudioStream Compose project.
+
+```sh
+docker compose exec audiostream node server/dist/owner-cli.js code
+```
+
+Open `/setup` on your server and enter the private code within ten minutes. Redeeming it replaces previous owner access. For scripted access and legacy environment migration, see the [versioned operator reference](https://github.com/arah91-bit/audiostream/blob/v0.1.1/README.md#manage-the-installation-from-files).
 
 ## Enable multipart Spokarr imports
 
