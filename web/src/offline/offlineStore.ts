@@ -1,6 +1,7 @@
 import { fetchForListener, iosListener } from '../androidListener';
 import type {
   AuthUser,
+  PassagePosition,
   CatalogBook,
   HomeFeed,
   OfflineDownloadRecord,
@@ -19,7 +20,17 @@ export interface DeferredPlaybackClose {
   checkpoint?: { currentTime: number; timeListened: number; duration: number };
 }
 
+export type ReadingChange = {
+  id: string;
+  type: 'reading_progress';
+  bookId: string;
+  revision: string;
+  point: PassagePosition;
+  timestamp: number;
+};
+
 export type OfflineMutation =
+  | ReadingChange
   | {
       id: string;
       type: 'preferences';
@@ -86,6 +97,7 @@ export interface OfflineSnapshot {
   preferences: UserPreferences | null;
   downloads: StoredOfflineDownloadRecord[];
   lastPlayedItemId?: string | null;
+  readingPositions?: Record<string, PassagePosition>;
   playbackPositions?: Record<string, { currentTime: number; changedAt: number; lastUpdate: number }>;
 }
 
@@ -219,6 +231,13 @@ export function writeOfflineSnapshot(
   return updateOfflineSnapshot(userId, () => patch);
 }
 
+export function writeReadingPosition(userId: string, key: string, point: PassagePosition) {
+  return updateOfflineSnapshot(userId, ({ readingPositions }) => {
+    if ((readingPositions?.[key]?.changedAt ?? 0) >= point.changedAt) return {};
+    return { readingPositions: { ...readingPositions, [key]: point } };
+  });
+}
+
 export function writeOfflinePlaybackPosition(
   userId: string,
   itemId: string,
@@ -322,6 +341,12 @@ export function enqueueOfflineMutation(
   mutation: OfflineMutation
 ): OfflineMutation[] {
   const existing = readOfflineMutations(userId);
+  if (mutation.type === 'reading_progress') {
+    if (existing.some((m) => m.id === mutation.id && m.timestamp >= mutation.timestamp)) return existing;
+    const next = [...existing.filter((m) => m.id !== mutation.id), mutation];
+    writeOfflineMutations(userId, next);
+    return next;
+  }
   if (mutation.type === 'playback_progress' && existing.some(
     (previous) => previous.type === 'playback_progress' &&
       previous.libraryItemId === mutation.libraryItemId && previous.timestamp > mutation.timestamp

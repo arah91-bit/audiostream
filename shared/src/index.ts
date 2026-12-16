@@ -1,3 +1,4 @@
+export * from './passage-map.js';
 export interface AuthUser {
   id: string;
   username: string;
@@ -603,7 +604,13 @@ export interface SyncReconcileResponse {
   syncedAt: number;
 }
 
+export interface DownloadedEbook {
+  item: EbookImport;
+  anchors: import('./passage-map.js').PassageAnchor[];
+}
+
 export interface OfflineDownloadRecord {
+  ebooks?: DownloadedEbook[];
   libraryItemId: string;
   book: CatalogBook;
   session: PlaybackSession;

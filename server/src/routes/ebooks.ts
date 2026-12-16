@@ -68,8 +68,10 @@ export function registerEbookRoutes(app: FastifyInstance, config: AppConfig, imp
     return reply.code(202).send({ item });
   });
 
-  app.get<{ Querystring: { id: string } }>('/api/ebooks/chapters', { preHandler }, async (request, reply) => {
+  app.get<{ Querystring: { id: string; revision?: string } }>('/api/ebooks/chapters', { preHandler }, async (request, reply) => {
     const chapters = await imports.readerChapters(request.session!.user.id, request.query.id ?? '', request.session!.absToken);
+    if (request.query.revision && imports.readerAsset(request.session!.user.id, request.query.id)?.revision !== request.query.revision)
+      return reply.code(409).send({ error: 'Ebook changed' });
     if (!chapters) return reply.code(404).send({ error: 'Readable chapters are unavailable' });
     return reply.header('Cache-Control', 'private, no-store').send({ chapters });
   });
@@ -89,8 +91,10 @@ export function registerEbookRoutes(app: FastifyInstance, config: AppConfig, imp
       .type(image.type).send(image.data);
   });
 
-  app.get<{ Querystring: { id: string } }>('/api/ebooks/file', { preHandler }, async (request, reply) => {
+  app.get<{ Querystring: { id: string; revision?: string } }>('/api/ebooks/file', { preHandler }, async (request, reply) => {
     const file = imports.asset(request.session!.user.id, request.query.id ?? '');
+    if (request.query.revision && imports.readerAsset(request.session!.user.id, request.query.id)?.revision !== request.query.revision)
+      return reply.code(409).send({ error: 'Ebook changed' });
     if (!file) return reply.code(404).send({ error: 'Ebook is unavailable' });
     return reply
       .header('Cache-Control', 'private, no-store')

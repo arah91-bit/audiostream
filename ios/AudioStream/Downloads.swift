@@ -80,6 +80,41 @@ final class Downloads {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
+    func saveEbook(_ item: String, id: String, revision: String, format: String) async throws -> Int {
+        guard manifest(item) != nil, ["epub", "pdf"].contains(format) else {
+            throw ListenerError("Invalid book download")
+        }
+        let query = "?id=" + pathSegment(id) + "&revision=" + pathSegment(revision)
+        let file = folder(item).appendingPathComponent("ebook-" + Pairing.digest(revision))
+        let (data, response) = try await client.data("GET", "/api/ebooks/file" + query, listener: listener)
+        guard response.statusCode == 200, !data.isEmpty,
+              response.mimeType == (format == "pdf" ? "application/pdf" : "application/epub+zip") else {
+            throw ListenerError("Could not download ebook")
+        }
+        if format == "pdf" {
+            try data.write(to: file.appendingPathExtension("pdf"), options: .atomic)
+            return data.count
+        }
+        let (text, result) = try await client.data("GET", "/api/ebooks/chapters" + query, listener: listener)
+        guard result.statusCode == 200,
+              let payload = try JSONSerialization.jsonObject(with: text) as? [String: Any],
+              let chapters = payload["chapters"] as? [Any], !chapters.isEmpty else {
+            throw ListenerError("Could not download chapters")
+        }
+        try data.write(to: file.appendingPathExtension("epub"), options: .atomic)
+        try text.write(to: file.appendingPathExtension("json"), options: .atomic)
+        return data.count + text.count
+    }
+
+    func readerData(_ item: String, revision: String) throws -> (Data, String) {
+        let file = folder(item).appendingPathComponent("ebook-" + Pairing.digest(revision))
+        let chapters = file.appendingPathExtension("json")
+        if files.fileExists(atPath: chapters.path) {
+            return (try Data(contentsOf: chapters), "application/json")
+        }
+        return (try Data(contentsOf: file.appendingPathExtension("pdf")), "application/pdf")
+    }
+
     func progress(_ id: String) -> Int { active[id] ?? 0 }
 
     func remove(_ id: String) throws {

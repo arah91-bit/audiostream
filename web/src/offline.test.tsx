@@ -1,3 +1,4 @@
+import { readOfflineMutations } from './offline/offlineStore';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -425,6 +426,23 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
         if (url === '/api/player/item-1/play' && init?.method === 'POST') {
           return Response.json({ session: liveSession });
         }
+        if (url === '/api/ebooks') {
+          const book = { ...makeHomeFeed().discoverRows[0]!.items[0], libraryItemId: 'item-1', title: liveSession.title };
+          return Response.json({ items: [{ book, status: 'ready', asset: { format: 'epub', revision: 'rev1' } }] });
+        }
+        if (url === '/api/ebooks/file?id=cat-1&revision=rev1') {
+          return new Response('EPUB', { headers: { 'Content-Type': 'application/epub+zip' } });
+        }
+        if (url === '/api/ebooks/chapters?id=cat-1&revision=rev1') {
+          return Response.json({ chapters: [
+            { title: 'Prologue', paragraphs: ['Offline passage.'] },
+            { title: 'The garden', paragraphs: ['Two words.'] },
+          ] });
+        }
+        if (url === '/api/passages/resolve') return Response.json({
+          itemId: 'item-1', duration: 3600, tracks: [['ino-1', 0, 3600]], position: null,
+          anchors: [{ time: 0, word: 0 }, { time: 1800, word: 2 }, { time: 3600, word: 3 }],
+        });
         if (url === '/api/player/item-1/download-session') {
           return Response.json({ session: liveSession });
         }
@@ -514,11 +532,15 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     // Play downloaded book offline from Saved -> falls back to cached PlaybackSession
     await user.click(await screen.findByRole('button', { name: 'Settings' }));
     await user.click(screen.getByRole('button', { name: 'Saved' }));
-    await user.click(
-      await screen.findByRole('button', {
-        name: /Play Mistborn: The Final Empire/i,
-      })
-    );
+    await user.click(await screen.findByRole('button', { name: 'Read' }));
+    expect(await screen.findByText(/Offline passage/)).toBeInTheDocument();
+    expect(readOfflineMutations('u1').some((m) => m.type === 'reading_progress')).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Contents' }));
+    await user.click(screen.getByRole('button', { name: /2. The garden/ }));
+    expect(readOfflineMutations('u1')).toContainEqual(expect.objectContaining({
+      type: 'reading_progress', point: expect.objectContaining({ value: 2 }),
+    }));
+    await user.click(screen.getByRole('button', { name: 'Listen' }));
     await screen.findByRole('dialog', { name: 'Now Playing' });
 
     // Skip forward while offline -> queues playback_progress mutation
@@ -526,9 +548,18 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       screen.getByRole('button', { name: /Forward 30 seconds/i })
     );
 
+    expect(readOfflineMutations('u1')).toContainEqual(expect.objectContaining({
+      type: 'playback_progress', currentTime: 1830,
+    }));
+    let uploadedOffset: number | undefined;
     // Reconnect: restore fetch and fire 'online' event
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/passages/checkpoint') {
+        const { position } = JSON.parse(String(init?.body));
+        uploadedOffset = position.value;
+        return Response.json({ position });
+      }
       if (url === '/api/items/item-1/progress') {
         progressSynced = true;
         return Response.json({ ok: true });
@@ -557,6 +588,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     await waitFor(() => {
       expect(progressSynced).toBe(true);
+      expect(uploadedOffset).toBe(2);
       expect(syncPayload).not.toBeNull();
     });
 

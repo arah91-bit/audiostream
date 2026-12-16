@@ -242,13 +242,19 @@ export const api = {
     jsonFetch<{ item: EbookImport }>(`/api/ebooks/retry?id=${encodeURIComponent(id)}`, { method: 'POST' }),
   ebookChapters: (id: string, signal: AbortSignal) =>
     jsonFetch<{ chapters: EbookChapter[] }>(`/api/ebooks/chapters?id=${encodeURIComponent(id)}`, { signal }),
-  passageCheckpoint: (id: string, revision: string, position: PassagePosition, mirror = false) =>
-    jsonFetch<{ position: PassagePosition }>('/api/passages/checkpoint', {
+  offlinePassages: (id: string, revision: string) =>
+    jsonFetch<{ anchors: import('@audiostream/shared').PassageAnchor[]; position: PassagePosition | null;
+      itemId: string; duration: number; tracks: (string | number)[][] }>('/api/passages/resolve', {
+      method: 'POST', body: JSON.stringify({ id, revision, target: 'text', offline: true }), signal: AbortSignal.timeout(8000),
+    }),
+  passageCheckpoint: (id: string, revision: string, position: PassagePosition, mirror = false, listenerId?: string) =>
+    jsonFetch<{ position: PassagePosition; retryMirror?: boolean }>('/api/passages/checkpoint', {
+      headers: listenerId ? { 'x-audiostream-listener': listenerId } : undefined,
       method: 'POST', body: JSON.stringify({ id, revision, position, mirror }), keepalive: true,
     }),
-  resolvePassage: (id: string, revision: string, target: 'text' | 'audio', position?: PassagePosition) =>
+  resolvePassage: (id: string, revision: string, target: 'text' | 'audio', position?: PassagePosition, timeout = 16_000) =>
     jsonFetch<PassageProjection>('/api/passages/resolve', {
-      method: 'POST', body: JSON.stringify({ id, revision, target, position }), signal: AbortSignal.timeout(16_000),
+      method: 'POST', body: JSON.stringify({ id, revision, target, position }), signal: AbortSignal.timeout(timeout),
     }),
   getSaved: () => jsonFetch<{ items: SavedBook[] }>('/api/saved'),
   saveBook: (book: CatalogBook) =>

@@ -166,6 +166,10 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
             case "/android/download/list": json = downloads.list()
             case "/android/download/remove": try downloads.remove(id); json = [String: String]()
             case "/android/download/progress": json = ["percent": downloads.progress(id)]
+            case "/android/download/ebook":
+                guard let book = body["id"] as? String, let revision = body["revision"] as? String,
+                      let format = body["format"] as? String else { return (400, "{}") }
+                json = ["bytes": try await downloads.saveEbook(id, id: book, revision: revision, format: format)]
             case "/android/download/save":
                 guard let session = body["session"] as? [String: Any] else { return (400, "{}") }
                 json = try await downloads.save(session)
@@ -227,6 +231,14 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
             throw ListenerError("Invalid listener URL")
         }
         let path = components.percentEncodedPath
+        if path == "/offline/ebook",
+           let item = components.queryItems?.first(where: { $0.name == "item" })?.value,
+           let revision = components.queryItems?.first(where: { $0.name == "revision" })?.value {
+            let (data, mime) = try downloads.readerData(item, revision: revision)
+            respond(task, url: url, status: 200, headers: ["Content-Type": mime, "Cache-Control": "no-store"])
+            task.didReceive(data)
+            return
+        }
         if path.hasPrefix("/api/") {
             let endpoint = path + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
             if let reader = ReaderEndpoint(method: "GET", path: endpoint), reader != .json {

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { FastifyInstance } from 'fastify';
-import { passageSections, type PassagePosition, type PassageProjection } from '@audiostream/shared';
+import { PDF_SCALE, passageSections, type PassagePosition, type PassageProjection } from '@audiostream/shared';
 import type { AbsClient } from '../clients/abs.js';
 import type { SessionPayload } from '../lib/cookie.js';
 import { playbackPositionVersion, type ReconcilePlaybackProgress } from '../services/playback-progress.js';
@@ -81,6 +81,11 @@ export function registerPassageRoutes(
   function map(user: string, id: string, revision: string, itemId: string,
     manifest: Awaited<ReturnType<AbsClient['getAudioManifest']>>, fine: boolean) {
     const session = manifest.session;
+    if (ebooks.readerAsset(user, id)?.format === 'pdf') {
+      const anchors = session.libraryItemId === itemId && session.duration > 0
+        ? [{ word: 0, time: 0 }, { word: PDF_SCALE, time: session.duration }] : [];
+      return { anchors, lastWord: PDF_SCALE, supplied: false, bounded: false, layout: [], volume: undefined };
+    }
     const layout = sections(user, id, revision);
     const last = layout.at(-1)?.paragraphs.at(-1);
     const lastWord = last ? last.start + last.words.length - 1 : 0;
@@ -124,6 +129,11 @@ export function registerPassageRoutes(
       const listener = request.session!;
       const user = listener.user.id;
       const pair = typeof id === 'string' && ebooks.passagePair(user, id);
+      const asset = typeof id === 'string' && ebooks.readerAsset(user, id);
+      if (!pair && asset && asset.revision === revision && validPosition(position) && position.kind === 'text' && !asset.itemId) {
+        save(user, id, revision, position);
+        return { position: stored(user, id, revision) };
+      }
       if (!pair || pair.revision !== revision || !validPosition(position)) {
         return reply.code(400).send({ error: 'A current paired ebook and activity position are required' });
       }
@@ -152,19 +162,24 @@ export function registerPassageRoutes(
             await mirrorText(listener, id, revision, pair.itemId, manifest.session.duration, position, time);
           }
         } catch {
-          // The reader's checkpoint is durable even if Audiobookshelf is unavailable.
+          return { position: stored(user, id, revision), retryMirror: true };
         }
       }
       return { position: stored(user, id, revision) };
     },
   );
 
-  app.post<{ Body: { id: string; revision: string; position?: PassagePosition; target: 'text' | 'audio' } }>(
+  app.post<{ Body: { id: string; revision: string; position?: PassagePosition; offline?: boolean; target: 'text' | 'audio' } }>(
     '/api/passages/resolve', { preHandler, bodyLimit: 4096 }, async (request, reply) => {
       const { id, revision, position, target } = request.body ?? {};
       const listener = request.session!;
       const { user, absToken } = listener;
       const pair = typeof id === 'string' && ebooks.passagePair(user.id, id);
+      const asset = typeof id === 'string' && ebooks.readerAsset(user.id, id);
+      if (!pair && asset && asset.revision === revision && !asset.itemId && target === 'text') {
+        const saved = stored(user.id, id, revision);
+        return { position: saved, word: saved?.value ?? null, time: null, accuracy: 'exact' };
+      }
       if (!pair || pair.revision !== revision || (target !== 'text' && target !== 'audio') ||
           (position !== undefined && !validPosition(position))) {
         return reply.code(400).send({ error: 'A current paired ebook is required' });
@@ -175,7 +190,7 @@ export function registerPassageRoutes(
         abs.getItemProgress(absToken, pair.itemId, AbortSignal.timeout(5000)).catch(() => null),
       ]);
       const { session } = manifest;
-      const fine = options.passageSyncMode === 'fine';
+      const fine = (!asset || asset.format !== 'pdf') && options.passageSyncMode === 'fine';
       const { layout, lastWord, anchors, supplied, volume, bounded } = map(user.id, id, revision, pair.itemId, manifest, fine);
       const saved = stored(user.id, id, revision);
       let current = saved;
@@ -186,6 +201,10 @@ export function registerPassageRoutes(
           upstreamAt > (current?.changedAt ?? 0) && upstreamAt > (position?.changedAt ?? 0) &&
           !(position?.kind === 'audio' && Math.abs(upstream.currentTime - position.value) < 3)) {
         current = { kind: 'audio', value: upstream.currentTime, changedAt: upstreamAt };
+      }
+      if (request.body.offline === true) {
+        return { anchors, position: current, duration: session.duration, itemId: session.libraryItemId,
+          tracks: session.tracks.map(t => [t.ino, t.startOffset, t.duration]) };
       }
       if (position && position.changedAt > (current?.changedAt ?? 0)) current = position;
       if (!current && bounded && target === 'audio') {

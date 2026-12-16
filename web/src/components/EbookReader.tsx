@@ -1,3 +1,4 @@
+import { readEbook } from '../offline/ebookDownload';
 import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { Bookmark, BookOpen, ChevronLeft, ChevronRight, Headphones, House, List, Maximize, Minimize, ChevronsDown, Pause, Search, X, Type, Undo2 } from 'lucide-react';
 import { passageSections, type EbookChapter, type EbookImport } from '@audiostream/shared';
@@ -88,13 +89,14 @@ function VolumePicker({ item, volumes, onSelect }: {
   );
 }
 
-export function EbookReader({ ref, item, listenerId, initialWord, syncing, onPosition, onHome, onListen, onFullscreenChange,
+export function EbookReader({ ref, item, downloadId, listenerId, initialWord, syncing, onPosition, onHome, onListen, onFullscreenChange,
   volumes, onSelectVolume }: {
   ref?: Ref<{ dismiss: () => boolean }>;
   item: EbookImport;
   volumes?: EbookImport[];
   onSelectVolume?: (item: EbookImport) => void;
   listenerId: string;
+  downloadId?: string;
   initialWord?: number;
   syncing?: boolean;
   onPosition?: (word: number) => void;
@@ -150,7 +152,10 @@ export function EbookReader({ ref, item, listenerId, initialWord, syncing, onPos
   useEffect(() => {
     if (pdf) return;
     const controller = new AbortController();
-    void api.ebookChapters(id, controller.signal)
+    const source = downloadId
+      ? readEbook(listenerId, downloadId, item).then((response) => response.json())
+      : api.ebookChapters(id, controller.signal);
+    void source
       .then(({ chapters }) => {
         if (controller.signal.aborted) return;
         if (chapters.length) setChapters(chapters);
@@ -158,7 +163,12 @@ export function EbookReader({ ref, item, listenerId, initialWord, syncing, onPos
       })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [pdf, id, retry]);
+  }, [pdf, id, retry, downloadId, listenerId, item]);
+
+  const loadPdf = useCallback(async () => {
+    const response = await readEbook(listenerId, downloadId!, item);
+    return new Uint8Array(await response.arrayBuffer());
+  }, [downloadId, listenerId, item]);
 
   const sections = useMemo(() => passageSections(chapters), [chapters]);
   const words = useMemo(() => sections.flatMap((chapter) => chapter.paragraphs.flatMap((part) => part.words)), [sections]);
@@ -352,7 +362,8 @@ export function EbookReader({ ref, item, listenerId, initialWord, syncing, onPos
           }}>
           {syncing ? <p role="status" className="reader-status">Finding your passage…</p> : pdf ? (
             <Suspense fallback={<p role="status" className="reader-status">Opening PDF…</p>}>
-              <PdfPages ref={pdfRef} url={`/api/ebooks/file?id=${encodeURIComponent(id)}`} resumeKey={pdfKey}
+              <PdfPages ref={pdfRef} loadData={downloadId ? loadPdf : undefined}
+                initialFraction={initialWord} onPosition={onPosition} url={`/api/ebooks/file?id=${encodeURIComponent(id)}`} resumeKey={pdfKey}
                 viewport={viewport} zoom={preferences.zoom} onPage={onPage} speedRead={speedRead}
                 onSpeedAvailability={setPdfCanSpeed} {...speedProps} onExitSpeed={speedProps.onExit} />
             </Suspense>

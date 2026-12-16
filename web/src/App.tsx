@@ -1,3 +1,4 @@
+import { localReading, offlineProjection, queueReading, rememberPassage, uploadReading } from './offline/readingSync';
 import { EbookReader } from './components/EbookReader';
 import { isWorkRecording } from '@audiostream/shared';
 import { isListenerVisible, subscribeAndroidForeground, nativeListener, fetchForListener, readAndroidIdentity, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from './androidListener';
@@ -386,6 +387,7 @@ function ListenerApp({
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const readerAvailable = webReaderEnabled && (!nativeListener || (isOnline && !needsSignIn));
+  const downloadedBooks = downloads.flatMap(d => d.ebooks?.map(e => e.item) ?? []);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [catalogView, setCatalogView] = useState<{
     type: CatalogCollectionType;
@@ -518,6 +520,21 @@ function ListenerApp({
     }
   }, [user, preferences, queueUpdatedAt, savedItems, withoutDismissedGrabs, needsSignIn, applyReconciledPosition, refreshHome]);
 
+  const reconnectSync = useRef(performReconnectSync);
+  reconnectSync.current = performReconnectSync;
+  // Returning to the home network need not trigger a browser online event.
+  useEffect(() => {
+    if (!pendingSyncCount || needsSignIn || !isOnline || syncingPrefs) return;
+    const retry = () => {
+      if (!document.hidden && navigator.onLine) void reconnectSync.current();
+    };
+    const timer = window.setInterval(retry, 30_000);
+    document.addEventListener('visibilitychange', retry);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', retry);
+    };
+  }, [pendingSyncCount, needsSignIn, isOnline, syncingPrefs]);
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
@@ -1197,7 +1214,7 @@ function ListenerApp({
     };
 
     const offlineSession = getOfflinePlaybackSession(user.id, itemId);
-    if ((nativeListener && options?.preferDownload && offlineSession) || needsSignIn || navigator.onLine === false) {
+    if ((options?.preferDownload && offlineSession) || needsSignIn || navigator.onLine === false) {
       if (offlineSession) {
         if (!nativeListener) await closeWebPlayback();
         if (!isCurrent()) return;
@@ -1675,7 +1692,8 @@ function ListenerApp({
         void refreshStorageUsage(next);
         return next;
       });
-      setNotice(`Downloaded "${record.book.title}".`);
+      setNotice(record.ebooks?.length ? `Downloaded audio and ebook for "${record.book.title}".`
+        : 'Audiobook saved. Use Add ebook in Offline Downloads when the ebook is ready.');
       setTimeout(() => setNotice(null), 2500);
     } catch {
       const progress = getPausedDownloadProgress(user.id, itemId);
@@ -2172,7 +2190,10 @@ function ListenerApp({
   }, [watchEbooks]);
 
   function pairedEbook(itemId?: string | null, time?: number, items = ebooks) {
-    if (!readerAvailable || !itemId) return null;
+    if (!itemId) return null;
+    const local = downloadedBooks.filter(item => item.book.libraryItemId === itemId);
+    if (!readerAvailable || local.length) items = local;
+    if (!readerAvailable && !local.length) return null;
     const ready = items.filter(item => item.status === 'ready' && item.asset && item.book.libraryItemId === itemId);
     if (attachment?.status === 'ready' && attachment.asset && attachment.book.libraryItemId === itemId &&
         !ready.some(item => item.book.id === attachment.book.id)) ready.unshift(attachment);
@@ -2183,22 +2204,54 @@ function ListenerApp({
     return matching.length === 1 ? matching[0] : null;
   }
 
-  function savePassage(item: EbookImport, position: PassagePosition, mirror = false) {
-    if (item.asset?.format === 'epub' && item.book.libraryItemId &&
-        (position.kind !== 'audio' || coversTime(item, position.value))) {
-      void api.passageCheckpoint(item.book.id, item.asset.revision, position, mirror).catch(() => {});
+  function savePassage(item: EbookImport, position: PassagePosition, upload = true) {
+    if (!item.asset) return;
+    if (position.kind === 'audio') {
+      if (coversTime(item, position.value)) {
+        void api.passageCheckpoint(item.book.id, item.asset.revision, position, false, user.id).catch(() => {});
+      }
+      return;
+    }
+    const change = queueReading(user.id, item, position);
+    setPendingSyncCount(readOfflineMutations(user.id).length);
+    if (upload && navigator.onLine) {
+      void uploadReading(user.id, change).then(() => setPendingSyncCount(readOfflineMutations(user.id).length));
     }
   }
 
   const recordReading = useCallback((word: number) => {
     const open = readingRef.current?.item;
     if (!open) return;
-    latestText.current = { kind: 'text', value: word, changedAt: Math.max(Date.now(), (latestText.current?.changedAt ?? 0) + 1) };
-    if (Date.now() - lastTextUpload.current >= 1200) {
-      lastTextUpload.current = Date.now();
-      savePassage(open, latestText.current);
+    const now = Date.now();
+    latestText.current = { kind: 'text', value: word, changedAt: Math.max(now, (latestText.current?.changedAt ?? 0) + 1) };
+    const upload = now - lastTextUpload.current >= 3000;
+    if (upload) lastTextUpload.current = now;
+    savePassage(open, latestText.current, upload);
+  }, [user.id]);
+
+  function copyFor(item: EbookImport) {
+    return downloads.find(d => d.libraryItemId === item.book.libraryItemId)?.ebooks?.find(e =>
+      e.item.book.id === item.book.id && e.item.asset?.revision === item.asset?.revision);
+  }
+
+  async function resolveReading(item: EbookImport, target: 'audio' | 'text', live?: PassagePosition) {
+    if (!item.asset) return null;
+    const copy = copyFor(item);
+    const session = copy && getOfflinePlaybackSession(user.id, item.book.libraryItemId!);
+    const local = localReading(user.id, item);
+    const source = local && local.changedAt > (live?.changedAt ?? 0) ? local : live;
+    const fallback = copy && session ? offlineProjection(user.id, copy, session, source) : null;
+    if (navigator.onLine && !needsSignIn) {
+      const remote = await api.resolvePassage(item.book.id, item.asset.revision, target, source,
+        copy ? 2500 : 16000).catch(() => null);
+      if (remote && ('position' in remote || 'word' in remote || 'time' in remote)) {
+        if (remote.position) void rememberPassage(user.id, item, remote.position);
+        return remote;
+      }
     }
-  }, []);
+    return fallback ?? (source?.kind === 'text' ? { position: source, word: source.value, time: null } : null);
+  }
+
   useEffect(() => {
     function checkpoint() {
       const open = readingRef.current?.item;
@@ -2217,7 +2270,7 @@ function ListenerApp({
   }
 
   async function openEbook(item: EbookImport, fromPlayer = false) {
-    if (!readerAvailable || item.status !== 'ready') return;
+    if ((!readerAvailable && !copyFor(item)) || item.status !== 'ready') return;
     const observed = session?.libraryItemId === item.book.libraryItemId ? playerControls.current?.passagePosition() : undefined;
     if (fromPlayer) {
       const live = pairedEbook(session?.libraryItemId, observed?.time ?? playbackState.globalTime);
@@ -2240,10 +2293,10 @@ function ListenerApp({
     setSession(null);
     latestText.current = undefined;
     const asset = item.asset;
-    const paired = item.book.libraryItemId && asset?.format === 'epub';
+    const paired = Boolean(asset);
     setReading({ item, syncing: Boolean(paired) });
     if (!paired) return;
-    const projection = await api.resolvePassage(item.book.id, asset.revision, 'text', position).catch(() => null);
+    const projection = await resolveReading(item, 'text', position);
     if (passageRequest.current === request) {
       const sameText = projection?.position?.kind === 'text';
       const word = sameText || coversTime(item, projection?.time) ? projection?.word ?? undefined : undefined;
@@ -2260,12 +2313,10 @@ function ListenerApp({
     const current = () => request === passageRequest.current;
     setReading((open) => open ? { ...open, syncing: true } : open);
     const asset = item.asset;
-    const projection = asset?.format === 'epub'
-      ? await api.resolvePassage(item.book.id, asset.revision, 'audio', latestText.current).catch(() => null)
-      : null;
+    if (latestText.current) savePassage(item, latestText.current);
+    const projection = await resolveReading(item, 'audio', latestText.current);
     if (!current()) return;
-    // Only the server can establish that the recording and its speech map
-    // are still current. Never invent a start time for a stale volume or gap.
+    // Never invent a start time for a stale volume or gap.
     const resumeTime = projection?.time ?? undefined;
     const unmapped = asset?.format === 'epub' && (projection == null ||
       (resumeTime == null && (projection.position != null || latestText.current != null)));
@@ -2276,7 +2327,7 @@ function ListenerApp({
       return;
     }
     const opened = await playLibraryItem(itemId, item.book, {
-      resumeTime, passageGuard: current, skipAutoSeries: true,
+      resumeTime, passageGuard: current, skipAutoSeries: true, preferDownload: Boolean(copyFor(item)),
     });
     if (!opened && current()) setReading((open) => open ? { ...open, syncing: false } : open);
   }
@@ -2300,7 +2351,7 @@ function ListenerApp({
   }, [ebooks, selectedBook?.id]);
 
   useEffect(() => {
-    if (!webReaderEnabled && readingRef.current) closeReader();
+    if (!webReaderEnabled && readingRef.current && !copyFor(readingRef.current.item)) closeReader();
   }, [webReaderEnabled]);
 
   const previousTab = useRef(activeTab);
@@ -2361,7 +2412,8 @@ function ListenerApp({
         )}
         {reading ? (
           <EbookReader ref={readerControls} key={JSON.stringify([user.id, reading.item.book.id, reading.item.asset?.revision])} item={reading.item} listenerId={user.id}
-            volumes={ebooks} onSelectVolume={(item) => void openEbook(item)}
+            downloadId={copyFor(reading.item)?.item.book.libraryItemId ?? undefined}
+            volumes={copyFor(reading.item) ? downloadedBooks : ebooks} onSelectVolume={(item) => void openEbook(item)}
             initialWord={reading.word} syncing={reading.syncing} onPosition={recordReading} onFullscreenChange={setReaderFullscreen}
             onHome={() => handleSelectTab('home')} onListen={reading.item.book.libraryItemId ? listenFromReader : undefined} />
         ) : catalogView ? (
@@ -2535,6 +2587,8 @@ function ListenerApp({
             <SavedView
               ebooks={readerAvailable ? ebooks : []}
               onRead={(item) => void openEbook(item)}
+              onDownloadEbook={isOnline && !needsSignIn && !downloadingItemId
+                ? (dl) => void handleDownloadItem(dl.libraryItemId, dl.book) : undefined}
               items={savedItems}
               queue={queue}
               downloads={downloads}

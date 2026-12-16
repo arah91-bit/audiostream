@@ -1,3 +1,5 @@
+import { localReading, queueReading, uploadReading } from './readingSync';
+import type { EbookImport } from '@audiostream/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enqueueOfflineMutation, readOfflineMutations } from './offlineStore';
 import { flushOfflineSync } from './syncManager';
@@ -158,4 +160,30 @@ describe('offline playback progress sync', () => {
     expect(successfulItems).toEqual(['/api/items/item-1/progress', '/api/items/item-2/progress']);
     expect(readOfflineMutations(userId)).toEqual([]);
   });
+});
+
+it('preserves reading changes through failures, overlapping uploads, and later rewinds', async () => {
+  const item = { book: { id: 'book' }, asset: { revision: 'rev' } } as EbookImport;
+  const first = queueReading(userId, item, { changedAt: 10, kind: 'text', value: 5 });
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+    url === '/api/sync' ? syncResponse() : new Response(null, { status: 503 }));
+  try {
+    await flushOfflineSync(params);
+    expect(readOfflineMutations(userId)).toEqual([first]);
+    let resolve!: (response: Response) => void;
+    fetch.mockImplementationOnce(() => new Promise<Response>((done) => { resolve = done; }));
+    const pending = uploadReading(userId, first);
+    const rewind = queueReading(userId, item, { changedAt: 11, kind: 'text', value: 2 });
+    resolve(Response.json({ position: first.point }));
+    await pending;
+    expect(readOfflineMutations(userId)).toEqual([rewind]);
+    fetch.mockImplementationOnce(async () => Response.json({ position: rewind.point }));
+    await flushOfflineSync(params);
+    expect(readOfflineMutations(userId)).toHaveLength(0);
+    expect(localReading(userId, item)).toEqual(rewind.point);
+    expect(localReading('other', item)).toBeUndefined();
+  } finally {
+    fetch.mockRestore();
+    localStorage.clear();
+  }
 });

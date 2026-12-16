@@ -28,6 +28,7 @@ import { SwipeToRemove } from './SwipeToRemove';
 interface SavedViewProps {
   items: SavedBook[];
   ebooks?: EbookImport[];
+  onDownloadEbook?: (download: OfflineDownloadRecord) => void;
   onRead?: (item: EbookImport) => void;
   queue?: PlayQueueItem[];
   downloads?: OfflineDownloadRecord[];
@@ -102,6 +103,7 @@ export function SavedView({
   items,
   ebooks = [],
   onRead,
+  onDownloadEbook,
   queue = [],
   downloads = [],
   onSelectBook,
@@ -465,6 +467,13 @@ export function SavedView({
                     </p>
                   </div>
                 </button>
+                {dl.ebooks?.length ? (
+                  <button type="button" className="text-xs font-semibold text-[var(--accent)]"
+                    onClick={() => onRead?.(dl.ebooks![0].item)}>Read</button>
+                ) : onDownloadEbook && (
+                  <button type="button" className="text-xs font-semibold text-[var(--accent)]"
+                    onClick={() => onDownloadEbook(dl)}>Add ebook</button>
+                )}
                 <button
                   type="button"
                   onClick={() => onPlayLibraryItem(dl.libraryItemId, true)}

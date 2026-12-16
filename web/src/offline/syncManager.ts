@@ -1,3 +1,4 @@
+import { uploadReading } from './readingSync';
 import type {
   PlayQueueState,
   SavedBook,
@@ -65,7 +66,9 @@ async function reconcileOfflineSync({
 
   for (const mutation of mutations) {
     const version = JSON.stringify(mutation);
-    if ('libraryItemId' in mutation) {
+    if (mutation.type === 'reading_progress') {
+      await uploadReading(userId, mutation);
+    } else if ('libraryItemId' in mutation) {
       const { libraryItemId: item, timestamp } = mutation;
       try {
         let result: PlaybackProgressResponse;
@@ -130,7 +133,7 @@ async function reconcileOfflineSync({
   }, userId);
 
   for (const mutation of mutations) {
-    if (!('libraryItemId' in mutation)) acknowledged.add(JSON.stringify(mutation));
+    if (mutation.type !== 'reading_progress' && !('libraryItemId' in mutation)) acknowledged.add(JSON.stringify(mutation));
   }
   removeAcknowledged();
 

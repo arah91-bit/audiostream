@@ -124,9 +124,15 @@ export class EbookImports {
     return file.format;
   }
 
+  readerAsset(user: string, id: string) {
+    const row = this.row(user, id);
+    return row?.status === 'ready' && row.revision
+      ? { revision: row.revision, format: row.format, itemId: row.attached_item_id } : null;
+  }
+
   passagePair(user: string, id: string) {
     const row = this.row(user, id);
-    return row?.status === 'ready' && row.revision && row.attached_item_id && row.format === 'epub'
+    return row?.status === 'ready' && row.revision && row.attached_item_id && (row.format === 'epub' || row.format === 'pdf')
       ? { itemId: row.attached_item_id, revision: row.revision } : null;
   }
 

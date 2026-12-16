@@ -1,3 +1,4 @@
+import { PDF_SCALE } from '@audiostream/shared';
 import {
   useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type Ref, type RefObject,
@@ -91,10 +92,13 @@ function pageAt(offsets: number[], y: number) {
 
 const gap = 12;
 
-export default function PdfPages({ url, resumeKey, viewport, zoom, ref, onPage, speedRead, running, wpm,
+export default function PdfPages({ url, loadData, initialFraction, onPosition, resumeKey, viewport, zoom, ref, onPage, speedRead, running, wpm,
   onSpeedAvailability, onRunningChange, onPace, onExitSpeed }: {
   url: string;
   resumeKey: string;
+  loadData?: () => Promise<Uint8Array>;
+  initialFraction?: number;
+  onPosition?: (value: number) => void;
   viewport: RefObject<HTMLDivElement | null>;
   zoom: number;
   ref: Ref<{ goTo: (page: number) => void }>;
@@ -130,7 +134,7 @@ export default function PdfPages({ url, resumeKey, viewport, zoom, ref, onPage, 
     async function open() {
       if (nativeListener) {
         const [{ openNativePdf }, bytes] = await Promise.all([
-          import('./nativePdf'), nativePdfBytes(url, signal),
+          import('./nativePdf'), loadData ? loadData() : nativePdfBytes(url, signal),
         ]);
         if (signal.aborted) return;
         task = openNativePdf(bytes);
@@ -138,7 +142,9 @@ export default function PdfPages({ url, resumeKey, viewport, zoom, ref, onPage, 
         const pdfjs = await import('pdfjs-dist');
         if (signal.aborted) return;
         pdfjs.GlobalWorkerOptions.workerSrc = worker;
-        task = pdfjs.getDocument({ url, withCredentials: true, enableXfa: false });
+        const data = loadData && await loadData();
+        if (signal.aborted) return;
+        task = pdfjs.getDocument(data ? { data, enableXfa: false } : { url, withCredentials: true, enableXfa: false });
       }
       const document = await task.promise;
       if (signal.aborted) return;
@@ -146,11 +152,16 @@ export default function PdfPages({ url, resumeKey, viewport, zoom, ref, onPage, 
       if (signal.aborted) return;
       const { width, height } = first.getViewport({ scale: 1 });
       setRatios(new Map([[1, height / width]]));
+      if (initialFraction !== undefined) {
+        const number = Math.min(document.numPages, 1 + Math.floor(initialFraction / PDF_SCALE * document.numPages + .00001));
+        position.current = { page: number, fraction: 0 };
+        setPage(number);
+      }
       setPdf(document);
     }
     void open().catch(() => { if (!signal.aborted) setFailed(true); });
     return () => { controller.abort(); void task?.destroy().catch(() => {}); };
-  }, [url]);
+  }, [url, loadData, initialFraction]);
 
   useEffect(() => {
     const element = viewport.current;
@@ -218,11 +229,15 @@ export default function PdfPages({ url, resumeKey, viewport, zoom, ref, onPage, 
     return () => element.removeEventListener('scroll', onScroll);
   }, [viewport, total, width, speedRead, jump, offsets, updateRange]);
 
+  const lastPage = useRef(0);
+  const reportPosition = useEffectEvent((value: number) => onPosition?.(value));
   const reportPage = useEffectEvent(onPage);
   const reportSpeedAvailability = useEffectEvent(onSpeedAvailability);
   useEffect(() => {
     if (!pdf) return;
     reportPage(current, pdf.numPages);
+    if (lastPage.current && lastPage.current !== current) reportPosition(Math.ceil((current - 1) / pdf.numPages * PDF_SCALE));
+    lastPage.current = current;
     saveReaderValue(resumeKey, current);
     let cancelled = false;
     setPageWords([]);
@@ -240,6 +255,7 @@ export default function PdfPages({ url, resumeKey, viewport, zoom, ref, onPage, 
 
   function moveWord(delta: number) {
     const next = Math.max(0, Math.min(pageWords.length - 1, word + delta));
+    if (word !== next) onPosition?.(Math.round((current - 1 + next / pageWords.length) / total * PDF_SCALE));
     setWord(next);
     saveReaderValue(resumeKey + ':speed', { page: current, word: next });
   }

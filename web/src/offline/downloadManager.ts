@@ -1,6 +1,9 @@
+import { saveEbook, removeEbook } from './ebookDownload';
+import { rememberPassage, offlineProjection } from './readingSync';
 import { nativeListener, fetchForListener, iosListener } from '../androidListener';
 import type {
   CatalogBook,
+  DownloadedEbook,
   OfflineDownloadRecord,
   PlaybackSession,
 } from '@audiostream/shared';
@@ -63,9 +66,46 @@ export function downloadLibraryItem(
   libraryItemId: string,
   onProgress?: (percent: number) => void
 ): Promise<OfflineDownloadRecord> {
-  return serializeMediaWrite(userId, libraryItemId, () =>
-    storeLibraryItem(userId, book, libraryItemId, onProgress)
-  );
+  return serializeMediaWrite(userId, libraryItemId, async () => {
+    const audio = await storeLibraryItem(userId, book, libraryItemId, pct => onProgress?.(Math.min(99, pct)));
+    const ebooks: DownloadedEbook[] = [...audio.ebooks ?? []];
+    let totalBytes = audio.totalBytes;
+    try {
+      requireActiveListener(userId);
+      const { items, enabled } = await api.ebooks(AbortSignal.timeout(8000));
+      if (enabled === false) return audio;
+      const ready = items.filter(e => e.status === 'ready' && e.asset && e.book.libraryItemId === libraryItemId);
+      if (!ready.length) {
+        const { item } = await api.attachedEbook(libraryItemId, AbortSignal.timeout(8000));
+        if (item?.status === 'ready' && item.asset) ready.push(item);
+      }
+      const tracks = audio.session.tracks.map(t => [t.ino, t.startOffset, t.duration]);
+      for (const item of ready) {
+        if (ebooks.some(e => e.item.book.id === item.book.id)) continue;
+        try {
+          requireActiveListener(userId);
+          const map = await api.offlinePassages(item.book.id, item.asset!.revision).catch(() => null);
+          const matched = map?.itemId === libraryItemId && map.duration === audio.session.duration &&
+            JSON.stringify(map.tracks) === JSON.stringify(tracks);
+          if (matched && map.position) await rememberPassage(userId, item, map.position);
+          totalBytes += await saveEbook(userId, libraryItemId, item);
+          ebooks.push({ item, anchors: matched ? map.anchors : [] });
+        } catch { /* A missing volume should not discard other downloaded books. */ }
+      }
+      if (ebooks.length === (audio.ebooks?.length ?? 0)) return audio;
+      const record = { ...audio, ebooks, totalBytes };
+      await writeOfflineDownloads(userId, downloads => {
+        requireActiveListener(userId);
+        return downloads.map(entry => entry.libraryItemId === libraryItemId ? record : entry);
+      });
+      return record;
+    } catch {
+      requireActiveListener(userId);
+      return audio;
+    } finally {
+      onProgress?.(100);
+    }
+  });
 }
 
 async function storeLibraryItem(
@@ -296,7 +336,10 @@ async function deleteStoredLibraryItem(
     try {
       const cache = await caches.open(audioCacheName(userId));
       if (target) {
-        await Promise.all(target.trackUrls.map((url) => cache.delete(url)));
+        await Promise.allSettled([
+          ...target.trackUrls.map((url) => cache.delete(url)),
+          ...(target.ebooks ?? []).map(({ item }) => removeEbook(userId, libraryItemId, item)),
+        ]);
         if (target.session.coverUrl) {
           await cache.delete(target.session.coverUrl);
         }
@@ -342,13 +385,23 @@ export function getOfflinePlaybackSession(
     if (pending.type === 'mark_finished') currentTime = record.session.duration;
   }
 
-  return {
+  const session: PlaybackSession = {
     ...record.session,
     sessionId: `offline-${libraryItemId}`,
     currentTime,
     positionChangedAt,
     positionLastUpdate,
   };
+  for (const ebook of record.ebooks ?? []) {
+    const match = offlineProjection(userId, ebook, session);
+    const volume = ebook.item.volume;
+    if (match?.position.kind !== 'text' || match.time == null || match.position.changedAt <= (session.positionChangedAt ?? 0) ||
+        (volume && (match.time < volume.start || match.time >= volume.end))) continue;
+    session.positionChangedAt = match.position.changedAt;
+    session.currentTime = match.time;
+    if (nativeListener) session.passageTime = match.time;
+  }
+  return session;
 }
 
 export async function getOfflineStorageEstimate(

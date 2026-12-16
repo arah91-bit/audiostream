@@ -220,14 +220,17 @@ final class ListenerWebView {
                         account.listener, range, ifRange, account.generation);
                 try {
                     int status = upstream.getResponseCode();
+                    boolean epubDownload = "/api/ebooks/file".equals(path) && status == 200
+                            && "application/epub+zip".equals(header(request, "Accept"))
+                            && "application/epub+zip".equals(upstream.getContentType());
                     if ((status >= 300 && status < 400)
-                            || (reader && !acceptsReaderType(path, status, upstream.getContentType()))) {
+                            || (reader && !epubDownload && !acceptsReaderType(path, status, upstream.getContentType()))) {
                         upstream.disconnect();
                         return response(502, "text/plain", Map.of(), new ByteArrayInputStream(new byte[0]));
                     }
                     InputStream content = status < 400 ? upstream.getInputStream() : upstream.getErrorStream();
                     Map<String, String> headers = new HashMap<>();
-                    for (String key : new String[]{"Content-Length", "Content-Range", "Accept-Ranges",
+                    for (String key : new String[]{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges",
                             "ETag", "Last-Modified", "Cache-Control"}) {
                         String value = upstream.getHeaderField(key);
                         if (value != null) headers.put(key, value);

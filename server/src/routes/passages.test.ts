@@ -206,3 +206,29 @@ it('keeps ordinary whole-book playback available without a map', async () => {
     accuracy: 'coarse', time: 100,
   });
 });
+
+it('returns the recording-specific offline map without creating a listening event', async () => {
+  volume();
+  const result = await post('resolve', { target: 'text', offline: true });
+  expect(result).toMatchObject({ itemId: 'audio', duration: 1000, anchors: points, tracks: [] });
+  expect(stored()).toBeUndefined();
+  expect(reconcile).not.toHaveBeenCalled();
+});
+
+it('keeps text durable and requests another mirror when the audio service fails', async () => {
+  reconcile.mockRejectedValueOnce(new Error('offline'));
+  const position = { kind: 'text', value: 400, changedAt: 200 };
+  expect(await post('checkpoint', { position, mirror: true })).toMatchObject({ position, retryMirror: true });
+  expect(stored()).toEqual({ kind: 'text', value: 400, changed_at: 200 });
+  await post('checkpoint', { position, mirror: true });
+  expect(reconcile).toHaveBeenLastCalledWith(expect.anything(), 'audio', 200, { currentTime: 500 }, expect.any(Function));
+});
+
+it('projects PDF page progress proportionally and preserves the original time', async () => {
+  db.exec(`INSERT INTO ebook_assets (revision, format, bytes, chapters_json) VALUES ('edition','pdf',x'01','[]');
+    INSERT INTO ebook_imports (user_id,book_id,book_json,edition_json,status,updated_at,revision,attached_item_id)
+    VALUES ('reader','book','{}','{}','ready',1,'edition','audio')`);
+  const position = { kind: 'text' as const, value: 25_000_000, changedAt: 120 };
+  expect(await resolve('audio', position)).toMatchObject({ position, time: 250 });
+  expect(refine).not.toHaveBeenCalled();
+});
