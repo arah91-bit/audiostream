@@ -72,14 +72,14 @@ export function OwnerActivity({ section }: {section: 'overview' | 'queue' | 'his
         ['Books with progress in 30 days', activity.stats.books],
         ['Listening hours in 30 days', ((activity.stats.seconds ?? 0) / 3600).toFixed(1)],
         ['Active acquisitions', rows?.length],
-      ].map(([label, value]) => <div key={label} className="rounded-lg border border-[var(--border-subtle)] p-4"><dt>{label === 'Active acquisitions'
-        ? <a className="text-[var(--accent)] underline" href="#queue">Active acquisitions</a> : label}</dt>
+      ].map(([label, value]) => <div key={label} className="relative rounded-lg border border-[var(--border-subtle)] p-4"><dt>{label === 'Active acquisitions'
+        ? <a className="text-[var(--accent)] underline after:absolute after:inset-0" href="#queue">Active acquisitions</a> : label}</dt>
         <dd className="text-3xl">{value}</dd></div>)}</dl>
-        {updated && <p className="text-xs text-[var(--text-secondary)]">Activity updated {new Date(updated).toLocaleTimeString()}</p>}
-        <ActionCounts /></>
+        {updated && <p className="text-xs text-[var(--text-secondary)]">Activity updated {new Date(updated).toLocaleTimeString()}</p>}</>
       : rows?.length ? <ul className="divide-y">{rows.map(job => <li key={job.id + ':' + job.status} className="py-3">
         <strong>{job.title}</strong> · {job.status}<p>{job.message}</p>
         <time dateTime={new Date(job.updated).toISOString()}>{new Date(job.updated).toLocaleString()}</time>
       </li>)}</ul> : <p>{section === 'history' ? 'No completed or failed acquisitions.' : 'No active acquisitions in Saved.'}</p>)}
+    {section === 'overview' && <ActionCounts />}
   </section>;
 }

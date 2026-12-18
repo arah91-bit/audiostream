@@ -222,11 +222,11 @@ button[aria-label^="Close"] { min-width: 44px; min-height: 44px; }
 }
 
 dialog[data-book-detail] { overflow-wrap: anywhere; }
-dialog[data-book-detail] button { min-height: 40px; }
+dialog[data-book-detail] button { min-height: 44px; }
 dialog[data-book-detail] h2 { text-wrap: pretty; }
 dialog[data-book-detail] img[alt=""] { width: clamp(78px, 25vw, 120px); height: auto; aspect-ratio: 1; align-self: flex-start; }
 .book-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.book-actions > button { min-height: 46px; flex-wrap: wrap; }
+dialog[data-book-detail] .book-actions > button { min-height: 48px; flex-wrap: wrap; }
 .book-actions > button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 @media (min-width: 460px) {
   .book-actions:has(> :nth-child(3):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -247,3 +247,21 @@ dialog[data-book-detail] img[alt=""] { width: clamp(78px, 25vw, 120px); height: 
 .provider-panel:has([role=alert]) .provider-state { display: none; }
 .provider-panel form:has(:user-invalid) button[type=submit] { outline: 2px solid var(--accent); }
 .owner-dashboard [role=alert] { border-left: 3px solid var(--accent); padding-left: 12px; }
+
+
+/* Keep the mini-player against the fixed-height navigation at any text size. */
+[aria-label="Mini-player"] { bottom: calc(64px + env(safe-area-inset-bottom)); }
+section[aria-labelledby="continue-listening"] { container-type: inline-size; }
+.resume-card { overflow-wrap: anywhere; }
+.resume-card button { max-width: 100%; }
+@container (max-width: 16rem) {
+  .resume-card { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px; }
+  .resume-card > img { max-width: 92px; }
+  .resume-card button:last-child { padding-inline: 12px; border-radius: 24px; }
+}
+@media (max-width: 430px) {
+  .listener-header > :first-child > :first-child { width: 36px; height: 36px; }
+  .listener-header svg { width: 20px; height: 20px; }
+  .listener-header :is(a,button) { padding: 8px; }
+  .listener-header > :last-child { gap: 6px; }
+}

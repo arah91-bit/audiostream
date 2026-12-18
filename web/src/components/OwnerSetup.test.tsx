@@ -317,3 +317,50 @@ it('keeps rejected ebook requests available and lets the owner correct the URL',
   await user.click(screen.getByRole('link', { name: 'Set up Pushbullet alerts' }));
   expect(await screen.findByLabelText(/Pushbullet access token/)).toBeVisible();
 });
+
+it('keeps the provider draft across sections and clears the badge when an edit is reverted', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    if (input === '/api/owner/session') return new Response(null, { status: 204 });
+    if (input === '/api/owner/configuration') return Response.json({
+      settings: { audnexusEnabled: 'true', audnexusUrl: 'https://catalog.example.test/' },
+      secretsConfigured: {},
+      connections: {
+        personalProwlarr: { status: 'connected' },
+        qBittorrent: { status: 'unavailable', diagnostic: { message: 'Connection refused' } },
+      },
+    });
+    if (input === '/api/owner/search-sources') return Response.json([]);
+    if (input === '/api/owner/reports') return Response.json([]);
+    return new Response(null, { status: 503 });
+  });
+  window.history.replaceState(null, '', '/setup#sources');
+  render(<OwnerSetup />);
+  const user = userEvent.setup();
+  expect(await screen.findByRole('button', { name: /Personal downloaders unavailable/ })).toBeVisible();
+  const provider = screen.getByRole('button', { name: /Audnexus Enabled/ });
+  await user.click(provider);
+  const enabled = screen.getByRole('checkbox', { name: 'Enable Audnexus search' });
+  await user.click(enabled);
+  expect(provider).toHaveTextContent('Unsaved changes');
+  await user.click(screen.getByRole('link', { name: 'Needs review' }));
+  await screen.findByText('No open reports.');
+  await user.click(screen.getByRole('link', { name: 'Sources' }));
+  expect(await screen.findByRole('checkbox', { name: 'Enable Audnexus search' })).not.toBeChecked();
+  await user.click(enabled);
+  expect(provider).not.toHaveTextContent('Unsaved changes');
+});
+
+it('keeps independent review links available during an acquisition outage', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    if (input === '/api/owner/session') return new Response(null, { status: 204 });
+    if (input === '/api/owner/configuration') return Response.json({ settings: {}, secretsConfigured: {} });
+    if (input === '/api/owner/ebooks') return Response.json({ items: [] });
+    if (input === '/api/owner/reports') return Response.json([{ id: 3 }]);
+    return new Response(null, { status: 503 });
+  });
+  window.history.replaceState(null, '', '/setup#overview');
+  render(<OwnerSetup />);
+  expect(await screen.findByText(/Activity is unavailable/)).toBeVisible();
+  expect(await screen.findByRole('link', { name: 'Open listener reports 1' })).toHaveAttribute('href', '#reports');
+  expect(screen.getByRole('link', { name: 'Unresolved ebook imports All clear' })).toHaveAttribute('href', '#ebooks');
+});

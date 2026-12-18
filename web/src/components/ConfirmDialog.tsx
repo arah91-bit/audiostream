@@ -22,7 +22,7 @@ export function ConfirmDialog({ title, description, action, onCancel, onConfirm 
   }, []);
   return (
     <dialog ref={ref} data-confirmation aria-labelledby={id} aria-describedby={id + '-description'}
-      onCancel={e => { e.preventDefault(); onCancel(); }}
+      onCancel={e => { e.preventDefault(); e.stopPropagation(); onCancel(); }}
       onClick={e => { e.stopPropagation(); if (e.target === e.currentTarget) onCancel(); }}
       onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); onCancel(); } }}
       className="m-auto w-[min(90vw,24rem)] rounded-3xl bg-[var(--bg-surface)] text-[var(--text-primary)] backdrop:bg-black/70">

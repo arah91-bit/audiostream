@@ -30,6 +30,12 @@ const serviceNames: Record<string, string> = {
   ollama: 'Ollama',
 };
 
+function downloaderStatus(connections: ConfigurationView['connections']) {
+  const states = ['personalProwlarr', 'qBittorrent', 'personalTorrentImport']
+    .map(name => connections[name]?.status ?? 'unconfigured');
+  return (['unavailable', 'unconfigured', 'checking'] as const).find(state => states.includes(state)) ?? 'connected';
+}
+
 const sections = {
   overview: 'Overview', queue: 'Queue', ebooks: 'Ebook imports', history: 'History', library: 'Library & pairing',
   reports: 'Needs review', sources: 'Sources', profiles: 'Profiles', grouping: 'Book grouping', passage: 'Passage sync', installation: 'Installation & notifications',
@@ -96,7 +102,7 @@ export function OwnerConfiguration() {
   const candidateChecks = Object.entries(configuration?.candidateConnections ?? {});
 
   return (
-    <div className="mt-6 grid gap-8 md:grid-cols-[13rem_minmax(0,1fr)]">
+    <div className="mt-6 grid min-w-0 grid-cols-1 gap-8 [overflow-wrap:anywhere] md:grid-cols-[13rem_minmax(0,1fr)]">
       <nav aria-label="Dashboard sections">
         <select aria-label="Dashboard section" className="w-full rounded border bg-[var(--bg-surface)] p-3 md:hidden" value={section}
           onChange={event => { window.location.hash = event.target.value; }}>
@@ -195,14 +201,14 @@ export function OwnerConfiguration() {
       )}
       {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
       </div>
-      <div hidden={section !== 'sources'} className="space-y-6">
+      <div hidden={section !== 'sources'} className="space-y-6 [&_fieldset]:min-w-0 [&_legend]:max-w-full">
       <h2 className="listening-title text-2xl">Sources</h2>
       <p className="text-sm text-[var(--text-secondary)]">Open a provider to check its connection or edit its settings. Unsaved edits stay here until you leave the dashboard.</p>
       {configuration && section === 'sources' && <IndexerPriorities />}
       {configuration && <ProviderPanel title="Spokarr" form={SpokarrConfiguration}
         status={configuration.connections?.spokarr?.status ?? 'Unconfigured'} configuration={configuration} onSaved={setConfiguration} />}
       {configuration?.connections?.personalProwlarr && configuration.connections.qBittorrent && <ProviderPanel title="Personal downloaders" form={PersonalTorrentConfiguration}
-        status={configuration.connections?.personalProwlarr?.status ?? 'Unconfigured'} configuration={configuration} onSaved={setConfiguration} />}
+        status={downloaderStatus(configuration.connections)} configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <ProviderPanel title="AudiobookDB" form={AudiobookDbConfiguration}
         status={configuration.settings.audiobookDbAgreementConfirmed === 'true' ? 'Enabled' : 'Off'} configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <ProviderPanel title="Audnexus" form={AudnexusConfiguration}

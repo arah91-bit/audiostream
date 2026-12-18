@@ -1,3 +1,4 @@
+import { ClearQueue } from './ConfirmDialog';
 import type { CatalogBook, PlayQueueItem } from '@audiostream/shared';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -93,4 +94,29 @@ it('uses the reconciliation timestamp, marks the selected speed and disables off
   expect(screen.getByRole('status')).toHaveTextContent(new Date(now).getFullYear().toString());
   expect(screen.getByRole('status')).toHaveTextContent('2 pending changes');
   expect(screen.getByRole('button', { name: 'Sync Now' })).toBeDisabled();
+});
+
+it('confirms the number of books, cancels safely and can undo clearing the queue', async () => {
+  const queue: PlayQueueItem[] = [
+    { book, edition, source: 'manual', addedAt: 1 },
+    { book: { ...book, id: 'second' }, edition, source: 'manual', addedAt: 2 },
+  ];
+  const actions = userEvent.setup();
+  const clear = vi.fn();
+  const restore = vi.fn();
+  const { rerender } = render(<ClearQueue queue={queue} clear={clear} restore={restore} />);
+  const opener = screen.getByRole('button', { name: 'Clear queue' });
+  await actions.click(opener);
+  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/Remove 2 books/);
+  await actions.keyboard('{Escape}');
+  expect(opener).toHaveFocus();
+  expect(clear).not.toHaveBeenCalled();
+  await actions.click(opener);
+  await actions.click(screen.getByRole('button', { name: 'Clear all' }));
+  expect(clear).toHaveBeenCalledOnce();
+  rerender(<ClearQueue queue={[]} clear={clear} restore={restore} />);
+  await actions.click(screen.getByRole('button', { name: 'Undo clear' }));
+  expect(restore).toHaveBeenCalledWith(queue);
+  expect(screen.queryByRole('button', { name: 'Undo clear' })).toBeNull();
 });

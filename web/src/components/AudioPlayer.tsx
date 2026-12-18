@@ -1396,7 +1396,7 @@ export function AudioPlayer({
                 style={{
                   color: sheet === 'queue' ? ambient.primary : 'var(--text-secondary)',
                 }}
-                aria-label={queue.length > 0 ? `Queue (${queue.length})` : 'Queue'}
+                aria-label={queue.length > 0 ? `Queue, ${queue.length} ${queue.length === 1 ? 'book' : 'books'}` : 'Queue'}
               >
                 <ListOrdered className="w-5 h-5" />
                 {queue.length > 0 && (
