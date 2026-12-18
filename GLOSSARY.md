@@ -35,4 +35,16 @@ An entry in the user's per-user reorderable Play Queue (`book`, `edition`, `adde
 A browser-cached offline copy of an owned `LibraryItem` (`libraryItemId`, `book`, `session`, `trackUrls`, `totalBytes`, `downloadedAt`) stored in IndexedDB / Cache Storage for offline playback and reconnect sync.
 
 ### `UserPreferences`
-Per-user settings (`theme`, `defaultSpeed`, `skipForwardSeconds`, `skipBackSeconds`, `updatedAt`) persisted in AudioStream's SQLite store and mirrored locally for cross-device sync.
+A listener’s account-wide choices for appearance, listening, downloads, and Now Playing controls.
+
+### `BookNote`
+A listener’s private free-form text for a single **CatalogBook**, available from its detail view and Now Playing.
+
+### `BookRating`
+A listener’s personal score of one to five stars for a single **CatalogBook**.
+
+### `SeriesCharacterNote`
+An entry in a listener’s character glossary for a series. The same entry is available from each **CatalogBook** in the series.
+
+### `AudioStreamBackup`
+A portable copy of a listener’s **UserPreferences**, **SavedBooks**, **PlayQueueItems**, **BookRatings**, **BookNotes**, and **SeriesCharacterNotes**.

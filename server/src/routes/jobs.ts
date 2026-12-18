@@ -1,3 +1,4 @@
+import { SeriesGrabs } from '../services/series-grabs.js';
 import type { EbookImports } from '../services/ebook-imports.js';
 import type { DiscoveryCandidate } from '../services/discovery-grouping.js';
 import { personalGrabId } from '../services/personal-grab.js';
@@ -12,6 +13,11 @@ import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import { upcomingRecordingRelease, type RecordingRequests } from '../services/recording-requests.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
+
+function withSeriesSelection(job: GrabJob, saved?: GrabJob | null): GrabJob {
+  if (!saved?.seriesGrabId) return job;
+  return { ...job, seriesGrabId: saved.seriesGrabId, seriesGrabOrder: saved.seriesGrabOrder };
+}
 
 function fallbackCatalogBook(title: string, asins: string[]): CatalogBook {
   const edition: Edition = {
@@ -88,9 +94,31 @@ export function registerJobRoutes(
   audiobookDb: AudiobookDbClient,
   hardcover: HardcoverClient,
   alternatives: (candidate: DiscoveryCandidate, id: string, alreadyReady: (edition: Edition) => boolean) => Promise<DiscoveryCandidate[]>,
+  loadSeries: (token: string, series: string, acquiring: boolean) => Promise<CatalogBook[] | null>,
   ebooks?: EbookImports,
-): void {
+): SeriesGrabs {
   const requireAuth = makeAuthGuard(config);
+  const seriesGrabs = new SeriesGrabs(savedStore, recordingRequests, orchestrator, ebooks);
+  app.addHook('onClose', async () => seriesGrabs.close());
+
+  app.post<{ Body: { series?: string; bookIds?: string[] } }>(
+    '/api/jobs/grab-series',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const { series, bookIds } = request.body ?? {};
+      if (typeof series !== 'string' || !series.trim() || series.length > 500) {
+        return reply.code(400).send({ error: 'Series title is required' });
+      }
+      if (bookIds !== undefined && (!Array.isArray(bookIds) ||
+        bookIds.some(id => typeof id !== 'string' || !id.trim() || id.length > 500))) {
+        return reply.code(400).send({ error: 'Invalid series selection' });
+      }
+      const { absToken, user } = request.session!;
+      const catalog = await loadSeries(absToken, series.trim(), true);
+      if (!catalog) return reply.code(503).send({ error: 'Series catalog temporarily unavailable' });
+      return { jobs: seriesGrabs.enqueue(user.id, absToken, catalog, bookIds && new Set(bookIds)) };
+    }
+  );
 
   app.post<{ Body: { title?: string; asins?: string[]; book?: CatalogBook; source?: GrabJob['source']; play?: boolean; allowLanguageFallback?: boolean } }>(
     '/api/jobs/grab',
@@ -228,7 +256,9 @@ export function registerJobRoutes(
       const userId = request.session!.user.id;
       const savedEntry = savedStore.getByJobId(userId, request.params.id);
       if (!savedEntry) return reply.code(404).send({ error: 'Job not found' });
-      const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
+      const grab = savedEntry.unstartedGrab;
+      if (grab?.seriesGrabOrder !== undefined) seriesGrabs.resume(userId, request.session!.absToken);
+      const job = grab?.status === 'queued' ? grab : await orchestrator.resolveOrRehydrateJob(grab?.id ?? request.params.id, {
         absToken: request.session!.absToken,
         fallbackGrab: savedEntry.unstartedGrab,
         authors: savedEntry.book.authors,
@@ -237,7 +267,7 @@ export function registerJobRoutes(
         return reply.code(404).send({ error: 'Job not found' });
       }
       savedStore.updateGrab(userId, savedEntry.book, job);
-      return { job };
+      return { job: withSeriesSelection(job, grab) };
     }
   );
 
@@ -248,7 +278,9 @@ export function registerJobRoutes(
       const userId = request.session!.user.id;
       const savedEntry = savedStore.getByJobId(userId, request.params.id);
       if (!savedEntry) return reply.code(404).send({ error: 'Job not found' });
-      const job = await orchestrator.resolveOrRehydrateJob(request.params.id, {
+      const grab = savedEntry.unstartedGrab;
+      if (grab?.seriesGrabOrder !== undefined) seriesGrabs.resume(userId, request.session!.absToken);
+      const job = grab?.status === 'queued' ? grab : await orchestrator.resolveOrRehydrateJob(grab?.id ?? request.params.id, {
         absToken: request.session!.absToken,
         fallbackGrab: savedEntry.unstartedGrab,
         authors: savedEntry.book.authors,
@@ -264,8 +296,8 @@ export function registerJobRoutes(
         'X-Accel-Buffering': 'no',
       });
 
-      const send = (data: unknown) => {
-        reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
+      const send = (data: GrabJob) => {
+        reply.raw.write(`data: ${JSON.stringify(withSeriesSelection(data, grab))}\n\n`);
       };
 
       if (job.status === 'ready' || job.status === 'failed' || !orchestrator.getJob(job.id)) {
@@ -305,10 +337,11 @@ export function registerJobRoutes(
       }
 
       heartbeat = setInterval(() => {
-        reply.raw.write(': keepalive\n\n');
+        reply.raw.write('event: heartbeat\ndata: {}\n\n');
       }, 15000);
 
       request.raw.on('close', cleanup);
     }
   );
+  return seriesGrabs;
 }

@@ -69,7 +69,26 @@
 .now-playing .player-transport { gap: clamp(2px, (100vw - 306px) / 4, 16px); }
 .now-playing .player-transport button:not(.rounded-full) { width: 50px; height: 50px; }
 .now-playing .player-transport svg { max-width: 34px; max-height: 34px; }
-.now-playing .player-dock { grid-template-columns: repeat(auto-fit, minmax(min(4rem, 100%), 1fr)); }
+.now-playing .player-tools {
+  display: grid;
+  width: 100%;
+  align-items: center;
+  grid-template-columns: repeat(auto-fit, minmax(min(4rem, 100%), 1fr));
+  justify-items: stretch;
+  gap: 4px;
+}
+.now-playing .player-tools + .player-tools { margin-top: 6px; }
+.now-playing .player-dock { min-width: 0; container-type: inline-size; }
+/* Keep six optional controls in even rows on phones. Larger text can
+   still reflow to two or one per row through the default grid above. */
+@container (17.75rem <= width < 25.25rem) {
+  .now-playing .player-tools + .player-tools:has(> :nth-child(6)) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.now-playing .player-dock:disabled { opacity: .5; }
+.now-playing .player-tools > button { min-height: 48px; }
+.now-playing .player-dock-button svg { max-width: 24px; max-height: 24px; }
 .now-playing .player-dock-button { min-width: 0; overflow-wrap: anywhere; }
 
 @media (max-width: 520px) {

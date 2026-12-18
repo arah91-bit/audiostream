@@ -4,6 +4,7 @@ const CHUNK_BYTES = 4 * 1024 * 1024;
 
 interface TrackTransfer {
   cache: Cache;
+  signal?: AbortSignal;
   url: string;
   trackUrl: string;
   signature: string;
@@ -25,13 +26,13 @@ async function checkedBlob(response: Response, expected: number | null): Promise
 }
 
 export async function resumeTrack(
-  { cache, url, trackUrl, signature, requireListener, report }: TrackTransfer
+  { cache, url, trackUrl, signature, requireListener, report, signal }: TrackTransfer
 ): Promise<{ bytes: number; body: Response; checkpoints: string[] }> {
   const checkpoints: string[] = [];
   // Android WebView applies a standard Range offset again to intercepted response bodies.
   // Its local bridge translates this private header into Range on the upstream request.
   const rangeHeader = nativeListener && !iosListener ? 'X-AudioStream-Range' : 'Range';
-  const request = { credentials: 'include', cache: 'no-store' } as const;
+  const request = { signal, credentials: 'include', cache: 'no-store' } as const;
   let total = 0;
   let validator: string | null = null;
 
@@ -68,6 +69,8 @@ export async function resumeTrack(
     const expected = expectedLength ?? (length === null ? null : Number(length));
     checkpoints.length = 0;
     const reader = response.body.getReader();
+    const abort = () => { void reader.cancel(signal?.reason).catch(() => {}); };
+    signal?.addEventListener('abort', abort, { once: true });
     let start = 0;
     let buffered = 0;
     const buffer = new Uint8Array(CHUNK_BYTES);
@@ -96,6 +99,7 @@ export async function resumeTrack(
       while (true) {
         requireListener();
         const { done, value } = await reader.read();
+        signal?.throwIfAborted();
         if (done) break;
         if (expected !== null && start + buffered + value.length > expected) {
           throw new Error('Download size did not match the expected audio size');
@@ -106,6 +110,7 @@ export async function resumeTrack(
           offset += count;
           buffered += count;
           if (buffered === CHUNK_BYTES) await saveChunk();
+          else if (expected) report((start + buffered) / expected);
         }
       }
       if (start + buffered === 0 || (expected !== null && expected !== start + buffered)) {
@@ -114,6 +119,7 @@ export async function resumeTrack(
       if (buffered > 0) await saveChunk();
       return completed(start, response.headers);
     } finally {
+      signal?.removeEventListener('abort', abort);
       void reader.cancel().catch(() => {});
       reader.releaseLock();
     }

@@ -36,9 +36,13 @@ import { TorboxAccount, TorboxPublic } from './services/torbox-account.js';
 import { loadConfig, type AppConfig } from './config.js';
 import { QualityProfileStore } from './db/quality-profile-store.js';
 import { registerQualityProfileRoutes } from './routes/quality-profiles.js';
+import { BookSettingsStore } from './db/book-settings-store.js';
+import { NotesStore } from './db/notes-store.js';
 import { PreferencesStore } from './db/preferences-store.js';
 import { QueueStore } from './db/queue-store.js';
+import { RatingsStore } from './db/ratings-store.js';
 import { SavedStore } from './db/saved-store.js';
+import { SeriesNotesStore } from './db/series-notes-store.js';
 import { openDatabase } from './db/sqlite.js';
 import { audiobookshelfConnection, audiobookshelfSettings } from './lib/audiobookshelf-connection.js';
 import { InstallationConfiguration, listenerUrlSetting } from './lib/installation-configuration.js';
@@ -47,25 +51,34 @@ import { makeOwnerGuard, OwnerAccess } from './lib/owner-access.js';
 import { spokarrConnection, spokarrSettings } from './lib/spokarr-connection.js';
 import { registerOwnerConfigurationRoutes } from './routes/owner-configuration.js';
 import { registerOwnerRoutes } from './routes/owner.js';
+import { registerAuthSessionHooks } from './lib/auth-guard.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerBackupRoutes } from './routes/backup.js';
+import { registerBookSettingsRoutes } from './routes/book-settings.js';
 import { registerBookmarkRoutes } from './routes/bookmarks.js';
 import { registerBrowseRoutes } from './routes/browse.js';
 import { bilingualTitle } from './clients/open-library.js';
 import { languageAlternatives } from './services/language-alternatives.js';
+import { registerEventRoutes } from './routes/events.js';
 import { registerJobRoutes } from './routes/jobs.js';
 import { registerLibraryRoutes } from './routes/library.js';
+import { registerNotesRoutes } from './routes/notes.js';
 import { registerPlayerRoutes } from './routes/player.js';
 import { registerPreferencesRoutes } from './routes/preferences.js';
 import { registerProgressRoutes } from './routes/progress.js';
 import { registerQueueRoutes } from './routes/queue.js';
 import { registerRecordingRequestRoutes } from './routes/recording-requests.js';
 import { RecordingRequests } from './services/recording-requests.js';
+import { registerRatingsRoutes } from './routes/ratings.js';
 import { registerSavedRoutes } from './routes/saved.js';
+import { registerSeriesNotesRoutes } from './routes/series-notes.js';
+import { registerStatsRoutes } from './routes/stats.js';
 import { registerSyncRoutes } from './routes/sync.js';
 import { confirmedRecording, searchOptionalCatalogs, spokarrDiscoveryCandidates } from './services/catalog.js';
 import { SpokarrManualGrab } from './services/spokarr-manual-grab.js';
 import { LibrivoxPublisher } from './services/librivox-publisher.js';
 import { MultipartPublisher } from './services/multipart-publisher.js';
+import { AbsEvents } from './services/abs-events.js';
 import { GrabOrchestrator } from './services/orchestrator.js';
 import { makePlaybackProgressReconciler } from './services/playback-progress.js';
 import { PushbulletAlerts } from './services/pushbullet.js';
@@ -109,6 +122,7 @@ export async function buildApp(
   });
 
   await app.register(cookie);
+  registerAuthSessionHooks(app, config);
 
   const configuration = new InstallationConfiguration(
     config.dbPath,
@@ -325,6 +339,10 @@ export async function buildApp(
   });
   const preferencesStore = new PreferencesStore(db);
   const queueStore = new QueueStore(db);
+  const bookSettingsStore = new BookSettingsStore(db);
+  const notesStore = new NotesStore(db);
+  const ratingsStore = new RatingsStore(db);
+  const seriesNotesStore = new SeriesNotesStore(db);
 
   app.get('/api/health', async () => ({ ok: true }));
   app.get('/api/version', async (_request, reply) => {
@@ -344,30 +362,50 @@ export async function buildApp(
   registerOwnerConfigurationRoutes(app, configuration, requireOwner);
   registerOwnerEbookRoutes(app, ebooks, requireOwner);
   registerEbookRoutes(app, config, ebooks, savedStore, () => absSettings().webReaderEnabled !== 'false');
-  registerAuthRoutes(app, abs, config);
+  const absEvents = new AbsEvents(absSettings, (userId, token) => orchestrator.libraryChanged(userId, token));
+  let eventsSettings = configuration.snapshot();
+  configuration.subscribe(settings => {
+    if (eventsSettings.absUrl !== settings.absUrl || eventsSettings.absLibraryId !== settings.absLibraryId) {
+      absEvents.close();
+    }
+    eventsSettings = settings;
+  });
+  registerAuthRoutes(app, abs, config, absEvents);
+  registerEventRoutes(app, abs, config, absEvents);
+  registerBookSettingsRoutes(app, bookSettingsStore, config);
   registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
-  registerLibraryRoutes(app, abs, spokarr, config, db, optionalCatalogs, () => qualityProfiles.active(),
+  const loadSeries = registerLibraryRoutes(app, abs, spokarr, config, db, optionalCatalogs, () => qualityProfiles.active(),
     new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections,
     () => configuration.snapshot().seriesMetadataSources, canAcquireSpokarr);
   registerBrowseRoutes(app, abs, spokarr, config, db, () => qualityProfiles.active(), groupingCorrections,
     options.abs ? undefined : () => absSettings().absLibraryId);
-  registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, hardcover,
-    (original, id, ready) => languageAlternatives(original, qualityProfiles.forRoute(id), searchRecordings, ready, bilingualTitle), ebooks);
+  const seriesGrabs = registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, hardcover,
+    (original, id, ready) => languageAlternatives(original, qualityProfiles.forRoute(id), searchRecordings, ready, bilingualTitle), loadSeries, ebooks);
   const reconcileProgress = makePlaybackProgressReconciler(abs, db);
   registerPassageRoutes(app, db, abs, config, ebooks, absSettings, reconcileProgress);
   registerPlayerRoutes(app, abs, config, savedStore, reconcileProgress, db);
   registerPreferencesRoutes(app, preferencesStore, config);
   registerProgressRoutes(app, abs, config, reconcileProgress);
   registerQueueRoutes(app, queueStore, config);
-  registerSavedRoutes(app, savedStore, config, orchestrator, recordingRequests);
+  registerSavedRoutes(app, savedStore, config, orchestrator, recordingRequests, seriesGrabs);
+  registerRatingsRoutes(app, ratingsStore, config);
+  registerSeriesNotesRoutes(app, seriesNotesStore, config);
+  registerBackupRoutes(
+    app,
+    { notesStore, preferencesStore, savedStore, queueStore, ratingsStore, seriesNotesStore },
+    config,
+    db
+  );
   registerSyncRoutes(
     app,
-    { preferencesStore, queueStore, savedStore },
+    { preferencesStore, queueStore, savedStore, bookSettingsStore, notesStore },
     config,
     orchestrator,
-    recordingRequests,
+    recordingRequests, seriesGrabs,
   );
   registerBookmarkRoutes(app, abs, config);
+  registerNotesRoutes(app, notesStore, config);
+  registerStatsRoutes(app, abs, config);
 
   const webDist = path.resolve(__dirname, '../../web/dist');
   if (fs.existsSync(webDist)) {

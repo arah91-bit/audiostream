@@ -1,3 +1,4 @@
+import { isAtPlaybackEnd } from '@audiostream/shared';
 import { saveEbook, removeEbook } from './ebookDownload';
 import { rememberPassage, offlineProjection } from './readingSync';
 import { nativeListener, fetchForListener, iosListener } from '../androidListener';
@@ -79,10 +80,12 @@ export function downloadLibraryItem(
   userId: string,
   book: CatalogBook,
   libraryItemId: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  signal?: AbortSignal,
 ): Promise<OfflineDownloadRecord> {
   return serializeMediaWrite(userId, libraryItemId, async () => {
-    const audio = await storeLibraryItem(userId, book, libraryItemId, pct => onProgress?.(Math.min(99, pct)));
+    signal?.throwIfAborted();
+    const audio = await storeLibraryItem(userId, book, libraryItemId, pct => onProgress?.(Math.min(99, pct)), signal);
     const ebooks: DownloadedEbook[] = [...audio.ebooks ?? []];
     let totalBytes = audio.totalBytes;
     try {
@@ -127,7 +130,8 @@ async function storeLibraryItem(
   userId: string,
   book: CatalogBook,
   libraryItemId: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  signal?: AbortSignal,
 ): Promise<OfflineDownloadRecord> {
   const reportProgress = (percent: number) => {
     setPausedDownloadProgress(userId, libraryItemId, percent < 100 ? percent : 0);
@@ -145,7 +149,8 @@ async function storeLibraryItem(
     return priorDownload;
   }
 
-  const { session } = await api.getDownloadSession(libraryItemId);
+  const { session } = await api.getDownloadSession(libraryItemId, signal);
+  signal?.throwIfAborted();
   const tracks = session.tracks ?? [];
   if (tracks.length === 0) throw new Error('No audio tracks to download');
   if (!Array.isArray(session.chapters)) throw new Error('Chapter information is unavailable');
@@ -159,7 +164,10 @@ async function storeLibraryItem(
 
   const trackUrls: string[] = [];
   let totalBytes = 0;
+  const expectedBytes = tracks.every(track => (track.sizeBytes ?? 0) > 0)
+    ? tracks.reduce((sum, track) => sum + track.sizeBytes!, 0) : 0;
   for (const [index, track] of tracks.entries()) {
+    signal?.throwIfAborted();
     requireActiveListener(userId);
     const signature = encodeURIComponent(JSON.stringify(track));
     const checkpoint = await cache.match(track.streamUrl);
@@ -174,8 +182,14 @@ async function storeLibraryItem(
         url: downloadUrl,
         trackUrl: track.streamUrl,
         signature,
-        requireListener: () => requireActiveListener(userId),
-        report: (fraction) => reportProgress(Math.max(1, Math.floor(((index + fraction) / tracks.length) * 99))),
+        signal,
+        requireListener: () => { signal?.throwIfAborted(); requireActiveListener(userId); },
+        report: (fraction) => {
+          const progress = expectedBytes
+            ? (totalBytes + fraction * track.sizeBytes!) / expectedBytes
+            : (index + fraction) / tracks.length;
+          reportProgress(Math.max(1, Math.min(99, Math.floor(progress * 100))));
+        },
       });
       const headers = new Headers({
         'Content-Type': track.mimeType || response.body.headers.get('Content-Type') || 'audio/mp4',
@@ -189,12 +203,13 @@ async function storeLibraryItem(
     }
     totalBytes += bytes;
     trackUrls.push(track.streamUrl);
-    reportProgress(Math.floor(((index + 1) / tracks.length) * 99));
+    reportProgress(Math.min(99, Math.floor(100 * (expectedBytes ? totalBytes / expectedBytes : (index + 1) / tracks.length))));
   }
 
+  signal?.throwIfAborted();
   if (session.coverUrl) {
     try {
-      const coverRes = await fetch(session.coverUrl, { credentials: 'include', cache: 'no-store' });
+      const coverRes = await fetch(session.coverUrl, { signal, credentials: 'include', cache: 'no-store' });
       requireActiveListener(userId);
       if (coverRes.ok) await cache.put(session.coverUrl, coverRes);
     } catch {
@@ -385,7 +400,7 @@ export function getOfflinePlaybackSession(
   const accepted = snap.playbackPositions?.[libraryItemId];
   const pending = readOfflineMutations(userId)
     .filter((mutation) =>
-      'libraryItemId' in mutation && mutation.libraryItemId === libraryItemId &&
+      'libraryItemId' in mutation && mutation.type !== 'book_speed' && mutation.libraryItemId === libraryItemId &&
       (mutation.type !== 'playback_close' || mutation.checkpoint !== undefined)
     )
     .sort((a, b) => b.timestamp - a.timestamp)[0];
@@ -401,8 +416,8 @@ export function getOfflinePlaybackSession(
   if (pending && pending.timestamp > positionChangedAt) {
     positionChangedAt = pending.timestamp;
     positionLastUpdate = pending.timestamp;
-    if (pending.type === 'playback_progress') currentTime = pending.currentTime;
-    if (pending.type === 'playback_close' && pending.checkpoint) currentTime = pending.checkpoint.currentTime;
+    if (pending.type === 'playback_progress') currentTime = pending.isFinished ? 0 : pending.currentTime;
+    if (pending.type === 'playback_close' && pending.checkpoint) currentTime = pending.checkpoint.isFinished ? 0 : pending.checkpoint.currentTime;
     if (pending.type === 'reset_progress') currentTime = 0;
     if (pending.type === 'mark_finished') currentTime = record.session.duration;
   }
@@ -410,7 +425,8 @@ export function getOfflinePlaybackSession(
   const session: PlaybackSession = {
     ...record.session,
     sessionId: `offline-${libraryItemId}`,
-    currentTime,
+    currentTime: isAtPlaybackEnd(currentTime, record.session.duration) ? 0 : currentTime,
+    positionUpdatedAt: positionLastUpdate,
     positionChangedAt,
     positionLastUpdate,
   };

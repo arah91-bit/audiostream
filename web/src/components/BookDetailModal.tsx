@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  EyeOff,
   ListPlus,
   Loader2,
   Play,
@@ -24,12 +25,18 @@ import {
   grabMatchesEdition,
   isSameEdition,
   splitGenreSegments,
+  type AudioTrack,
   type CatalogBook,
+  type Chapter,
   type Edition,
   type GrabJob,
   type GoogleBooksMetadata,
 } from '@audiostream/shared';
 import { api, formatDuration } from '../api';
+import { BookChapterList } from './BookChapterList';
+import { BookSynopsis } from './BookSynopsis';
+import { BookNotes, bookNoteId, type BookNotesSync } from './BookNotes';
+import { ListeningSessionHistory } from './ListeningSessionHistory';
 
 function formatReleaseDate(value: string): string {
   const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
@@ -47,6 +54,7 @@ function formatReleaseDate(value: string): string {
 const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
 
 interface Props {
+  bookNotesSync?: BookNotesSync;
   book: CatalogBook;
   googleBooks?: GoogleBooksMetadata;
   listenerId?: string;
@@ -72,16 +80,24 @@ interface Props {
   isSaved?: boolean;
   onDownload?: (itemId: string) => void;
   onRemoveDownload?: (itemId: string) => void;
+  onCancelDownload?: () => void;
   isDownloaded?: boolean;
+  isOnline?: boolean;
   downloading?: boolean;
   downloadProgress?: number;
+  offlineChapters?: Chapter[];
+  offlineTracks?: AudioTrack[];
   onProgressUpdated?: (
     itemId: string,
     update: { isFinished: boolean }
   ) => void;
+  onRemovedFromContinueListening?: (itemId: string) => void;
+  personalRating?: number | null;
+  onRate?: (book: CatalogBook, rating: number | null) => void;
 }
 
 export function BookDetailModal({
+  bookNotesSync,
   book,
   googleBooks,
   listenerId,
@@ -107,10 +123,17 @@ export function BookDetailModal({
   isSaved = false,
   onDownload,
   onRemoveDownload,
+  onCancelDownload,
   isDownloaded = false,
+  isOnline = true,
   downloading = false,
   downloadProgress = 0,
+  offlineChapters,
+  offlineTracks,
   onProgressUpdated,
+  onRemovedFromContinueListening,
+  personalRating = null,
+  onRate,
 }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -173,9 +196,10 @@ export function BookDetailModal({
   const [explicitEdition, setExplicitEdition] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(Math.max(0, initialEditionIndex));
   const [resetting, setResetting] = useState(false);
-  const [progressBusy, setProgressBusy] = useState<'finish' | 'reset' | null>(
-    null
-  );
+  const [showNotes, setShowNotes] = useState(false);
+  const [progressBusy, setProgressBusy] = useState<
+    'finish' | 'reset' | 'hide' | null
+  >(null);
   const [progressNotice, setProgressNotice] = useState<string | null>(null);
   const [progressError, setProgressError] = useState<string | null>(null);
 
@@ -207,7 +231,7 @@ export function BookDetailModal({
     }
   }
 
-  async function handleProgressAction(action: 'finish' | 'reset') {
+  async function handleProgressAction(action: 'finish' | 'reset' | 'hide') {
     if (!resolvedItemId || progressBusy) return;
     setProgressBusy(action);
     setProgressNotice(null);
@@ -217,10 +241,14 @@ export function BookDetailModal({
         await api.markFinished(resolvedItemId, Date.now(), listenerId);
         setProgressNotice('Marked as finished');
         onProgressUpdated?.(resolvedItemId, { isFinished: true });
-      } else {
+      } else if (action === 'reset') {
         await api.resetProgress(resolvedItemId, Date.now(), listenerId);
         setProgressNotice('Progress reset');
         onProgressUpdated?.(resolvedItemId, { isFinished: false });
+      } else {
+        await api.removeFromContinueListening(resolvedItemId);
+        setProgressNotice('Removed from Continue Listening');
+        onRemovedFromContinueListening?.(resolvedItemId);
       }
     } catch (err) {
       setProgressError(
@@ -282,7 +310,7 @@ export function BookDetailModal({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap gap-1.5 mb-2">
                 {resolvedItemId ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-medium text-emerald-500">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
                     <CheckCircle2 className="w-3 h-3" /> In Library
                   </span>
                 ) : canImport && (
@@ -461,16 +489,25 @@ export function BookDetailModal({
                 <button
                   type="button"
                   onClick={() => {
-                    if (isDownloaded && onRemoveDownload) {
+                    if (downloading) {
+                      onCancelDownload?.();
+                    } else if (isDownloaded && onRemoveDownload) {
                       onRemoveDownload(resolvedItemId);
                     } else {
                       onDownload?.(resolvedItemId);
                     }
                   }}
-                  disabled={downloading || (!onDownload && !onRemoveDownload)}
+                  disabled={
+                    downloading ? !onCancelDownload : !onDownload && !onRemoveDownload
+                  }
+                  aria-label={
+                    downloading && onCancelDownload
+                      ? `Cancel offline download (${downloadProgress}%)`
+                      : undefined
+                  }
                   className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-3 text-xs font-semibold disabled:opacity-50 transition cursor-pointer ${
                     isDownloaded
-                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
+                      ? 'bg-emerald-500/15 border-emerald-500/30 text-[var(--text-primary)]'
                       : 'bg-[var(--bg-surface-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40'
                   }`}
                 >
@@ -478,6 +515,7 @@ export function BookDetailModal({
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
                       {downloadProgress > 0 ? `${downloadProgress}%` : 'Saving…'}
+                      {onCancelDownload && ' · Cancel'}
                     </>
                   ) : isDownloaded ? (
                     <>
@@ -522,18 +560,92 @@ export function BookDetailModal({
                   )}
                   Reset Progress
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void handleProgressAction('hide')}
+                  disabled={progressBusy !== null}
+                  className="col-span-2 flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] py-2.5 px-3 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)]/40 disabled:opacity-50 transition cursor-pointer"
+                >
+                  {progressBusy === 'hide' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  )}
+                  Remove from Continue Listening
+                </button>
               </div>
             )}
 
+            {resolvedItemId && (
+              <>
+                <BookChapterList
+                  key={`chapters-${resolvedItemId}`}
+                  itemId={resolvedItemId}
+                  partCount={selected.partCount}
+                  isOnline={isOnline}
+                  initialChapters={offlineChapters}
+                  initialTracks={offlineTracks}
+                />
+                <ListeningSessionHistory
+                  key={resolvedItemId}
+                  itemId={resolvedItemId}
+                  isOnline={isOnline}
+                />
+              </>
+            )}
+
             {progressNotice && (
-              <p className="text-xs font-medium text-emerald-500 text-center">
+              <p role="status" className="text-xs font-medium text-[var(--text-primary)] text-center">
                 {progressNotice}
               </p>
             )}
             {progressError && (
-              <p className="text-xs font-medium text-red-400 text-center">
+              <p role="alert" className="text-xs font-medium text-[var(--text-primary)] text-center">
                 {progressError}
               </p>
+            )}
+
+            {onRate && (
+              <div className="rounded-2xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Your Rating
+                </span>
+                <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Your personal rating">
+                  {[1, 2, 3, 4, 5].map((star) => {
+                    const active = personalRating != null && star <= personalRating;
+                    const exact = personalRating === star;
+                    return (
+                      <button
+                        key={star}
+                        type="button"
+                        aria-label={star === 1 ? 'Rate 1 star' : `Rate ${star} stars`}
+                        aria-pressed={exact}
+                        onClick={() => onRate(book, star)}
+                        className="grid size-[40px] place-items-center rounded-lg hover:bg-[var(--bg-surface)] cursor-pointer transition"
+                      >
+                        <Star
+                          className={`w-4 h-4 ${
+                            active
+                              ? 'fill-current text-[var(--accent)]'
+                              : 'text-[var(--text-muted)]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    );
+                  })}
+                  {personalRating != null && (
+                    <button
+                      type="button"
+                      onClick={() => onRate(book, null)}
+                      aria-label="Clear rating"
+                      className="ml-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
 
             {isFailedThis && activeGrab.queuedForDownload && (
@@ -544,8 +656,8 @@ export function BookDetailModal({
             )}
 
             {isFailedThis && !activeGrab.queuedForDownload && (
-              <div className="mt-3 rounded-xl bg-red-500/10 border border-red-500/30 p-3 flex items-start gap-2.5 text-xs text-red-300">
-                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+              <div className="mt-3 rounded-xl bg-red-500/10 border border-red-500/30 p-3 flex items-start gap-2.5 text-xs text-[var(--text-primary)]">
+                <AlertCircle className="w-4 h-4 text-[var(--text-primary)] shrink-0 mt-0.5" />
                 <div>
                   <p className="font-medium">{activeGrab.message}</p>
                   {editions.length > 1 && (
@@ -610,17 +722,12 @@ export function BookDetailModal({
             </div>
           )}
 
-          {book.summary && (
-            <div className="mt-6">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2">
-                Synopsis
-              </h3>
-              <div
-                className="text-sm text-[var(--text-secondary)] leading-relaxed space-y-2"
-                dangerouslySetInnerHTML={{ __html: book.summary }}
-              />
-            </div>
-          )}
+          {book.summary && <BookSynopsis summary={book.summary} />}
+
+          <section className="mt-6 space-y-2">
+            <button type="button" aria-expanded={showNotes} onClick={() => setShowNotes((show) => !show)} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm font-semibold cursor-pointer">Notes</button>
+            {showNotes && <BookNotes key={book.id} bookId={bookNoteId(book)} sync={bookNotesSync} />}
+          </section>
 
           {googleBooks && (
             <div className="mt-6 space-y-2 text-sm text-[var(--text-secondary)]">
@@ -744,7 +851,7 @@ export function BookDetailModal({
                   Rating
                 </dt>
                 <dd className="mt-0.5 inline-flex items-center gap-1 text-sm text-[var(--text-primary)]">
-                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" aria-hidden="true" />
+                  <Star className="w-3.5 h-3.5 fill-current text-[var(--accent)]" aria-hidden="true" />
                   <span>{book.rating}</span>
                 </dd>
               </div>

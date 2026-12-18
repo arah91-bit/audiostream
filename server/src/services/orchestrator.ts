@@ -147,6 +147,8 @@ interface InternalJob {
   running: boolean;
   absToken?: string;
   spokarrListenerTokens?: Set<string>;
+  wakePoll?: () => void;
+  refreshRequested?: boolean;
   authors: string[];
   tracking: RemoteGrabTracking;
   manualScope?: string;
@@ -213,6 +215,17 @@ export class GrabOrchestrator {
 
   close(): void {
     this.closed = true;
+    for (const entry of this.jobs.values()) entry.wakePoll?.();
+  }
+
+  libraryChanged(_userId: string, token: string): void {
+    // Socket events only wake the normal verification path for this listener.
+    for (const entry of this.jobs.values()) {
+      if (!entry.running || entry.job.status !== 'processing' ||
+          !(entry.spokarrListenerTokens?.has(token) || entry.manualListenerTokens?.has(token))) continue;
+      if (entry.wakePoll) entry.wakePoll();
+      else entry.refreshRequested = true;
+    }
   }
 
   getJob(jobId: string): GrabJob | null {
@@ -1073,7 +1086,7 @@ export class GrabOrchestrator {
     for (const item of items) {
       const grab = item.unstartedGrab;
       if (
-        !grab ||
+        !grab || grab.status === 'queued' ||
         (grab.status === 'failed' &&
           grab.message !== LEGACY_GRAB_TIMEOUT_MESSAGE &&
           item.recordingRequest !== undefined && !isPersonalGrab(grab.id))
@@ -1300,7 +1313,8 @@ export class GrabOrchestrator {
     // can be a title match, so it cannot prove every part belongs to the same item.
     const itemId = requests[0]?.absId;
     if (!this.multipart && itemId && requests.every((request) => request?.absId === itemId) && absToken && this.abs) {
-      const playback = await this.abs.getDownloadSession(absToken, itemId).catch(() => null);
+      // Validate source order before presentation logic sorts the chapter picker.
+      const playback = await this.abs.getAudioManifest(absToken, itemId).then(manifest => manifest.session).catch(() => null);
       if (playback && completeTimeline(playback, books)) {
         return snapshot('ready', 100, 'Ready to play!', 'available', itemId);
       }
@@ -1376,8 +1390,18 @@ export class GrabOrchestrator {
           if (snapshot.job.status === 'ready') return;
         }
 
+        if (entry.refreshRequested) {
+          entry.refreshRequested = false;
+          continue;
+        }
         await new Promise<void>((resolve) => {
-          setTimeout(resolve, this.pollIntervalMs).unref();
+          const wake = () => {
+            clearTimeout(timer);
+            entry.wakePoll = undefined;
+            resolve();
+          };
+          const timer = setTimeout(wake, this.pollIntervalMs).unref();
+          entry.wakePoll = wake;
         });
       }
     } catch (cause) {

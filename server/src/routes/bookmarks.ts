@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { AbsClient } from '../clients/abs.js';
+import { AbsHttpError, type AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 
@@ -58,6 +58,34 @@ export function registerBookmarkRoutes(
       } catch (err) {
         request.log.error(err, 'Failed to create ABS bookmark');
         return reply.code(502).send({ error: 'Failed to create bookmark' });
+      }
+    }
+  );
+
+  app.patch<{ Params: { itemId: string; time: string }; Body: { title?: string } }>(
+    '/api/items/:itemId/bookmarks/:time',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const time = Number(request.params.time);
+      if (!request.params.time.trim() || !Number.isFinite(time) || time < 0) {
+        return reply.code(400).send({ error: 'Invalid bookmark timestamp' });
+      }
+      const title = request.body?.title;
+      if (typeof title !== 'string' || !title.trim()) {
+        return reply.code(400).send({ error: 'A bookmark title is required' });
+      }
+
+      try {
+        const bookmark = await abs.renameBookmark(
+          request.session!.absToken, request.params.itemId, time, title.trim()
+        );
+        return { bookmark };
+      } catch (err) {
+        if (err instanceof AbsHttpError && err.status === 404) {
+          return reply.code(404).send({ error: 'Bookmark no longer exists' });
+        }
+        request.log.error(err, 'Failed to rename ABS bookmark');
+        return reply.code(502).send({ error: 'Failed to rename bookmark' });
       }
     }
   );

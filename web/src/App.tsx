@@ -1,10 +1,15 @@
+import { normalizeSeriesKey, type ListeningEvent, type BookRating, type SeriesCharacterNote } from '@audiostream/shared';
+import { checkHealth, NETWORK_FAILURE_EVENT, NETWORK_RECOVERED_EVENT } from './api';
+import { logDiagnostic } from './diagnostics';
+import { rememberDownloadedPosition } from './offline/offlineStore';
+import { isWifiAutoDownloadAllowed, selectNextAutoDownloadItem, type NetworkConnectionLike } from './offline/queueDownloadPolicy';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { formatBytes as downloadSize } from './offline/downloadManager';
 import { localReading, offlineProjection, queueReading, rememberPassage, uploadReading } from './offline/readingSync';
 import { EbookReader } from './components/EbookReader';
 import { isWorkRecording } from '@audiostream/shared';
 import { isListenerVisible, subscribeAndroidForeground, nativeListener, fetchForListener, readAndroidIdentity, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from './androidListener';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   Bookmark,
@@ -76,8 +81,8 @@ import {
   type DeferredPlaybackClose,
   type StoredOfflineDownloadRecord,
 } from './offline/offlineStore';
-import { flushOfflineSync } from './offline/syncManager';
-import { applyTheme, getStoredTheme } from './theme';
+import { flushOfflineSync, offlineSyncRetryDelay } from './offline/syncManager';
+import { useTheme, getStoredTheme } from './theme';
 import { queuedResumeTime, useHomeFeed } from './useHomeFeed';
 
 function browserAudioMimeTypes(): string[] {
@@ -321,7 +326,7 @@ function ListenerApp({
   );
   const [syncingPrefs, setSyncingPrefs] = useState(false);
 
-  const { home, refreshHome, recordPlayback, latestResumeItem } = useHomeFeed(user.id, needsSignIn);
+  const { home, refreshHome, recordPlayback, latestResumeItem, removeFromHome } = useHomeFeed(user.id, needsSignIn);
   const [loadingHome, setLoadingHome] = useState(false);
 
   const [browseFeed, setBrowseFeed] = useState<BrowseFeed | null>(null);
@@ -381,6 +386,10 @@ function ListenerApp({
     setBookDetail(book ? { initialBookId: book.id, book, launcher } : null);
   }
   const [savedItems, setSavedItems] = useState<SavedBook[]>([]);
+  const [bookSpeeds, setBookSpeeds] = useState(() => readOfflineSnapshot(user.id).bookSpeeds ?? {});
+  const [ratings, setRatings] = useState<BookRating[]>(() => readOfflineSnapshot(user.id).ratings ?? []);
+  const [seriesNotes, setSeriesNotes] = useState<SeriesCharacterNote[]>(() => readOfflineSnapshot(user.id).seriesNotes ?? []);
+  const [upcoming, setUpcoming] = useState<CatalogBook[]>([]);
   const [queue, setQueue] = useState<PlayQueueItem[]>([]);
   const selectedQueueItem = bookDetail?.queuedEdition
     ? queue.find((item) => item.book.id === bookDetail.book.id)
@@ -388,6 +397,11 @@ function ListenerApp({
   const [queueOverridden, setQueueOverridden] = useState(false);
   const [queueUpdatedAt, setQueueUpdatedAt] = useState(0);
   const [downloads, setDownloads] = useState<OfflineDownloadRecord[]>([]);
+  const downloadedIds = useMemo(
+    () => new Set(downloads.map((d) => d.libraryItemId)),
+    [downloads]
+  );
+  const downloadControllerRef = useRef<AbortController | null>(null);
   const [downloadingItemId, setDownloadingItemId] = useState<string | null>(
     null
   );
@@ -414,6 +428,13 @@ function ListenerApp({
   const [activeGrab, setActiveGrab] = useState<GrabJob | null>(null);
   const [session, setSession] = useState<PlaybackSession | null>(null);
   const [sessionAutoPlay, setSessionAutoPlay] = useState(true);
+  const [playingBook, setPlayingBook] = useState<CatalogBook | null>(null);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const [livePlayback, setLivePlayback] = useState<{
+    session: PlaybackSession;
+    event: Extract<ListeningEvent, { type: 'progress' | 'resync' }>;
+  } | null>(null);
   const [lastPlayedItemId, setLastPlayedItemId] = useState<string | null>(null);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const playerControls = useRef<AudioPlayerControls>(null);
@@ -476,19 +497,24 @@ function ListenerApp({
     }),
     []
   );
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const downloadsRef = useRef(downloads);
+  downloadsRef.current = downloads;
+  const autoDownloadAttemptedRef = useRef(new Set<string>());
+  const bookNotesSync = { userId: user.id, isOnline: isOnline && !needsSignIn, pendingSyncCount, onPendingSyncCountChange: setPendingSyncCount };
+  const handleCancelDownload = useCallback(() => downloadControllerRef.current?.abort(), []);
+  useEffect(() => () => { handleCancelDownload(); }, [handleCancelDownload]);
   const queueOverriddenRef = useRef<boolean>(queueOverridden);
   queueOverriddenRef.current = queueOverridden;
 
-  useEffect(() => {
-    applyTheme(preferences.theme);
-  }, [preferences.theme]);
+  const resolvedTheme = useTheme(preferences.theme);
 
   const loadPreferencesFromServer = useCallback(async () => {
     setSyncingPrefs(true);
     try {
       const res = await api.getPreferences();
       setPreferences(res.preferences);
-      applyTheme(res.preferences.theme);
     } catch {
       // Keep local preferences if offline/unavailable
     } finally {
@@ -526,8 +552,8 @@ function ListenerApp({
       });
       setLastSyncedAt(reconciled.syncedAt);
       setSyncFailed(false);
+      if (reconciled.bookSpeeds) setBookSpeeds(reconciled.bookSpeeds);
       setPreferences(reconciled.preferences);
-      applyTheme(reconciled.preferences.theme);
       applyQueue(reconciled.queue, version);
       setSavedItems(withoutDismissedGrabs(reconciled.saved));
       setPendingSyncCount(readOfflineMutations(user.id).length);
@@ -539,36 +565,98 @@ function ListenerApp({
     }
   }, [user, preferences, queueUpdatedAt, savedItems, withoutDismissedGrabs, needsSignIn, applyReconciledPosition, refreshHome]);
 
+  useEffect(() => {
+    if (!isOnline || needsSignIn) return;
+    let active = true;
+    const controller = new AbortController();
+    void api.upcoming(controller.signal).then(({ items }) => {
+      if (active && Array.isArray(items)) setUpcoming(items);
+    }).catch(() => {});
+    void api.getRatings().then(result => {
+      if (active && result.ratings) setRatings(result.ratings);
+    }).catch(() => {});
+    void api.listSeriesNotes().then(result => {
+      if (active && result.notes) setSeriesNotes(result.notes);
+    }).catch(() => {});
+    void api.getBookSettings().then(result => {
+      if (active && result.bookSpeeds && !readOfflineMutations(user.id).some(m => m.type === 'book_speed')) setBookSpeeds(result.bookSpeeds);
+    }).catch(() => {});
+    return () => { active = false; controller.abort(); };
+  }, [user.id, isOnline, needsSignIn]);
+
   const reconnectSync = useRef(performReconnectSync);
   reconnectSync.current = performReconnectSync;
+  const syncAttempt = useRef(0);
   // Returning to the home network need not trigger a browser online event.
   useEffect(() => {
+    if (!pendingSyncCount) syncAttempt.current = 0;
     if (!pendingSyncCount || needsSignIn || !isOnline || syncingPrefs) return;
     const retry = () => {
       if (!document.hidden && navigator.onLine) void reconnectSync.current();
     };
-    const timer = window.setInterval(retry, 30_000);
+    const timer = window.setTimeout(() => {
+      syncAttempt.current += 1;
+      retry();
+    }, offlineSyncRetryDelay(syncAttempt.current));
     document.addEventListener('visibilitychange', retry);
     return () => {
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', retry);
     };
   }, [pendingSyncCount, needsSignIn, isOnline, syncingPrefs]);
   useEffect(() => {
-    const handleOnline = () => {
+    let disconnected = !navigator.onLine;
+    let check: AbortController | undefined;
+    let retry: number | undefined;
+    const online = () => {
+      check?.abort();
+      check = undefined;
+      window.clearTimeout(retry);
       setIsOnline(true);
-      void performReconnectSync();
+      disconnected = false;
+      void reconnectSync.current();
     };
-    const handleOffline = () => {
+    const offline = () => {
+      check?.abort();
+      check = undefined;
+      disconnected = true;
       setIsOnline(false);
+      logDiagnostic({ category: 'network', level: 'warn', message: 'Connection lost' });
     };
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
+    const recovered = () => {
+      if (disconnected && navigator.onLine) online();
+    };
+    const verify = async () => {
+      if (!navigator.onLine || (check && !check.signal.aborted)) return;
+      const controller = new AbortController();
+      check = controller;
+      const timeout = window.setTimeout(() => controller.abort(), 5000);
+      const ok = await checkHealth(controller.signal);
+      window.clearTimeout(timeout);
+      if (check !== controller) return;
+      check = undefined;
+      if (ok) recovered();
+      else {
+        offline();
+        window.clearTimeout(retry);
+        retry = window.setTimeout(verify, 30000);
+      }
+    };
+    const abortCheck = () => { check?.abort(); check = undefined; };
+    const reconnect = () => { abortCheck(); online(); };
+    window.addEventListener('online', reconnect);
+    window.addEventListener('offline', offline);
+    window.addEventListener(NETWORK_FAILURE_EVENT, verify);
+    window.addEventListener(NETWORK_RECOVERED_EVENT, recovered);
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
+      abortCheck();
+      window.clearTimeout(retry);
+      window.removeEventListener('online', reconnect);
+      window.removeEventListener('offline', offline);
+      window.removeEventListener(NETWORK_FAILURE_EVENT, verify);
+      window.removeEventListener(NETWORK_RECOVERED_EVENT, recovered);
     };
-  }, [performReconnectSync]);
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -582,7 +670,6 @@ function ListenerApp({
     const cachedSaved = withoutDismissedGrabs(snap.saved);
     if (snap.preferences) {
       setPreferences(snap.preferences);
-      applyTheme(snap.preferences.theme);
     }
     if (snap.saved.length > 0) setSavedItems(cachedSaved);
     if (snap.queue.items.length > 0 || snap.queue.updatedAt > 0) {
@@ -615,8 +702,8 @@ function ListenerApp({
         .then((reconciled) => {
           setLastSyncedAt(reconciled.syncedAt);
           setSyncFailed(false);
+          if (reconciled.bookSpeeds) setBookSpeeds(reconciled.bookSpeeds);
           setPreferences(reconciled.preferences);
-          applyTheme(reconciled.preferences.theme);
           applyQueue(reconciled.queue, version);
           const items = withoutDismissedGrabs(reconciled.saved);
           setSavedItems(items);
@@ -658,6 +745,7 @@ function ListenerApp({
         updatedAt: queueUpdatedAt,
       },
       lastPlayedItemId,
+      bookSpeeds, ratings, seriesNotes,
     });
   }, [
     user,
@@ -667,6 +755,7 @@ function ListenerApp({
     queueOverridden,
     queueUpdatedAt,
     lastPlayedItemId,
+    bookSpeeds, ratings, seriesNotes,
   ]);
 
   useEffect(() => {
@@ -1055,11 +1144,8 @@ function ListenerApp({
       updatedAt: now,
     };
     setPreferences(optimistic);
-    if (patch.theme) {
-      applyTheme(patch.theme);
-    }
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (needsSignIn || !isOnline || navigator.onLine === false) {
       if (user) {
         const next = enqueueOfflineMutation(user.id, {
           id: `pref-${now}`,
@@ -1075,13 +1161,57 @@ function ListenerApp({
     try {
       const res = await api.updatePreferences(patch);
       setPreferences(res.preferences);
-      applyTheme(res.preferences.theme);
     } catch (err) {
       if (isOfflineOrNetworkError(err) || (err instanceof ApiError && (err.status === 401 || err.status >= 500))) {
         const next = enqueueOfflineMutation(user.id, {
           id: `pref-${now}`,
           type: 'preferences',
           patch,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
+    }
+  }
+
+  async function handleUpdateBookSpeed(libraryItemId: string, speed: number | null) {
+    const now = Date.now();
+    setBookSpeeds((prev) => {
+      const next = { ...prev };
+      if (speed === null) {
+        delete next[libraryItemId];
+      } else {
+        next[libraryItemId] = speed;
+      }
+      return next;
+    });
+
+    if (needsSignIn || !isOnline || navigator.onLine === false) {
+      if (user) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `book-speed-${libraryItemId}-${now}`,
+          type: 'book_speed',
+          libraryItemId,
+          speed,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
+      return;
+    }
+
+    try {
+      const res = await api.setBookSpeed(libraryItemId, speed);
+      if (res.bookSpeeds) {
+        setBookSpeeds(res.bookSpeeds);
+      }
+    } catch (err) {
+      if (isOfflineOrNetworkError(err) || (err instanceof ApiError && (err.status === 401 || err.status >= 500))) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `book-speed-${libraryItemId}-${now}`,
+          type: 'book_speed',
+          libraryItemId,
+          speed,
           timestamp: now,
         });
         setPendingSyncCount(next.length);
@@ -1225,6 +1355,7 @@ function ListenerApp({
       if (acquisitionPlayback.current) settleAcquisitionPlayback(acquisitionPlayback.current.sessionId, false);
       setSessionAutoPlay(options?.autoPlay !== false);
       if (!nativeListener) activeWebSession.current = nextSession;
+      setPlayingBook(book ?? downloadsRef.current.find(d => d.libraryItemId === itemId)?.book ?? null);
       setSession(nextSession);
       setLastPlayedItemId(nextSession.libraryItemId);
       setPlaybackState({
@@ -1489,10 +1620,134 @@ function ListenerApp({
     });
   }
 
+  function maybeAutoDownloadNextOnWifi() {
+    if (needsSignIn || downloadControllerRef.current) return;
+    if (preferencesRef.current.autoDownloadNextOnWifi !== true) return;
+
+    const nav =
+      typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { connection?: NetworkConnectionLike })
+        : undefined;
+    if (!isWifiAutoDownloadAllowed({ isOnline, connection: nav?.connection })) {
+      return;
+    }
+
+    const currentItemId = sessionRef.current?.libraryItemId ?? null;
+    const prefix = `${currentItemId ?? 'none'}:`;
+    const attemptedForSession = new Set(
+      Array.from(autoDownloadAttemptedRef.current)
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length))
+    );
+    const target = selectNextAutoDownloadItem(queueRef.current, {
+      currentLibraryItemId: currentItemId,
+      downloads: downloadsRef.current,
+      attemptedItemIds: attemptedForSession,
+    });
+    if (!target) return;
+
+    autoDownloadAttemptedRef.current.add(`${prefix}${target.libraryItemId}`);
+    void handleDownloadItem(target.libraryItemId, target.item.book);
+  }
+
   function handleBookEnded() {
     const nextItem = queueRef.current[0];
     if (!nextItem) return;
     handlePlayQueueItem(nextItem, { expandPlayer: false });
+  }
+
+  const getPersonalRating = useCallback(
+    (book: CatalogBook): number | null => {
+      const match = ratings.find((r) => r.bookId === book.id);
+      return match ? match.rating : null;
+    },
+    [ratings]
+  );
+
+  async function handleRateBook(book: CatalogBook, rating: number | null) {
+    const now = Date.now();
+    if (rating === null) {
+      setRatings((prev) => prev.filter((r) => r.bookId !== book.id));
+      try {
+        await api.deleteRating(book.id);
+      } catch {
+        // Keep optimistic local state if offline
+      }
+      return;
+    }
+    setRatings((prev) => [
+      { bookId: book.id, rating, updatedAt: now },
+      ...prev.filter((r) => r.bookId !== book.id),
+    ]);
+    try {
+      const res = await api.setRating(book.id, rating);
+      setRatings((prev) => [
+        res.rating,
+        ...prev.filter((r) => r.bookId !== book.id),
+      ]);
+    } catch {
+      // Keep optimistic local state if offline
+    }
+  }
+
+  const handleSeriesNotesChanged = useCallback(
+    (seriesName: string, nextForSeries: SeriesCharacterNote[]) => {
+      const key = normalizeSeriesKey(seriesName);
+      setSeriesNotes((prev) => [
+        ...prev.filter((n) => n.seriesKey !== key),
+        ...nextForSeries,
+      ]);
+    },
+    []
+  );
+
+  async function handleTogglePin(savedItem: SavedBook) {
+    const nextPinned = !savedItem.isPinned;
+    const now = Date.now();
+    setSavedItems((prev) =>
+      prev.map((item) =>
+        item.id === savedItem.id
+          ? {
+              ...item,
+              isPinned: nextPinned,
+              pinnedAt: nextPinned ? now : null,
+              updatedAt: now,
+            }
+          : item
+      )
+    );
+
+    if (needsSignIn || !isOnline || navigator.onLine === false) {
+      if (user) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `pin-${savedItem.id}-${now}`,
+          type: 'pin_book',
+          bookId: savedItem.id,
+          pinned: nextPinned,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
+      return;
+    }
+
+    try {
+      const res = await api.pinSavedBook(savedItem.id, nextPinned);
+      setSavedItems((prev) =>
+        prev.map((item) => (item.id === savedItem.id ? res.item : item))
+      );
+    } catch (err) {
+      if (isOfflineOrNetworkError(err) || (err instanceof ApiError && (err.status === 401 || err.status >= 500))) {
+        const next = enqueueOfflineMutation(user.id, {
+          id: `pin-${savedItem.id}-${now}`,
+          type: 'pin_book',
+          bookId: savedItem.id,
+          pinned: nextPinned,
+          timestamp: now,
+        });
+        setPendingSyncCount(next.length);
+      }
+    }
   }
 
   async function handleToggleSave(book: CatalogBook) {
@@ -1516,7 +1771,7 @@ function ListenerApp({
           return [];
         })
       );
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (needsSignIn || !isOnline || navigator.onLine === false) {
         if (user) {
           const next = enqueueOfflineMutation(user.id, {
             id: `unsave-${book.id}-${now}`,
@@ -1536,7 +1791,7 @@ function ListenerApp({
           return [...items, ...rest];
         });
       } catch (err) {
-        if (user && isOfflineOrNetworkError(err)) {
+        if (isOfflineOrNetworkError(err) || (err instanceof ApiError && (err.status === 401 || err.status >= 500))) {
           const next = enqueueOfflineMutation(user.id, {
             id: `unsave-${book.id}-${now}`,
             type: 'unsave_book',
@@ -1578,7 +1833,7 @@ function ListenerApp({
       ];
     });
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (needsSignIn || !isOnline || navigator.onLine === false) {
       if (user) {
         const next = enqueueOfflineMutation(user.id, {
           id: `save-${book.id}-${now}`,
@@ -1599,7 +1854,7 @@ function ListenerApp({
         ...prev.filter((item) => item.id !== book.id),
       ]);
     } catch (err) {
-      if (user && isOfflineOrNetworkError(err)) {
+      if (isOfflineOrNetworkError(err) || (err instanceof ApiError && (err.status === 401 || err.status >= 500))) {
         const next = enqueueOfflineMutation(user.id, {
           id: `save-${book.id}-${now}`,
           type: 'save_book',
@@ -1620,7 +1875,7 @@ function ListenerApp({
     try {
       await api.dismissSavedGrab(bookId, job.id);
     } catch (err) {
-      if (user && isOfflineOrNetworkError(err)) {
+      if (isOfflineOrNetworkError(err) || (err instanceof ApiError && (err.status === 401 || err.status >= 500))) {
         const timestamp = Date.now();
         const next = enqueueOfflineMutation(user.id, {
           id: `dismiss-grab-${bookId}-${timestamp}`,
@@ -1648,7 +1903,7 @@ function ListenerApp({
   }
 
   async function handleDownloadItem(itemId: string, book?: CatalogBook | null) {
-    if (!user || downloadingItemId) return;
+    if (downloadControllerRef.current || downloadingItemId) return;
     const matchingSession =
       session?.libraryItemId === itemId ? session : null;
     const sessionAuthors = matchingSession
@@ -1705,6 +1960,8 @@ function ListenerApp({
       editions: [],
     };
 
+    const controller = new AbortController();
+    downloadControllerRef.current = controller;
     setDownloadingItemId(itemId);
     setDownloadProgress(getPausedDownloadProgress(user.id, itemId));
     try {
@@ -1712,7 +1969,7 @@ function ListenerApp({
         user.id,
         targetBook,
         itemId,
-        (pct) => setDownloadProgress(pct)
+        (pct) => setDownloadProgress(pct), controller.signal
       );
       setDownloads((prev) => {
         const next = [
@@ -1726,12 +1983,18 @@ function ListenerApp({
         : 'Audiobook saved. Use Add ebook in Offline Downloads when the ebook is ready.');
       setTimeout(() => setNotice(null), 2500);
     } catch {
+      if (controller.signal.aborted) {
+        setNotice('Download cancelled. Resume it from the book details.');
+        window.setTimeout(() => setNotice(null), 2500);
+        return;
+      }
       const progress = getPausedDownloadProgress(user.id, itemId);
       setNotice(progress > 0
         ? `Download paused at ${progress}%. Resume when connected.`
         : 'Failed to download audiobook for offline playback.');
       setTimeout(() => setNotice(null), 2500);
     } finally {
+      downloadControllerRef.current = null;
       setDownloadingItemId(null);
       setDownloadProgress(0);
     }
@@ -1758,7 +2021,19 @@ function ListenerApp({
     setTimeout(() => setNotice(null), 2000);
   }
 
+  const handlePlaybackFinished = useCallback((itemId: string) => {
+    removeFromHome(itemId);
+    if (preferencesRef.current.autoRemoveFinishedDownload === true &&
+        downloadsRef.current.some(item => item.libraryItemId === itemId)) {
+      void removeDownloadedItem(user.id, itemId).then(updated => {
+        setDownloads(updated);
+        void refreshStorageUsage(updated);
+      }).catch(() => setNotice('Could not remove the finished download.'));
+    }
+  }, [user.id, removeFromHome, refreshStorageUsage]);
+
   function handleOfflineProgress(info: {
+    isFinished?: boolean;
     libraryItemId: string;
     sessionId: string;
     currentTime: number;
@@ -1774,6 +2049,7 @@ function ListenerApp({
       currentTime: info.currentTime,
       timeListened: info.timeListened,
       duration: info.duration,
+      isFinished: info.isFinished,
       timestamp: info.timestamp,
     });
     setPendingSyncCount(next.length);
@@ -1787,6 +2063,77 @@ function ListenerApp({
     });
     setPendingSyncCount(next.length);
   }
+
+  const liveUserId = user.id;
+  useEffect(() => {
+    if (nativeListener || needsSignIn || !liveUserId || !isOnline || typeof EventSource !== 'function') return;
+    let stopped = false;
+    let source: EventSource;
+    let homeTimer: number | undefined;
+    let retryTimer: number | undefined;
+    let retryDelay = 1000;
+
+    function connect() {
+      source = new EventSource(`/api/events?userId=${encodeURIComponent(liveUserId!)}`);
+      source.onopen = () => { retryDelay = 1000; };
+      source.onmessage = (message) => {
+        if (stopped) return;
+        let event: ListeningEvent;
+        try { event = JSON.parse(message.data); } catch { return; }
+        if (!event || !['resync', 'progress', 'library'].includes(event.type)) return;
+        const currentSession = sessionRef.current;
+        if (currentSession && (
+          event.type === 'resync' ||
+          (event.type === 'progress' && event.libraryItemId === currentSession.libraryItemId &&
+            event.sessionId !== currentSession.sessionId)
+        )) {
+          setLivePlayback({ session: currentSession, event });
+        }
+        if (event.type === 'progress' && event.isFinished) {
+          handlePlaybackFinished(event.libraryItemId);
+        }
+        if (homeTimer === undefined) {
+          homeTimer = window.setTimeout(() => {
+            homeTimer = undefined;
+            void refreshHome();
+          }, 100);
+        }
+      };
+      source.onerror = () => {
+        // EventSource reconnects after a lost connection. A rejected HTTP
+        // response closes it permanently, so check the account before reopening.
+        if (source.readyState !== EventSource.CLOSED || stopped || retryTimer !== undefined) return;
+        source.close();
+        retryTimer = window.setTimeout(async () => {
+          try {
+            const { user: currentUser } = await api.me();
+            if (stopped) return;
+            if (currentUser.id !== liveUserId) {
+              window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+              return;
+            }
+          } catch (error) {
+            if (stopped) return;
+            if (error instanceof ApiError && error.status === 401) {
+              window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+              return;
+            }
+          }
+          retryTimer = undefined;
+          connect();
+        }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 30_000);
+      };
+    }
+
+    connect();
+    return () => {
+      stopped = true;
+      source.close();
+      window.clearTimeout(homeTimer);
+      window.clearTimeout(retryTimer);
+    };
+  }, [liveUserId, isOnline, refreshHome, needsSignIn, handlePlaybackFinished]);
 
   function upsertSavedGrab(book: CatalogBook, job: GrabJob) {
     if (dismissedGrabsRef.current.get(book.id) === job.id) return;
@@ -1868,8 +2215,19 @@ function ListenerApp({
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let pollingInFlight = false;
 
+    let watchdog: number | undefined;
+    const resetWatchdog = () => {
+      window.clearTimeout(watchdog);
+      watchdog = window.setTimeout(() => {
+        if (settled) return;
+        es?.close();
+        ensureFallbackPolling();
+      }, 60_000);
+    };
     const cleanup = () => {
       if (settled) return;
+      window.clearTimeout(watchdog);
+      es?.removeEventListener?.('heartbeat', resetWatchdog);
       settled = true;
       if (pollTimer !== null) {
         clearInterval(pollTimer);
@@ -1883,7 +2241,8 @@ function ListenerApp({
     };
 
     const applyGrabUpdate = (updated: GrabJob) => {
-      if (settled || updated.id !== job.id) return;
+      const routed = background && job.status === 'queued' && updated.seriesGrabId === job.id;
+      if (settled || (!routed && updated.id !== job.id)) return;
       if (!background) {
         setActiveGrab((active) => active?.id === updated.id ? updated : active);
       }
@@ -1942,7 +2301,7 @@ function ListenerApp({
 
     const pollOnce = async () => {
       if (settled || pollingInFlight) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (needsSignIn || !isOnline || navigator.onLine === false) {
         return;
       }
       pollingInFlight = true;
@@ -1983,7 +2342,12 @@ function ListenerApp({
     grabWatchers.current.set(job.id, cleanup);
 
     if (es) {
-      es.onmessage = (ev) => applyGrabUpdate(JSON.parse(ev.data) as GrabJob);
+      resetWatchdog();
+      es.addEventListener?.('heartbeat', resetWatchdog);
+      es.onmessage = (ev) => {
+        resetWatchdog();
+        applyGrabUpdate(JSON.parse(ev.data) as GrabJob);
+      };
       es.onerror = () => {
         es.close();
         ensureFallbackPolling();
@@ -2058,6 +2422,48 @@ function ListenerApp({
       }
     }
   }
+
+  async function handleGrabSeries(seriesTitle: string, bookIds?: string[]) {
+    try {
+      const res = await api.grabSeries(seriesTitle, bookIds);
+      if (res.jobs.length === 0) {
+        setNotice('No missing books to download.');
+        setTimeout(() => setNotice(null), 2500);
+        return;
+      }
+      for (const { book, job } of res.jobs) {
+        upsertSavedGrab(book, job);
+        if (
+          job.status !== 'ready' &&
+          job.status !== 'failed' &&
+          !grabWatchers.current.has(job.id)
+        ) {
+          attachGrabEventSource(job, book, {
+            background: true,
+          });
+        }
+      }
+      setNotice(
+        `Queued ${res.jobs.length} ${res.jobs.length === 1 ? 'book' : 'books'} from ${seriesTitle}.`
+      );
+      setTimeout(() => setNotice(null), 3000);
+    } catch (err) {
+      setNotice(
+        err instanceof Error ? err.message : 'Failed to queue series download.'
+      );
+      setTimeout(() => setNotice(null), 3000);
+    }
+  }
+
+  const grabsByBookId = useMemo(() => {
+    const map = new Map<string, GrabJob>();
+    for (const item of savedItems) {
+      if (item.unstartedGrab) {
+        map.set(item.id, item.unstartedGrab);
+      }
+    }
+    return map;
+  }, [savedItems]);
 
   async function handleOpenNowPlaying() {
     grabIntent.current = null;
@@ -2462,6 +2868,13 @@ function ListenerApp({
             onHome={() => handleSelectTab('home')} onListen={reading.item.book.libraryItemId ? listenFromReader : undefined} />
         ) : catalogView ? (
           <CatalogCollectionView
+            downloadedIds={downloadedIds}
+            onSelectBook={setSelectedBook}
+            seriesNotes={seriesNotes}
+            onSeriesNotesChanged={handleSeriesNotesChanged}
+            grabsByBookId={grabsByBookId}
+            onGrabSeries={handleGrabSeries}
+            onPlayLibraryItem={(id) => void playLibraryItem(id)}
             type={catalogView.type}
             name={catalogView.name}
             items={catalogItems}
@@ -2470,6 +2883,7 @@ function ListenerApp({
             onBack={() => setCatalogView(null)}
             renderCard={(book) => (
               <CatalogCard
+                personalRating={getPersonalRating(book)}
                 book={book}
                 onClick={(event) => setSelectedBook(book, event.currentTarget)}
                 onSelectAuthor={handleSelectAuthor}
@@ -2559,6 +2973,15 @@ function ListenerApp({
                   </section>
                 ))}
 
+                {upcoming.length > 0 && <CatalogShelf
+                  title="Upcoming in Your Series"
+                  items={upcoming}
+                  getBook={book => book}
+                  emptyMessage=""
+                  onSelectBook={setSelectedBook}
+                  onSelectAuthor={handleSelectAuthor}
+                  onSelectSeries={handleSelectSeries}
+                />}
                 <CatalogShelf
                   title="Bookmarked"
                   items={savedItems.filter(item => item.isBookmarked &&
@@ -2594,6 +3017,7 @@ function ListenerApp({
 
         {activeTab === 'browse' && (
           <BrowseView
+            getPersonalRating={getPersonalRating}
             query={query}
             onQueryChange={setQuery}
             onRecordingRequested={(item) =>
@@ -2628,6 +3052,8 @@ function ListenerApp({
         {activeTab === 'saved' && (
           <>
             <SavedView
+              getPersonalRating={getPersonalRating}
+              onTogglePin={item => void handleTogglePin(item)}
               ebooks={readerAvailable ? ebooks : []}
               onRead={(item) => void openEbook(item)}
               onDownloadEbook={isOnline && !needsSignIn && !downloadingItemId
@@ -2671,6 +3097,17 @@ function ListenerApp({
               onUpdatePreferences={(patch) => void handleUpdatePreferences(patch)}
               onSyncNow={() => void performReconnectSync()}
               onRemoveDownload={(id) => void handleRemoveDownload(id)}
+              onSignedOut={onLogout}
+              onBackupImported={imported => {
+                setPreferences(imported.preferences);
+                setSavedItems(imported.saved);
+                setQueue(imported.queue.items);
+                setQueueOverridden(imported.queue.overridden);
+                setQueueUpdatedAt(imported.queue.updatedAt);
+                setRatings(imported.ratings);
+                setSeriesNotes(imported.notes);
+                if (imported.bookNotes) void writeOfflineSnapshot(user.id, { bookNotes: imported.bookNotes });
+              }}
               onLogout={onLogout}
               playbackReport={session ? {
                 title: session.title,
@@ -2787,7 +3224,18 @@ function ListenerApp({
               : resolvedDownloadItemId ? getPausedDownloadProgress(user.id, resolvedDownloadItemId) : 0
           }
           listenerId={user.id}
-          onProgressUpdated={(id) => void refreshHome(id)}
+          isOnline={isOnline && !needsSignIn}
+          bookNotesSync={bookNotesSync}
+          onCancelDownload={nativeListener ? undefined : handleCancelDownload}
+          offlineChapters={downloads.find(d => d.libraryItemId === resolvedDownloadItemId)?.session.chapters}
+          offlineTracks={downloads.find(d => d.libraryItemId === resolvedDownloadItemId)?.session.tracks}
+          onProgressUpdated={(id, update) => {
+            if (update.isFinished) handlePlaybackFinished(id);
+            void refreshHome(id);
+          }}
+          onRemovedFromContinueListening={removeFromHome}
+          personalRating={getPersonalRating(selectedBook)}
+          onRate={(b, r) => void handleRateBook(b, r)}
         />
       )}
 
@@ -2795,6 +3243,25 @@ function ListenerApp({
         <AudioPlayer
           key={session.sessionId}
           ref={playerControls}
+          bookNotesSync={bookNotesSync}
+          book={playingBook}
+          liveUpdate={livePlayback?.session === session ? livePlayback.event : undefined}
+          onUpdatePreferences={handleUpdatePreferences}
+          bookSpeed={bookSpeeds[session.libraryItemId] ?? null}
+          onUpdateBookSpeed={handleUpdateBookSpeed}
+          theme={resolvedTheme}
+          onNearEnd={maybeAutoDownloadNextOnWifi}
+          onFinished={handlePlaybackFinished}
+          onRestart={async () => {
+            await playLibraryItem(session.libraryItemId, playingBook, {
+              skipAutoSeries: true, expandPlayer: playerExpanded, resumeTime: 0,
+              preferDownload: session.sessionId.startsWith('offline-'),
+            });
+          }}
+          onCancelDownload={nativeListener ? undefined : handleCancelDownload}
+          onRemotePosition={position => rememberDownloadedPosition(user.id, session.libraryItemId, position)}
+          seriesNotes={seriesNotes}
+          onSeriesNotesChanged={handleSeriesNotesChanged}
           pendingSyncCount={pendingSyncCount}
           isOnline={isOnline && !needsSignIn}
           listenerId={user.id}

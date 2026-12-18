@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { AbsClient } from '../clients/abs.js';
+import { AbsHttpError, type AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import type { ReconcilePlaybackProgress } from '../services/playback-progress.js';
@@ -70,6 +70,17 @@ async function proxyAudioStream(
   return reply.send(Readable.fromWeb(upstream.body as never));
 }
 
+interface PlaybackProgressBody {
+  currentTime?: number;
+  timeListened?: number;
+  duration?: number;
+  libraryItemId?: string;
+  itemId?: string;
+  changedAt?: number;
+  finishedLibraryItemId?: string;
+  preserveProgress?: boolean;
+}
+
 export function registerPlayerRoutes(
   app: FastifyInstance,
   abs: AbsClient,
@@ -79,6 +90,19 @@ export function registerPlayerRoutes(
   db: DatabaseSync
 ): void {
   const requireAuth = makeAuthGuard(config);
+  const sessionUpdates = new Map<string, Promise<unknown>>();
+
+  async function updateSession<T>(userId: string, sessionId: string, update: () => Promise<T>) {
+    const key = JSON.stringify([userId, sessionId]);
+    const previous = sessionUpdates.get(key);
+    const next = previous ? previous.catch(() => {}).then(update) : update();
+    sessionUpdates.set(key, next);
+    try {
+      return await next;
+    } finally {
+      if (sessionUpdates.get(key) === next) sessionUpdates.delete(key);
+    }
+  }
 
   function recordListening(user: string, session: string, item: string, changedAt: number, seconds: number) {
     if (!Number.isFinite(seconds) || seconds <= 0) return;
@@ -86,7 +110,7 @@ export function registerPlayerRoutes(
       VALUES(?,?,?,?,?,?)`).run(user, session, item, changedAt, seconds, Date.now());
   }
 
-  app.post<{ Params: { itemId: string }; Body: { supportedMimeTypes?: string[]; deferReadyAcknowledgement?: boolean } }>(
+  app.post<{ Params: { itemId: string }; Body: { supportedMimeTypes?: string[]; forceTranscode?: boolean; deferReadyAcknowledgement?: boolean } }>(
     '/api/player/:itemId/play',
     { preHandler: requireAuth },
     async (request, reply) => {
@@ -99,7 +123,12 @@ export function registerPlayerRoutes(
         return reply.code(400).send({ error: 'Invalid browser audio capabilities' });
       }
       try {
-        const session = await abs.startPlayback(listener.absToken, request.params.itemId, supportedMimeTypes);
+        if (request.body?.forceTranscode !== undefined && typeof request.body.forceTranscode !== 'boolean') {
+          return reply.code(400).send({ error: 'Invalid transcoding option' });
+        }
+        const forceTranscode = request.body?.forceTranscode;
+        const session = await abs.startPlayback(listener.absToken, request.params.itemId,
+          supportedMimeTypes || forceTranscode !== undefined ? { supportedMimeTypes, forceTranscode } : undefined);
         if (session.playbackMethod === 'hls') {
           const key = hlsAccessKey(config.sessionSecret, listener.user.id, session.sessionId);
           for (const track of session.tracks) {
@@ -136,78 +165,71 @@ export function registerPlayerRoutes(
     }
   );
 
-  app.post<{
-    Params: { sessionId: string };
-    Body: { currentTime?: number; timeListened?: number; duration?: number; libraryItemId?: string; itemId?: string; changedAt?: number };
-  }>(
-    '/api/player/session/:sessionId/sync',
-    { preHandler: requireAuth },
-    async (request, reply) => {
-      const { currentTime, timeListened = 0, duration = 0, itemId, libraryItemId = itemId, changedAt } =
-        request.body ?? {};
-      if (typeof currentTime !== 'number' || !Number.isFinite(currentTime) || currentTime < 0 ||
-          !Number.isFinite(duration) || duration < 0 || !Number.isFinite(timeListened) || timeListened < 0) {
-        return reply.code(400).send({ error: 'Invalid playback values' });
-      }
-      const session = request.session!;
-      const write = () => abs.syncSession(
-        session.absToken, request.params.sessionId, currentTime, timeListened, duration
-      );
-      try {
-        if (changedAt !== undefined) {
-          if (typeof libraryItemId !== 'string' || !libraryItemId || !Number.isSafeInteger(changedAt) || changedAt <= 0) {
-            return reply.code(400).send({ error: 'Invalid playback change' });
+  for (const action of ['sync', 'close'] as const) {
+    const close = action === 'close';
+    app.post<{ Params: { sessionId: string }; Body: PlaybackProgressBody }>(
+      `/api/player/session/:sessionId/${action}`,
+      { preHandler: requireAuth },
+      async (request, reply) => {
+        const {
+          currentTime, timeListened = 0, duration = 0, itemId, libraryItemId = itemId,
+          changedAt, finishedLibraryItemId, preserveProgress,
+        } = request.body ?? {};
+        const session = request.session!;
+        const { absToken, user } = session;
+        const { sessionId } = request.params;
+        const preserve = close && (preserveProgress === true || (currentTime === undefined && changedAt === undefined));
+        if ((!preserve && (typeof currentTime !== 'number' || !Number.isFinite(currentTime) || currentTime < 0)) ||
+            !Number.isFinite(duration) || duration < 0 || !Number.isFinite(timeListened) || timeListened < 0 ||
+            (finishedLibraryItemId !== undefined && (typeof finishedLibraryItemId !== 'string' ||
+              !finishedLibraryItemId || (libraryItemId && finishedLibraryItemId !== libraryItemId))) ||
+            (changedAt !== undefined && (typeof libraryItemId !== 'string' || !libraryItemId ||
+              !Number.isSafeInteger(changedAt) || changedAt <= 0))) {
+          return reply.code(400).send({ error: 'Invalid playback values' });
+        }
+        try {
+          return await updateSession(user.id, sessionId, async () => {
+            if (preserve || currentTime === undefined) {
+              await abs.closeSession(absToken, sessionId);
+              return { ok: true };
+            }
+            let finalized = false;
+            const write = async () => {
+              if (close) {
+                const wasOpen = await abs.closeSession(absToken, sessionId, { currentTime, timeListened, duration });
+                if (!wasOpen && libraryItemId && changedAt !== undefined) {
+                  await abs.updateProgress(absToken, libraryItemId, { currentTime, duration, lastUpdate: changedAt });
+                } else if (!wasOpen && !finishedLibraryItemId) {
+                  throw new AbsHttpError(404);
+                }
+                finalized = true;
+              } else {
+                await abs.syncSession(absToken, sessionId, currentTime, timeListened, duration);
+              }
+              if (finishedLibraryItemId) {
+                await abs.updateProgress(absToken, finishedLibraryItemId, { isFinished: true });
+              }
+            };
+            if (changedAt !== undefined && libraryItemId) {
+              const result = await reconcile(session, libraryItemId, changedAt,
+                { currentTime, ...(finishedLibraryItemId && { isFinished: true }) }, write);
+              if (result.applied) recordListening(user.id, sessionId, libraryItemId, changedAt, timeListened);
+              if (close && !finalized) await abs.closeSession(absToken, sessionId);
+              return { ok: true, ...result };
+            }
+            await write();
+            return { ok: true };
+          });
+        } catch (err) {
+          if (err instanceof AbsHttpError && err.status === 404) {
+            return reply.code(404).send({ error: 'ABS session not found' });
           }
-          const result = await reconcile(session, libraryItemId, changedAt, { currentTime }, write);
-          if (result.applied) recordListening(session.user.id, request.params.sessionId, libraryItemId, changedAt, timeListened);
-          return { ok: true, ...result };
+          request.log.error(err, `Failed to ${action} ABS playback session`);
+          return reply.code(502).send({ error: `Failed to ${action} playback session` });
         }
-        await write();
-        return { ok: true };
-      } catch (err) {
-        request.log.error(err, 'Failed to sync ABS playback session');
-        return reply.code(502).send({ error: 'Failed to sync playback session' });
       }
-    }
-  );
-
-  app.post<{
-    Params: { sessionId: string };
-    Body: { currentTime?: number; timeListened?: number; duration?: number; libraryItemId?: string; changedAt?: number };
-  }>(
-    '/api/player/session/:sessionId/close',
-    { preHandler: requireAuth },
-    async (request, reply) => {
-      const { currentTime, timeListened = 0, duration = 0, libraryItemId, changedAt } = request.body ?? {};
-      const session = request.session!;
-      const { sessionId } = request.params;
-      try {
-        if (changedAt === undefined && currentTime === undefined) {
-          await abs.closeSession(session.absToken, sessionId);
-          return { ok: true };
-        }
-        if (!libraryItemId || changedAt === undefined || !Number.isSafeInteger(changedAt) ||
-            changedAt <= 0 || currentTime === undefined || !Number.isFinite(currentTime) || currentTime < 0 ||
-            !Number.isFinite(duration) || duration < 0 || !Number.isFinite(timeListened) || timeListened < 0) {
-          return reply.code(400).send({ error: 'Invalid playback change' });
-        }
-        let finalized = false;
-        const result = await reconcile(session, libraryItemId, changedAt, { currentTime }, async () => {
-          const wasOpen = await abs.closeSession(session.absToken, sessionId, { currentTime, timeListened, duration });
-          if (!wasOpen) {
-            await abs.updateProgress(session.absToken, libraryItemId, { currentTime, duration, lastUpdate: changedAt });
-          }
-          finalized = true;
-        });
-        if (result.applied) recordListening(session.user.id, sessionId, libraryItemId, changedAt, timeListened);
-        if (!finalized) await abs.closeSession(session.absToken, sessionId);
-        return { ok: true, ...result };
-      } catch (err) {
-        request.log.error(err, 'Failed to close ABS playback session');
-        return reply.code(502).send({ error: 'Failed to close playback session' });
-      }
-    }
-  );
+    );
+  }
 
   app.get<{ Params: { sessionId: string; accessKey: string; file: string } }>(
     '/api/player/hls/:sessionId/:accessKey/:file',

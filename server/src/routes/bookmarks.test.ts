@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { AudioBookmark } from '@audiostream/shared';
 import { buildApp } from '../app.js';
-import type { AbsClient } from '../clients/abs.js';
+import { AbsClient } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
@@ -25,7 +25,7 @@ function makeTestConfig(): AppConfig {
 function authCookie(config: AppConfig, userId = 'user-1'): string {
   const sealed = sealSession(
     {
-      absToken: `token-${userId}`,
+      absServer: config.absUrl, absToken: `token-${userId}`,
       user: { id: userId, username: 'alice', type: 'user' },
     },
     config.sessionSecret
@@ -37,10 +37,60 @@ describe('bookmark proxy routes (app.inject + stubbed AbsClient)', () => {
   const apps: FastifyInstance[] = [];
 
   afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     while (apps.length > 0) {
       const app = apps.pop();
       await app?.close();
     }
+  });
+
+  it('renames an existing bookmark in Audiobookshelf without moving its timestamp', async () => {
+    const config = makeTestConfig();
+    const bookmark = { libraryItemId: 'item-42', title: 'Opening', time: 615.5, createdAt: 1700000000000 };
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      expect(url).toBe('http://abs.test/api/me/item/item-42/bookmark');
+      expect(init?.method).toBe('PATCH');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer token-user-1');
+      const update = JSON.parse(String(init?.body));
+      expect(update).toEqual({ title: 'Bridge Four', time: 615.5 });
+      return Response.json({ ...bookmark, title: update.title });
+    });
+    const app = await buildApp({ config });
+    apps.push(app);
+    const url = '/api/items/item-42/bookmarks/615.5';
+    const payload = { title: '  Bridge Four  ' };
+    expect((await app.inject({ method: 'PATCH', url, payload })).statusCode).toBe(401);
+    expect((await app.inject({
+      method: 'PATCH', url, payload: { title: ' ' }, headers: { cookie: authCookie(config) },
+    })).statusCode).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+
+    const response = await app.inject({ method: 'PATCH', url, payload, headers: { cookie: authCookie(config) } });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ bookmark: { ...bookmark, title: 'Bridge Four' } });
+  });
+
+  it.each([false, true])('loads only this LibraryItem’s bookmarks with legacy Audiobookshelf fallback: %s', async (legacy) => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:') });
+    apps.push(app);
+    const earlier = { libraryItemId: 'item-1', title: 'Earlier', time: 12.57, createdAt: 1 };
+    const later = { libraryItemId: 'item-1', title: 'Later', time: 12.89, createdAt: 2 };
+    const readAbs = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer token-user-1');
+      if (new URL(url).pathname === '/api/me/bookmarks/item-1') {
+        return legacy ? new Response(null, { status: 404 }) : Response.json({ bookmarks: [later, earlier] });
+      }
+      expect(legacy && new URL(url).pathname === '/api/me').toBe(true);
+      return Response.json({ bookmarks: [later, { ...earlier, libraryItemId: 'item-2' }, earlier] });
+    });
+    vi.stubGlobal('fetch', readAbs);
+
+    const response = await app.inject({ url: '/api/items/item-1/bookmarks', headers: { cookie: authCookie(config) } });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ bookmarks: [earlier, later] });
   });
 
   it('requires authentication for bookmark endpoints', async () => {

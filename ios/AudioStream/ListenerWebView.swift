@@ -22,7 +22,8 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
     private static let apiRoots: Set<String> = [
         "auth", "version", "home", "browse", "search", "library", "items", "covers", "player",
         "saved", "queue", "preferences", "jobs", "sync", "authors", "series", "genres",
-        "narrators", "publishers", "books", "bookmarks", "recording-requests", "reports"
+        "narrators", "publishers", "books", "bookmarks", "recording-requests", "reports",
+        "health", "book-notes", "book-settings", "ratings", "series-notes", "stats", "backup"
     ]
     private static let policy = "default-src 'self'; script-src 'self'; " +
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; " +
@@ -180,7 +181,7 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         let reader = ReaderEndpoint(method: method, path: path)
         guard ["GET", "PUT", "POST", "DELETE", "PATCH"].contains(method),
               Self.allowed(path) || reader == .json,
-              !path.hasPrefix("/api/auth/") || (method == "GET" && path == "/api/auth/me") else {
+              !path.hasPrefix("/api/auth/") || Self.sessionAction(method, path) else {
             return (403, "{}")
         }
         let body: Data? = method == "GET" ? nil : Data((payload.isEmpty ? "{}" : payload).utf8)
@@ -196,6 +197,15 @@ final class ListenerWebView: NSObject, WKNavigationDelegate, WKScriptMessageHand
         }
         if (200..<300).contains(response.statusCode) { player.reconnect() }
         return (response.statusCode, String(decoding: data, as: UTF8.self))
+    }
+
+    private static func sessionAction(_ method: String, _ path: String) -> Bool {
+        switch method {
+        case "GET": return path == "/api/auth/me" || path == "/api/auth/sessions"
+        case "POST": return path == "/api/auth/logout?allDevices=1"
+        case "DELETE": return path.range(of: "^/api/auth/sessions/[a-zA-Z0-9_-]+$", options: .regularExpression) != nil
+        default: return false
+        }
     }
 
     private static func allowed(_ path: String) -> Bool {

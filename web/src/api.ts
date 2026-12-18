@@ -1,8 +1,12 @@
 import { fetchForListener } from './androidListener';
 import type {
   AudioBookmark,
+  AudioStreamBackup,
   AuthorCatalogResponse,
+  AuthSessionsResponse,
   AuthUser,
+  BookNote,
+  BookRating,
   BrowseCategoryResponse,
   BrowseFeed,
   CatalogBook,
@@ -19,6 +23,10 @@ import type {
   GroupingCorrection,
   GrabJob,
   HomeFeed,
+  ItemProgressUpdate,
+  LibraryItem,
+  ListeningSessionsPage,
+  ListeningStats,
   NarratorCatalogResponse,
   OwnerEbookImport,
   PlaybackSession,
@@ -33,13 +41,18 @@ import type {
   SavedBook,
   SearchCatalogResponse,
   SeriesCatalogResponse,
+  SeriesCharacterNote,
   SyncReconcileRequest,
   SyncReconcileResponse,
   UserPreferences,
   UserPreferencesPatch,
+  YearListeningStats,
 } from '@audiostream/shared';
 
 export const SESSION_EXPIRED_EVENT = 'audiostream:session-expired';
+export const NETWORK_FAILURE_EVENT = 'audiostream:network-failure';
+export const NETWORK_RECOVERED_EVENT = 'audiostream:network-recovered';
+export const PLAYBACK_UNAVAILABLE = 'This audiobook could not be played. A compatible audio stream is unavailable.';
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -63,22 +76,50 @@ function playbackRequest(payload: object, listenerId?: string): RequestInit {
   };
 }
 
+export async function checkHealth(signal?: AbortSignal): Promise<boolean> {
+  try {
+    const res = await fetchForListener('/api/health', {
+      cache: 'no-store',
+      credentials: 'include',
+      signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetchForListener(url, {
-    ...init,
-    credentials: 'include',
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetchForListener(url, {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    const aborted =
+      init?.signal?.aborted ||
+      (error instanceof DOMException && error.name === 'AbortError');
+    if (!aborted && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event(NETWORK_FAILURE_EVENT));
+    }
+    throw error;
+  }
   if (!res.ok) {
+    if (res.status >= 502 && res.status <= 504 && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event(NETWORK_FAILURE_EVENT));
+    }
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     if (res.status === 401 && !url.startsWith('/api/auth/')) {
       window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
     }
     throw new ApiError(err.error ?? `Request failed (${res.status})`, res.status);
   }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(NETWORK_RECOVERED_EVENT));
   return (await res.json()) as T;
 }
 
@@ -145,11 +186,27 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
-  logout: () =>
-    jsonFetch<{ ok: boolean }>('/api/auth/logout', {
-      method: 'POST',
-      signal: AbortSignal.timeout(5000),
-    }),
+  logout: (allDevices = false) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/auth/logout${allDevices ? '?allDevices=1' : ''}`,
+      { method: 'POST', signal: AbortSignal.timeout(5000) }
+    ),
+  authSessions: () => jsonFetch<AuthSessionsResponse>('/api/auth/sessions'),
+  revokeAuthSession: (id: string) =>
+    jsonFetch<{ signedOut: boolean }>(
+      `/api/auth/sessions/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  listeningStats: (signal: AbortSignal) =>
+    jsonFetch<ListeningStats>('/api/stats/listening', { signal, cache: 'no-store' }),
+  yearListeningStats: (year: number, signal: AbortSignal) =>
+    jsonFetch<YearListeningStats>(`/api/stats/year/${year}`, { signal, cache: 'no-store' }),
+  itemListeningSessions: (itemId: string, page: number, signal: AbortSignal) =>
+    jsonFetch<ListeningSessionsPage>(
+      `/api/stats/items/${encodeURIComponent(itemId)}/sessions?page=${page}`,
+      { signal, cache: 'no-store' }
+    ),
+  upcoming: (signal: AbortSignal) => jsonFetch<{ items: CatalogBook[] }>('/api/home/upcoming', { signal }),
   home: () => jsonFetch<HomeFeed>('/api/home'),
   browse: () => jsonFetch<BrowseFeed>('/api/browse'),
   browseCategory: (
@@ -199,11 +256,27 @@ export const api = {
     jsonFetch<GenreCatalogResponse>(
       `/api/genres/${encodeURIComponent(name)}`
     ),
+  getItem: (itemId: string, signal?: AbortSignal) =>
+    jsonFetch<{ item: LibraryItem }>(
+      `/api/items/${encodeURIComponent(itemId)}`,
+      { signal }
+    ),
   startGrab: (title: string, asins: string[], book?: CatalogBook, source?: GrabJob['source'], play = true, allowLanguageFallback = false) =>
     jsonFetch<{ job: GrabJob; resolvedBook?: CatalogBook }>('/api/jobs/grab', {
       method: 'POST',
       body: JSON.stringify({ title, asins, allowLanguageFallback, ...(!play ? { play } : {}), ...(book ? { book } : {}), ...(source ? { source } : {}) }),
     }),
+  grabSeries: (series: string, bookIds?: string[]) =>
+    jsonFetch<{ jobs: { book: CatalogBook; job: GrabJob }[] }>(
+      '/api/jobs/grab-series',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          series,
+          ...(bookIds !== undefined ? { bookIds } : {}),
+        }),
+      }
+    ),
   getJob: (jobId: string) =>
     jsonFetch<{ job: GrabJob }>(`/api/jobs/${encodeURIComponent(jobId)}`),
   requestRecording: (input: RecordingRequestInput) =>
@@ -281,31 +354,40 @@ export const api = {
       `/api/saved/${encodeURIComponent(bookId)}/imports/${encodeURIComponent(jobId)}`,
       { method: 'DELETE' }
     ),
-  startPlay: (itemId: string, supportedMimeTypes?: string[], deferReadyAcknowledgement = false, signal?: AbortSignal) =>
+  pinSavedBook: (bookId: string, pinned: boolean) =>
+    jsonFetch<{ item: SavedBook }>(
+      `/api/saved/${encodeURIComponent(bookId)}/pin`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ pinned }),
+      }
+    ),
+  startPlay: (itemId: string, supportedMimeTypes?: string[], deferReadyAcknowledgement = false, signal?: AbortSignal, forceTranscode = false) =>
     jsonFetch<{ session: PlaybackSession }>(`/api/player/${encodeURIComponent(itemId)}/play`, {
       method: 'POST',
       signal,
-      ...((supportedMimeTypes || deferReadyAcknowledgement) && {
-        body: JSON.stringify({ supportedMimeTypes, ...(deferReadyAcknowledgement && { deferReadyAcknowledgement }) }),
+      ...((supportedMimeTypes || deferReadyAcknowledgement || forceTranscode) && {
+        body: JSON.stringify({ supportedMimeTypes, ...(forceTranscode && { forceTranscode }), ...(deferReadyAcknowledgement && { deferReadyAcknowledgement }) }),
       }),
     }),
-  getDownloadSession: (itemId: string) =>
+  getDownloadSession: (itemId: string, signal?: AbortSignal) =>
     jsonFetch<{ session: PlaybackSession }>(
-      `/api/player/${encodeURIComponent(itemId)}/download-session`
+      `/api/player/${encodeURIComponent(itemId)}/download-session`,
+      { signal }
     ),
   syncSession: (
     sessionId: string,
     currentTime: number,
     timeListened: number,
     duration: number,
-    playback: { libraryItemId: string; changedAt: number; listenerId?: string; keepalive?: boolean }
+    playback: { libraryItemId: string; changedAt: number; listenerId?: string; keepalive?: boolean; finishedLibraryItemId?: string }
   ) =>
     jsonFetch<PlaybackProgressResponse>(
       `/api/player/session/${encodeURIComponent(sessionId)}/sync`,
       {
         ...playbackRequest({
           currentTime, timeListened, duration,
-          libraryItemId: playback.libraryItemId, changedAt: playback.changedAt,
+          libraryItemId: playback.libraryItemId, changedAt: playback.changedAt, finishedLibraryItemId: playback.finishedLibraryItemId,
         }, playback.listenerId),
         keepalive: playback.keepalive,
       }
@@ -313,12 +395,22 @@ export const api = {
   closeSession: (
     sessionId: string,
     listenerId?: string,
-    checkpoint?: { libraryItemId: string; currentTime: number; timeListened: number; duration: number; changedAt: number }
+    checkpoint?: { libraryItemId: string; currentTime: number; timeListened: number; duration: number; changedAt: number; finishedLibraryItemId?: string } | { preserveProgress: true }
   ) =>
     jsonFetch<PlaybackProgressResponse>(
       `/api/player/session/${encodeURIComponent(sessionId)}/close`,
       { ...playbackRequest(checkpoint ?? {}, listenerId), keepalive: true }
     ),
+  getItemProgress: (itemId: string, signal?: AbortSignal) =>
+    jsonFetch<{ progress: LibraryItem['progress'] }>(
+      `/api/items/${encodeURIComponent(itemId)}/progress`, { cache: 'no-store', signal }
+    ),
+  syncItemProgressBatch: (items: ItemProgressUpdate[], signal?: AbortSignal) =>
+    jsonFetch<{ updatedItemIds: string[] }>('/api/progress/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+      signal,
+    }),
   syncItemProgress: (
     itemId: string,
     currentTime: number,
@@ -340,6 +432,16 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
+  getBookSettings: () =>
+    jsonFetch<{ bookSpeeds?: Record<string, number> }>('/api/book-settings'),
+  setBookSpeed: (itemId: string, speed: number | null) =>
+    jsonFetch<{ libraryItemId: string; speed: number | null; updatedAt: number; bookSpeeds?: Record<string, number> }>(
+      `/api/book-settings/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ speed }),
+      }
+    ),
   markFinished: (itemId: string, changedAt = Date.now(), listenerId?: string) =>
     jsonFetch<PlaybackProgressResponse>(
       `/api/items/${encodeURIComponent(itemId)}/progress/finish`,
@@ -349,6 +451,11 @@ export const api = {
     jsonFetch<PlaybackProgressResponse>(
       `/api/items/${encodeURIComponent(itemId)}/progress/reset`,
       playbackRequest({ changedAt }, listenerId)
+    ),
+  removeFromContinueListening: (itemId: string) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/items/${encodeURIComponent(itemId)}/progress/remove-from-continue-listening`,
+      { method: 'POST' }
     ),
   listBookmarks: (itemId: string) =>
     jsonFetch<{ bookmarks: AudioBookmark[] }>(
@@ -362,11 +469,24 @@ export const api = {
         body: JSON.stringify({ title, time }),
       }
     ),
+  renameBookmark: (itemId: string, time: number, title: string) =>
+    jsonFetch<{ bookmark: AudioBookmark }>(
+      `/api/items/${encodeURIComponent(itemId)}/bookmarks/${encodeURIComponent(String(time))}`,
+      { method: 'PATCH', body: JSON.stringify({ title }) }
+    ),
   deleteBookmark: (itemId: string, time: number) =>
     jsonFetch<{ ok: boolean }>(
       `/api/items/${encodeURIComponent(itemId)}/bookmarks/${encodeURIComponent(String(time))}`,
       { method: 'DELETE' }
     ),
+  getBookNote: (bookId: string, signal?: AbortSignal) =>
+    jsonFetch<{ note: BookNote | null }>(`/api/book-notes?bookId=${encodeURIComponent(bookId)}`, { signal }),
+  saveBookNote: (bookId: string, text: string) =>
+    jsonFetch<{ note: BookNote }>(`/api/book-notes?bookId=${encodeURIComponent(bookId)}`, {
+      method: 'PUT', body: JSON.stringify({ text }),
+    }),
+  deleteBookNote: (bookId: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/book-notes?bookId=${encodeURIComponent(bookId)}`, { method: 'DELETE' }),
   getQueue: () => jsonFetch<PlayQueueState>('/api/queue'),
   addToQueue: (
     book: CatalogBook,
@@ -390,6 +510,66 @@ export const api = {
   clearQueue: () =>
     jsonFetch<{ ok: boolean } & PlayQueueState>('/api/queue', {
       method: 'DELETE',
+    }),
+  getRatings: () =>
+    jsonFetch<{ ratings: BookRating[] }>('/api/ratings'),
+  setRating: (bookId: string, rating: number) =>
+    jsonFetch<{ rating: BookRating }>(
+      `/api/ratings/${encodeURIComponent(bookId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ rating }),
+      }
+    ),
+  deleteRating: (bookId: string) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/ratings/${encodeURIComponent(bookId)}`,
+      { method: 'DELETE' }
+    ),
+  listSeriesNotes: (seriesName?: string) => {
+    const qs = seriesName ? `?series=${encodeURIComponent(seriesName)}` : '';
+    return jsonFetch<{ notes: SeriesCharacterNote[] }>(`/api/series-notes${qs}`);
+  },
+  createSeriesNote: (input: {
+    seriesName: string;
+    name: string;
+    role?: string;
+    notes: string;
+  }) =>
+    jsonFetch<{ note: SeriesCharacterNote }>('/api/series-notes', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateSeriesNote: (
+    id: string,
+    patch: { name?: string; role?: string; notes?: string }
+  ) =>
+    jsonFetch<{ note: SeriesCharacterNote }>(
+      `/api/series-notes/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      }
+    ),
+  deleteSeriesNote: (id: string) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/series-notes/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  exportBackup: () => jsonFetch<AudioStreamBackup>('/api/backup'),
+  importBackup: (backup: AudioStreamBackup) =>
+    jsonFetch<{
+      ok: boolean;
+      importedAt: number;
+      preferences: UserPreferences;
+      saved: SavedBook[];
+      queue: PlayQueueState;
+      ratings: BookRating[];
+      notes: SeriesCharacterNote[];
+      bookNotes?: BookNote[];
+    }>('/api/backup/import', {
+      method: 'POST',
+      body: JSON.stringify(backup),
     }),
 };
 

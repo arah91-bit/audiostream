@@ -18,6 +18,7 @@ import type { GoogleBooksClient } from '../clients/google-books.js';
 import type { SpokarrBook, SpokarrClient } from '../clients/spokarr.js';
 import type { GroupingCorrectionStore } from '../db/grouping-correction-store.js';
 import type { AppConfig } from '../config.js';
+import { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import {
   paginateItems,
@@ -27,10 +28,10 @@ import {
 import {
   dedupeAbsItems,
   filterAuthorCatalogInputs,
+  filterSeriesCatalogInputs,
   filterGenreCatalogInputs,
   filterNarratorCatalogInputs,
   filterPublisherCatalogInputs,
-  filterSeriesCatalogInputs,
   mergeAndAnnotateCatalog,
   mergeDiscoverySearch,
   searchDiscoveryLibrary,
@@ -40,7 +41,7 @@ import {
 } from '../services/catalog.js';
 import type { QualityProfile } from '@audiostream/shared';
 import { rankBookEditions } from '../services/quality-ranking.js';
-import { buildHomeFeed } from '../services/home-feed.js';
+import { buildHomeFeed, upcomingSeriesBooks } from '../services/home-feed.js';
 
 export function registerLibraryRoutes(
   app: FastifyInstance,
@@ -54,7 +55,7 @@ export function registerLibraryRoutes(
   groupingCorrections?: GroupingCorrectionStore,
   seriesSources: () => string = () => 'all',
   catalogConfigured: () => boolean = () => true,
-): void {
+) {
   const requireAuth = makeAuthGuard(config);
   const rank = (items: CatalogBook[]) => {
     const profile = activeQualityProfile?.();
@@ -68,6 +69,14 @@ export function registerLibraryRoutes(
   app.get('/api/home', { preHandler: requireAuth }, async (request, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     return buildHomeFeed(abs, request.session!, db);
+  });
+
+  // Optional discovery must not hold up Resume or the listener's history.
+  app.get('/api/home/upcoming', { preHandler: requireAuth }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    if (!catalogConfigured()) return { items: [] };
+    const { absToken, user } = request.session!;
+    return { items: await upcomingSeriesBooks(abs, spokarr, absToken, new SavedStore(db).list(user.id)) };
   });
 
   app.get<{
@@ -152,6 +161,58 @@ export function registerLibraryRoutes(
     }
   );
 
+  // Keep the server-side selection for a series download identical to its browse page.
+  async function loadSeries(token: string, series: string, acquiring = false) {
+    const selection = new Set((seriesSources() || 'all').split(','));
+    const enabled = (provider: string) => selection.has('all') || selection.has(provider);
+    const providers = optionalCatalogs.filter(catalog => enabled(catalog.provider ?? ''));
+    const [absRaw, remote, catalog, progressMap, ...additional] = await Promise.all([
+      (acquiring || enabled('audiobookshelf')) ? abs.searchLibrary(token, series, { include: 'series' }).catch(() => null) : null,
+      enabled('spokarr') ? spokarr.search(series, 100).catch(() => null) : null,
+      enabled('audible') ? seriesCache.getOrLoad(series, () => audibleSeriesBooks(series)).catch(() => null) : null,
+      enabled('audiobookshelf') ? abs.getMeProgress(token).catch(() => new Map()) : new Map(),
+      ...providers.map(provider => provider.search(series).catch(() => null)),
+    ] as const);
+    const editions = new Map((remote ?? []).map(book => [book.asin, book]));
+    for (const book of catalog ?? []) {
+      const existing = editions.get(book.asin);
+      editions.set(book.asin, existing ? { ...existing, series: book.series } : book);
+    }
+    const filtered = filterSeriesCatalogInputs(series, [...editions.values()], absRaw ?? []);
+    if ((acquiring && absRaw === null) || [absRaw, remote, catalog, ...additional].every(source => source === null)) return null;
+    const base = mergeAndAnnotateCatalog(filtered.spokarr, filtered.abs, progressMap);
+    const key = normalizeKey(series);
+    const extras = additional.flatMap(result => result ?? []).map(candidate => {
+      if (candidate.book.series.length) return candidate;
+      // Some recording catalogs only supply the series and volume in the title.
+      const match = candidate.book.title.match(/^(.+?)[\s,:-]+(?:book\s+|volume\s+|vol\.\s*|#)?(\d+(?:\.\d+)?)(?:\s*[:–-].*)?$/i);
+      if (!match || normalizeKey(match[1]) !== key) return candidate;
+      return { ...candidate, book: { ...candidate.book, series: [{title: series, seq: match[2]}] } };
+    });
+    const belongs = (book: CatalogBook) => book.series.some(s => normalizeKey(s.title) === key);
+    const members = [...base, ...extras.map(candidate => candidate.book).filter(belongs)];
+    const memberAsins = new Set(members.flatMap(book => book.editions.flatMap(edition => edition.asins)));
+    const relevant = extras.filter(({book}) => belongs(book) ||
+      book.editions.some(edition => edition.asins.some(asin => memberAsins.has(asin))));
+    const titles = new Map<string, string>();
+    const candidates = [...base.map(book => ({book})), ...relevant].map(candidate => {
+      const book = candidate.book;
+      const position = book.series.find(s => normalizeKey(s.title) === key)?.seq;
+      if (!position || !book.authors.length) return candidate;
+      const baseTitle = book.title.split(/:|\s+[-–—]\s+/)[0].replace(/^the\s+/i, '');
+      const identity = JSON.stringify([book.authors.map(normalizeKey), position, normalizeKey(baseTitle)]);
+      const canonical = titles.get(identity);
+      if (!canonical) titles.set(identity, book.title);
+      // Ignore an optional leading article on the same author's numbered work.
+      // Keep distinct subtitles and the original recording titles.
+      if (!canonical || /^the\s/i.test(canonical) === /^the\s/i.test(book.title)) return candidate;
+      const title = /^the\s/i.test(canonical) ? 'The ' + book.title : book.title.replace(/^the\s+/i, '');
+      return { ...candidate, book: { ...book, title } };
+    });
+    const merged = groupDiscoveryBooks(candidates, groupingCorrections).filter(belongs);
+    return sortSeriesCatalogBooks(rank(merged), series);
+  }
+
   app.get<{ Params: { title: string } }>(
     '/api/series/:title',
     { preHandler: requireAuth },
@@ -162,56 +223,8 @@ export function registerLibraryRoutes(
       }
 
       const token = request.session!.absToken;
-      const selection = new Set((seriesSources() || 'all').split(','));
-      const enabled = (provider: string) => selection.has('all') || selection.has(provider);
-      const providers = optionalCatalogs.filter(catalog => enabled(catalog.provider ?? ''));
-      const [absRaw, remote, catalog, progressMap, ...additional] = await Promise.all([
-        enabled('audiobookshelf') ? abs.searchLibrary(token, series, { include: 'series' }).catch(() => null) : null,
-        enabled('spokarr') ? spokarr.search(series, 100).catch(() => null) : null,
-        enabled('audible') ? seriesCache.getOrLoad(series, () => audibleSeriesBooks(series)).catch(() => null) : null,
-        enabled('audiobookshelf') ? abs.getMeProgress(token).catch(() => new Map()) : new Map(),
-        ...providers.map(provider => provider.search(series).catch(() => null)),
-      ] as const);
-      const editions = new Map((remote ?? []).map(book => [book.asin, book]));
-      for (const book of catalog ?? []) {
-        const existing = editions.get(book.asin);
-        editions.set(book.asin, existing ? { ...existing, series: book.series } : book);
-      }
-      const filtered = filterSeriesCatalogInputs(series, [...editions.values()], absRaw ?? []);
-      if ([absRaw, remote, catalog, ...additional].every(source => source === null)) {
-        return reply.code(503).send({ error: 'Series catalog temporarily unavailable' });
-      }
-      const base = mergeAndAnnotateCatalog(filtered.spokarr, filtered.abs, progressMap);
-      const key = normalizeKey(series);
-      const extras = additional.flatMap(result => result ?? []).map(candidate => {
-        if (candidate.book.series.length) return candidate;
-        // Some recording catalogs only supply the series and volume in the title.
-        const match = candidate.book.title.match(/^(.+?)[\s,:-]+(?:book\s+|volume\s+|vol\.\s*|#)?(\d+(?:\.\d+)?)(?:\s*[:–-].*)?$/i);
-        if (!match || normalizeKey(match[1]) !== key) return candidate;
-        return { ...candidate, book: { ...candidate.book, series: [{title: series, seq: match[2]}] } };
-      });
-      const belongs = (book: CatalogBook) => book.series.some(s => normalizeKey(s.title) === key);
-      const members = [...base, ...extras.map(candidate => candidate.book).filter(belongs)];
-      const memberAsins = new Set(members.flatMap(book => book.editions.flatMap(edition => edition.asins)));
-      const relevant = extras.filter(({book}) => belongs(book) ||
-        book.editions.some(edition => edition.asins.some(asin => memberAsins.has(asin))));
-      const titles = new Map<string, string>();
-      const candidates = [...base.map(book => ({book})), ...relevant].map(candidate => {
-        const book = candidate.book;
-        const position = book.series.find(s => normalizeKey(s.title) === key)?.seq;
-        if (!position || !book.authors.length) return candidate;
-        const baseTitle = book.title.split(/:|\s+[-–—]\s+/)[0].replace(/^the\s+/i, '');
-        const identity = JSON.stringify([book.authors.map(normalizeKey), position, normalizeKey(baseTitle)]);
-        const canonical = titles.get(identity);
-        if (!canonical) titles.set(identity, book.title);
-        // Ignore an optional leading article on the same author's numbered work.
-        // Keep distinct subtitles and the original recording titles.
-        if (!canonical || /^the\s/i.test(canonical) === /^the\s/i.test(book.title)) return candidate;
-        const title = /^the\s/i.test(canonical) ? 'The ' + book.title : book.title.replace(/^the\s+/i, '');
-        return { ...candidate, book: { ...book, title } };
-      });
-      const merged = groupDiscoveryBooks(candidates, groupingCorrections).filter(belongs);
-      const items = sortSeriesCatalogBooks(rank(merged), series);
+      const items = await loadSeries(token, series);
+      if (!items) return reply.code(503).send({ error: 'Series catalog temporarily unavailable' });
       return { series, items };
     }
   );
@@ -358,4 +371,5 @@ export function registerLibraryRoutes(
       return reply.send(Readable.fromWeb(res.body as never));
     }
   );
+  return loadSeries;
 }

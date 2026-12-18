@@ -1,5 +1,6 @@
 import type { AbsClient } from '../clients/abs.js';
-import type { FastifyReply, FastifyRequest } from 'fastify';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../config.js';
 import {
   SESSION_COOKIE_NAME,
@@ -22,6 +23,39 @@ export function matchesSessionServer(session: SessionPayload, config: AppConfig)
   if (!config.absSessionServer) return true;
   const server = session.absServer ?? config.legacyAbsSessionServer;
   return Boolean(server) && server === config.absSessionServer();
+}
+
+interface AuthRequestContext {
+  session?: SessionPayload;
+  rotated?: SessionPayload;
+  failure?: 'expired' | 'unavailable';
+  signedOut?: boolean;
+  renew?: ReturnType<typeof makeSessionRenewal>;
+}
+
+// Keep retries inside the request that supplied the cookie. Background jobs and
+// administrator requests must never borrow credentials from another listener.
+export const absAuthContext = new AsyncLocalStorage<AuthRequestContext>();
+
+export function registerAuthSessionHooks(app: FastifyInstance, config: AppConfig) {
+  app.addHook('onRequest', (_request, _reply, done) => {
+    absAuthContext.run({ renew: app.renewListenerSession }, done);
+  });
+  app.addHook('onSend', async (_request, reply, payload) => {
+    const context = absAuthContext.getStore();
+    if (!context?.session || context.signedOut) return payload;
+    if (context.failure === 'expired') {
+      reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+      reply.code(401).type('application/json');
+      return JSON.stringify({ error: 'Audiobookshelf session expired' });
+    }
+    if (context.rotated) setSessionCookie(reply, context.rotated, config);
+    if (context.failure === 'unavailable') {
+      reply.code(503).type('application/json');
+      return JSON.stringify({ error: 'Audiobookshelf is temporarily unavailable' });
+    }
+    return payload;
+  });
 }
 
 export function setSessionCookie(
@@ -58,7 +92,7 @@ export function makeSessionRenewal(abs: AbsClient) {
     if (!force && !expiresSoon(session.absToken)) return session;
     const token = session.refreshToken;
     if (!token) return null;
-    const key = JSON.stringify([session.absServer, token]);
+    const key = JSON.stringify([session.absServer, session.user.id, token]);
     let refresh = refreshes.get(key);
     if (!refresh) {
       refresh = abs.refreshSession(token);
@@ -71,7 +105,7 @@ export function makeSessionRenewal(abs: AbsClient) {
     }
     const result = await refresh;
     if (!result || result.user.id !== session.user.id || !result.refreshToken) return null;
-    return { absToken: result.token, refreshToken: result.refreshToken, user: result.user };
+    return { ...session, absToken: result.token, refreshToken: result.refreshToken, user: result.user };
   };
 }
 
@@ -104,6 +138,8 @@ export function makeAuthGuard(config: AppConfig) {
         return;
       }
       request.session = active;
+      const context = absAuthContext.getStore();
+      if (context) context.session = active;
       if (active !== session || !active.refreshToken) setSessionCookie(reply, active, config);
     } catch {
       reply.code(503).send({ error: 'Audiobookshelf is unavailable' });

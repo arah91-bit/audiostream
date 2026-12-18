@@ -12,6 +12,20 @@ public class ListenerWebViewTest {
         assertTrue(ListenerWebView.isListenerApi("/api/recording-requests"));
     }
 
+    @Test public void permitsListenerToolsWithoutGrantingGeneralAuthOrOwnerAccess() {
+        for (String path : new String[]{"/api/book-notes?bookId=1", "/api/book-settings", "/api/ratings",
+                "/api/series-notes", "/api/stats/listening", "/api/backup", "/api/auth/sessions"}) {
+            assertTrue(path, ListenerWebView.isListenerApi("GET", path));
+        }
+        assertTrue(ListenerWebView.isListenerApi("PATCH", "/api/saved/book-1/pin"));
+        assertTrue(ListenerWebView.isListenerApi("PATCH", "/api/items/item-1/bookmarks/1.5"));
+        assertTrue(ListenerWebView.isListenerApi("DELETE", "/api/auth/sessions/abc-123"));
+        assertTrue(ListenerWebView.isListenerApi("POST", "/api/auth/logout?allDevices=1"));
+        assertFalse(ListenerWebView.isListenerApi("POST", "/api/auth/login"));
+        assertFalse(ListenerWebView.isListenerApi("DELETE", "/api/auth/sessions/../login"));
+        assertFalse(ListenerWebView.isListenerApi("PATCH", "/api/owner/access"));
+    }
+
     @Test public void onlyForwardsSpecificReaderMethodsAndPaths() {
         for (String path : new String[]{"/api/ebooks", "/api/ebooks/attached?itemId=1",
                 "/api/ebooks/chapters?id=a", "/api/ebooks/image?id=a&chapter=1&index=0",

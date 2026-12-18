@@ -1,3 +1,4 @@
+import { PersonalRating } from './PersonalRating';
 import { CheckCircle2, Star } from 'lucide-react';
 import type { CatalogBook } from '@audiostream/shared';
 import { formatDuration } from '../api';
@@ -8,17 +9,19 @@ interface CatalogCardProps {
   onClick: React.MouseEventHandler<HTMLButtonElement>;
   onSelectAuthor?: (author: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
+  personalRating?: number | null;
 }
 
 /**
  * Universal catalog book card displaying cover art, subtle green inLibrary checkmark,
- * GraphicAudio badge, and interactive author/series links.
+ * GraphicAudio badge, personal star rating, and interactive author/series links.
  */
 export function CatalogCard({
   book,
   onClick,
   onSelectAuthor,
   onSelectSeries,
+  personalRating = null,
 }: CatalogCardProps) {
   const primaryAuthor = book.authors[0];
   const primarySeries = book.series[0];
@@ -91,8 +94,12 @@ export function CatalogCard({
         </button>
       )}
       <CatalogAttribution editions={[book.defaultEdition, ...book.editions]} />
-      {(book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
-        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5">
+      {(personalRating != null || book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
+        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5 flex-wrap">
+          <PersonalRating rating={personalRating} />
+          {personalRating != null && (book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
+            <span aria-hidden="true">·</span>
+          )}
           {book.rating != null && (
             <span className="inline-flex items-center gap-0.5">
               <Star

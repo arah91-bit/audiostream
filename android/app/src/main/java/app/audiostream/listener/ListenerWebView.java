@@ -30,7 +30,8 @@ final class ListenerWebView {
     private static final Set<String> API_ROOTS = Set.of("auth", "version", "home", "browse",
             "search", "library", "items", "covers", "player", "saved", "queue",
             "preferences", "jobs", "sync", "authors", "series", "genres", "narrators",
-            "publishers", "books", "bookmarks", "recording-requests", "reports");
+            "publishers", "books", "bookmarks", "recording-requests", "reports",
+            "health", "book-notes", "book-settings", "ratings", "series-notes", "stats", "backup");
     private static final Set<String> READER_GET = Set.of("/api/ebooks", "/api/ebooks/attached",
             "/api/ebooks/chapters", "/api/ebooks/image", "/api/ebooks/file");
     private static final Set<String> READER_POST = Set.of("/api/ebooks", "/api/ebooks/retry",
@@ -170,6 +171,14 @@ final class ListenerWebView {
     static boolean isListenerApi(String method, String path) {
         if (path == null || !path.startsWith("/api/")) return false;
         String root = path.substring("/api/".length()).split("[/?]", 2)[0];
+        if (root.equals("auth")) {
+            return "GET".equals(method) && (path.equals("/api/auth/me") || path.equals("/api/auth/sessions"))
+                    || "DELETE".equals(method) && path.matches("/api/auth/sessions/[a-zA-Z0-9_-]+")
+                    || "POST".equals(method) && path.equals("/api/auth/logout?allDevices=1");
+        }
+        if (method.equals("PATCH")) {
+            return path.matches("/api/saved/[^/?]+/pin") || path.matches("/api/items/[^/?]+/bookmarks/[^/?]+");
+        }
         if (API_ROOTS.contains(root)) return true;
         String route = path.split("[?]", 2)[0];
         return "GET".equals(method) && READER_GET.contains(route)
@@ -419,8 +428,8 @@ final class ListenerWebView {
                         }
                         status = 200;
                         result = "{}";
-                    } else if (!isListenerApi(method, path) || path.startsWith("/api/auth/")
-                            || !Set.of("POST", "PUT", "DELETE").contains(method)) {
+                    } else if (!isListenerApi(method, path)
+                            || !Set.of("POST", "PUT", "PATCH", "DELETE").contains(method)) {
                         status = 403;
                     } else {
                         HttpURLConnection upstream = account.client.openResponse(method, path,

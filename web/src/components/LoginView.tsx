@@ -45,33 +45,35 @@ export function LoginView({ onSuccess, onCancel }: Props) {
 
         <form aria-describedby={error ? 'login-error' : undefined} onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="listener-username" className="block text-xs font-medium text-zinc-400 mb-1.5">
+            <label htmlFor="login-username" className="block text-xs font-medium text-zinc-400 mb-1.5">
               Username
             </label>
             <input
-              id="listener-username"
+              id="login-username"
+              name="username"
               type="text"
               autoComplete="username"
               required
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full rounded-xl bg-zinc-950/80 border border-white/10 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500/60"
+              className="w-full rounded-xl bg-zinc-950/80 border border-white/10 px-4 py-3 text-sm text-white placeholder-zinc-400 focus:outline-none focus:border-amber-500/60"
               placeholder="Username"
             />
           </div>
 
           <div>
-            <label htmlFor="listener-password" className="block text-xs font-medium text-zinc-400 mb-1.5">
+            <label htmlFor="login-password" className="block text-xs font-medium text-zinc-400 mb-1.5">
               Password
             </label>
             <input
-              id="listener-password"
+              id="login-password"
+              name="password"
               type="password"
               autoComplete="current-password"
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-xl bg-zinc-950/80 border border-white/10 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500/60"
+              className="w-full rounded-xl bg-zinc-950/80 border border-white/10 px-4 py-3 text-sm text-white placeholder-zinc-400 focus:outline-none focus:border-amber-500/60"
               placeholder="Password"
             />
           </div>

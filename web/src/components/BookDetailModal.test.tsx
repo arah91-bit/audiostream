@@ -2,6 +2,8 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { CatalogBook, Edition } from '@audiostream/shared';
+import { readOfflineMutations, rememberBookNotes } from '../offline/offlineStore';
+import { bookNoteId } from './BookNotes';
 import { BookDetailModal } from './BookDetailModal';
 
 function makeEdition(overrides: Partial<Edition> = {}): Edition {
@@ -51,6 +53,161 @@ function makeCatalogBook(overrides: Partial<CatalogBook> = {}): CatalogBook {
 }
 
 describe('BookDetailModal (CatalogBook bottom sheet)', () => {
+  it('allows setting, updating, and clearing a 1-5 star personal rating', async () => {
+    const user = userEvent.setup();
+    const onRate = vi.fn();
+    const book = makeCatalogBook();
+    const { rerender } = render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+        personalRating={null}
+        onRate={onRate}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Rate 4 stars' }));
+    expect(onRate).toHaveBeenCalledWith(book, 4);
+
+    rerender(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+        personalRating={4}
+        onRate={onRate}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Rate 4 stars' })).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(screen.getByRole('button', { name: 'Rate 5 stars' }));
+    expect(onRate).toHaveBeenCalledWith(book, 5);
+
+    await user.click(screen.getByRole('button', { name: 'Clear rating' }));
+    expect(onRate).toHaveBeenCalledWith(book, null);
+  });
+
+  it('can edit a cached BookNote offline and delete it after reopening', async () => {
+    const user = userEvent.setup();
+    const userId = 'offline-note-user';
+    const book = makeCatalogBook();
+    const bookId = bookNoteId(book);
+    const onPendingSyncCountChange = vi.fn();
+    rememberBookNotes(userId, [{ bookId, text: 'Cached note', updatedAt: 100 }]);
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        isOnline={false}
+        bookNotesSync={{ userId, isOnline: false, pendingSyncCount: 0, onPendingSyncCountChange }}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Notes' }));
+    const input = screen.getByRole('textbox', { name: 'Personal note' });
+    expect(input).toHaveValue('Cached note');
+    await user.clear(input);
+    await user.type(input, 'Offline edit');
+    await user.click(screen.getByRole('button', { name: 'Save note' }));
+    expect(readOfflineMutations(userId)).toEqual([
+      expect.objectContaining({ type: 'book_note', bookId, text: 'Offline edit' }),
+    ]);
+
+    await user.click(screen.getByRole('button', { name: 'Notes' }));
+    await user.click(screen.getByRole('button', { name: 'Notes' }));
+    expect(screen.getByRole('textbox', { name: 'Personal note' })).toHaveValue('Offline edit');
+    await user.click(screen.getByRole('button', { name: 'Delete note' }));
+    expect(screen.getByRole('textbox', { name: 'Personal note' })).toHaveValue('');
+    expect(readOfflineMutations(userId)).toEqual([
+      expect.objectContaining({ type: 'book_note', bookId, text: null }),
+    ]);
+    expect(onPendingSyncCountChange).toHaveBeenLastCalledWith(1);
+  });
+
+  it('opens session history for the LibraryItem and pages through older sessions', async () => {
+    const upstream = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      if (url === '/api/stats/items/item-7/sessions?page=0') {
+        return Response.json({
+          total: 11, numPages: 2, page: 0, itemsPerPage: 10,
+          sessions: [{ id: 's1', date: '2025-03-04', timeListening: 1200, startTime: 0, currentTime: 1200 }],
+        });
+      }
+      expect(url).toBe('/api/stats/items/item-7/sessions?page=1');
+      return Response.json({
+        total: 11, numPages: 2, page: 1, itemsPerPage: 10,
+        sessions: [{ id: 's2', date: '2025-01-14', timeListening: 600, startTime: 0, currentTime: 600 }],
+      });
+    });
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const user = userEvent.setup();
+      const edition = makeEdition({ libraryItemId: 'item-7' });
+      render(
+        <BookDetailModal
+          book={makeCatalogBook({
+            inLibrary: true, libraryItemId: 'item-7', defaultEdition: edition, editions: [edition],
+          })}
+          activeGrab={null}
+          onClose={vi.fn()}
+          onPlayLibraryItem={vi.fn()}
+          onGrabEdition={vi.fn()}
+        />
+      );
+
+      expect(upstream).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Listening session history' }));
+      expect(await screen.findByText('Mar 4, 2025')).toBeInTheDocument();
+      expect(screen.getByText('20m listened')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Older sessions' }));
+      expect(await screen.findByText('Jan 14, 2025')).toBeInTheDocument();
+      expect(screen.queryByText('Mar 4, 2025')).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves prose formatting while removing disallowed synopsis markup', () => {
+    const book = makeCatalogBook({
+      summary: [
+        '<p onclick="">A <strong>bold</strong> and <em>quiet</em> world.<br>Chapter one.</p>',
+        '<ul><li>Stone</li></ul><ol><li>Storms</li></ol>',
+        '<script type="application/json">{"fixture":"metadata"}</script>',
+        '<button type="button">Extra detail</button>',
+        '<a href="javascript:">More about Roshar</a>',
+      ].join(''),
+    });
+
+    render(
+      <BookDetailModal
+        book={book}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+      />
+    );
+
+    const synopsis = screen.getByText(/Chapter one/).parentElement;
+    expect(synopsis?.querySelector('script, button, [onclick], [href]')).toBeNull();
+    expect(synopsis?.querySelector('p strong')).toHaveTextContent('bold');
+    expect(synopsis?.querySelector('p em')).toHaveTextContent('quiet');
+    expect(synopsis?.querySelector('p br')).toBeInTheDocument();
+    expect(synopsis?.querySelector('ul > li')).toHaveTextContent('Stone');
+    expect(synopsis?.querySelector('ol > li')).toHaveTextContent('Storms');
+    expect(synopsis).toHaveTextContent('More about Roshar');
+    expect(synopsis).not.toHaveTextContent('metadata');
+  });
+
   it('renders full synopsis, narrators, duration, Edition selector, Import & Play, and interactive Author/Series links for unowned books', async () => {
     const user = userEvent.setup();
     const book = makeCatalogBook();
@@ -437,5 +594,170 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
       book.title,
       book.defaultEdition
     );
+  });
+
+  it('allows inspecting chapters with durations, start timestamps, and Part dividers for owned multi-part CatalogBooks', async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      if (url === '/api/items/item-ga-1') {
+        return Response.json({
+          item: {
+            id: 'item-ga-1',
+            title: 'The Way of Kings',
+            subtitle: null,
+            authorName: 'Brandon Sanderson',
+            narratorName: 'Full Cast',
+            seriesName: null,
+            duration: 3645,
+            coverUrl: '/api/covers/item-ga-1',
+            progress: null,
+            chapters: [
+              { id: 0, start: 0, end: 45, title: 'Opening Credits' },
+              { id: 1, start: 45, end: 1245, title: 'Prelude to the Stormlight' },
+              { id: 2, start: 1245, end: 3645, title: 'To Kill' },
+            ],
+            tracks: [
+              {
+                index: 0,
+                ino: 'p1',
+                startOffset: 0,
+                duration: 1245,
+                mimeType: 'audio/mp4',
+                streamUrl: '/api/player/stream/item-ga-1/p1',
+              },
+              {
+                index: 1,
+                ino: 'p2',
+                startOffset: 1245,
+                duration: 2400,
+                mimeType: 'audio/mp4',
+                streamUrl: '/api/player/stream/item-ga-1/p2',
+              },
+            ],
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${String(url)}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const user = userEvent.setup();
+      const gaOwned = makeEdition({
+        primaryAsin: 'B00GA00001',
+        asins: ['B00GA00001', 'B00GA00002'],
+        isGraphicAudio: true,
+        partCount: 2,
+        narrators: ['Full Cast'],
+        libraryItemId: 'item-ga-1',
+      });
+      const book = makeCatalogBook({
+        inLibrary: true,
+        libraryItemId: 'item-ga-1',
+        defaultEdition: gaOwned,
+        editions: [gaOwned],
+      });
+
+      render(
+        <BookDetailModal
+          book={book}
+          activeGrab={null}
+          onClose={vi.fn()}
+          onPlayLibraryItem={vi.fn()}
+          onGrabEdition={vi.fn()}
+        />
+      );
+
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole('button', { name: /^chapters$/i }));
+
+      expect(await screen.findByText('Prelude to the Stormlight')).toBeInTheDocument();
+      expect(screen.getByText('Part 1')).toBeInTheDocument();
+      expect(screen.getByText('Part 2')).toBeInTheDocument();
+      expect(screen.getByText('45s')).toBeInTheDocument();
+      expect(screen.getByText('0:00')).toBeInTheDocument();
+      expect(screen.getByText('20m')).toBeInTheDocument();
+      expect(screen.getByText('0:45')).toBeInTheDocument();
+      expect(screen.getByText('40m')).toBeInTheDocument();
+      expect(screen.getByText('20:45')).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not render Chapters inspector for unowned CatalogBooks', () => {
+    render(
+      <BookDetailModal
+        book={makeCatalogBook({ inLibrary: false, libraryItemId: null })}
+        activeGrab={null}
+        onClose={vi.fn()}
+        onPlayLibraryItem={vi.fn()}
+        onGrabEdition={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: /^chapters$/i })).not.toBeInTheDocument();
+  });
+
+  it('exposes Remove from Continue Listening for owned books and calls the BFF route', async () => {
+    const user = userEvent.setup();
+    const ownedEdition = makeEdition({ libraryItemId: 'item-99' });
+    const ownedBook = makeCatalogBook({
+      inLibrary: true,
+      libraryItemId: 'item-99',
+      defaultEdition: ownedEdition,
+      editions: [ownedEdition],
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/items/item-99/progress/remove-from-continue-listening') {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onRemovedFromContinueListening = vi.fn();
+
+    try {
+      const { rerender } = render(
+        <BookDetailModal
+          book={makeCatalogBook()}
+          activeGrab={null}
+          onClose={vi.fn()}
+          onPlayLibraryItem={vi.fn()}
+          onGrabEdition={vi.fn()}
+        />
+      );
+      expect(
+        screen.queryByRole('button', { name: /Remove from Continue Listening/i })
+      ).not.toBeInTheDocument();
+
+      rerender(
+        <BookDetailModal
+          book={ownedBook}
+          activeGrab={null}
+          onClose={vi.fn()}
+          onPlayLibraryItem={vi.fn()}
+          onGrabEdition={vi.fn()}
+          onRemovedFromContinueListening={onRemovedFromContinueListening}
+        />
+      );
+
+      await user.click(
+        screen.getByRole('button', { name: /Remove from Continue Listening/i })
+      );
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          '/api/items/item-99/progress/remove-from-continue-listening',
+          expect.objectContaining({ method: 'POST' })
+        );
+      });
+      expect(onRemovedFromContinueListening).toHaveBeenCalledWith('item-99');
+      expect(
+        await screen.findByText('Removed from Continue Listening')
+      ).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

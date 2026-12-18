@@ -2,12 +2,17 @@ import { fetchForListener, iosListener } from '../androidListener';
 import type {
   AuthUser,
   PassagePosition,
+  BookNote,
+  BookNoteSyncEntry,
+  BookRating,
   CatalogBook,
   HomeFeed,
   OfflineDownloadRecord,
+  PlaybackPosition,
   PlayQueueItem,
   PlayQueueState,
   SavedBook,
+  SeriesCharacterNote,
   UserPreferences,
   UserPreferencesPatch,
 } from '@audiostream/shared';
@@ -17,7 +22,7 @@ export interface DeferredPlaybackClose {
   sessionId: string;
   libraryItemId: string;
   timestamp: number;
-  checkpoint?: { currentTime: number; timeListened: number; duration: number };
+  checkpoint?: { currentTime: number; timeListened: number; duration: number; isFinished?: boolean };
 }
 
 export type ReadingChange = {
@@ -58,6 +63,13 @@ export type OfflineMutation =
     }
   | {
       id: string;
+      type: 'pin_book';
+      bookId: string;
+      pinned: boolean;
+      timestamp: number;
+    }
+  | {
+      id: string;
       type: 'queue_replace';
       items: PlayQueueItem[];
       overridden: boolean;
@@ -71,6 +83,9 @@ export type OfflineMutation =
       currentTime: number;
       timeListened: number;
       duration: number;
+      isFinished?: boolean;
+      closeSession?: boolean;
+      previousWrite?: Pick<PlaybackPosition, 'currentTime'> & { lastUpdate?: number; isFinished: boolean };
       timestamp: number;
     }
   | (DeferredPlaybackClose & { id: string; type: 'playback_close' })
@@ -84,6 +99,20 @@ export type OfflineMutation =
       id: string;
       type: 'reset_progress';
       libraryItemId: string;
+      timestamp: number;
+    }
+  | {
+      id: string;
+      type: 'book_note';
+      bookId: string;
+      text: string | null;
+      timestamp: number;
+    }
+  | {
+      id: string;
+      type: 'book_speed';
+      libraryItemId: string;
+      speed: number | null;
       timestamp: number;
     };
 
@@ -100,6 +129,10 @@ export interface OfflineSnapshot {
   lastPlayedItemId?: string | null;
   readingPositions?: Record<string, PassagePosition>;
   playbackPositions?: Record<string, { currentTime: number; changedAt: number; lastUpdate: number }>;
+  bookSpeeds?: Record<string, number>;
+  bookNotes?: BookNote[];
+  ratings?: BookRating[];
+  seriesNotes?: SeriesCharacterNote[];
 }
 
 const { IDB_NAME, IDB_STORE, SNAPSHOT_KEY_PREFIX } = offlineStorage;
@@ -113,6 +146,7 @@ function emptySnapshot(): OfflineSnapshot {
     saved: [],
     queue: { items: [], overridden: false, updatedAt: 0 },
     preferences: null,
+    bookSpeeds: {},
     downloads: [],
     lastPlayedItemId: null,
   };
@@ -302,6 +336,23 @@ async function updateOfflineSnapshot(
   });
 }
 
+export function rememberBookNotes(userId: string, entries: BookNoteSyncEntry[]): void {
+  const notes = new Map(readOfflineSnapshot(userId).bookNotes?.map((note) => [note.bookId, note]));
+  for (const { bookId, text, updatedAt } of entries) {
+    if (text === null) notes.delete(bookId);
+    else notes.set(bookId, { bookId, text, updatedAt });
+  }
+  writeOfflineSnapshot(userId, { bookNotes: [...notes.values()] });
+}
+
+export function rememberDownloadedPosition(
+  userId: string,
+  libraryItemId: string,
+  { currentTime, lastUpdate }: PlaybackPosition
+): void {
+  void writeOfflinePlaybackPosition(userId, libraryItemId, { currentTime, lastUpdate, changedAt: lastUpdate });
+}
+
 export async function hydrateOfflineSnapshot(
   userId: string
 ): Promise<OfflineSnapshot> {
@@ -348,28 +399,39 @@ export function enqueueOfflineMutation(
     writeOfflineMutations(userId, next);
     return next;
   }
-  if (mutation.type === 'playback_progress' && existing.some(
+  const incoming = mutation;
+  if (incoming.type === 'playback_progress' && existing.some(
     (previous) => previous.type === 'playback_progress' &&
-      previous.libraryItemId === mutation.libraryItemId && previous.timestamp > mutation.timestamp
+      previous.libraryItemId === incoming.libraryItemId && previous.timestamp > incoming.timestamp
   )) return existing;
-  // Coalesce repeated playback_progress for the same libraryItemId
-  const filtered =
-    mutation.type === 'playback_progress'
-      ? existing.filter(
-          (m) =>
-            !(
-              m.type === 'playback_progress' &&
-              m.libraryItemId === mutation.libraryItemId
-            )
-        )
-      : existing;
-  const next = [...filtered, mutation];
+  const next = existing.filter((entry) => {
+    if (mutation.type === 'book_note' && entry.type === 'book_note') {
+      if (entry.bookId !== mutation.bookId) return true;
+      mutation = entry.timestamp > mutation.timestamp ? entry : mutation;
+      return false;
+    }
+    if (mutation.type === 'book_speed' && entry.type === 'book_speed') {
+      if (entry.libraryItemId !== mutation.libraryItemId) return true;
+      mutation = entry.timestamp > mutation.timestamp ? entry : mutation;
+      return false;
+    }
+    if (mutation.type !== 'playback_progress' || entry.type !== 'playback_progress') {
+      return true;
+    }
+    if (entry.sessionId !== mutation.sessionId || entry.libraryItemId !== mutation.libraryItemId) {
+      return true;
+    }
+    mutation = {
+      ...(entry.timestamp > mutation.timestamp ? entry : mutation),
+      timeListened: entry.timeListened + mutation.timeListened,
+      closeSession: entry.closeSession || mutation.closeSession,
+      previousWrite: mutation.previousWrite ?? entry.previousWrite,
+    };
+    return false;
+  });
+  next.push(mutation);
   writeOfflineMutations(userId, next);
   return next;
-}
-
-export function clearOfflineMutations(userId: string): void {
-  writeOfflineMutations(userId, []);
 }
 
 export function isOfflineOrNetworkError(err?: unknown): boolean {

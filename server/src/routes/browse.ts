@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { BrowseFeedStore } from '../db/browse-feed-store.js';
 import type { FastifyInstance } from 'fastify';
 import {
+  genreBrowseCategory,
   parseCatalogSortOption,
   sortCatalogBooks,
   type BrowseCategory,
@@ -205,9 +206,11 @@ export function registerBrowseRoutes(
     '/api/browse/categories/:categoryId',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const category = BROWSE_CATEGORIES.find(
-        (c) => c.id === request.params.categoryId
-      );
+      const { categoryId } = request.params;
+      const genre = categoryId.startsWith('genre:') ? categoryId.slice(6).trim() : '';
+      const category = genre
+        ? genreBrowseCategory(genre)
+        : BROWSE_CATEGORIES.find((c) => c.id === categoryId);
       if (!category) {
         return reply.code(404).send({ error: 'Category not found' });
       }

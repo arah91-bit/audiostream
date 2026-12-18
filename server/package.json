@@ -19,6 +19,7 @@
     "ipaddr.js": "^2.5.0",
     "pdf-lib": "^1.17.1",
     "qrcode": "^1.5.4",
+    "socket.io-client": "^4.8.4",
     "yauzl": "^3.4.0"
   },
   "devDependencies": {
@@ -28,6 +29,7 @@
     "@types/yauzl": "^3.4.0",
     "jsqr": "^1.4.0",
     "pngjs": "^5.0.0",
+    "socket.io": "^4.8.4",
     "tsx": "^4.19.3",
     "vitest": "^3.0.7"
   }

@@ -8,6 +8,8 @@ interface SavedBookRow {
   book_id: string;
   book_json: string;
   is_bookmarked: number;
+  is_pinned: number;
+  pinned_at: number | null;
   grab_job_id: string | null;
   grab_job_json: string | null;
   grab_library_item_id: string | null;
@@ -29,6 +31,8 @@ function rowToSavedBook(row: SavedBookRow): SavedBook {
     id: row.book_id,
     book: withEditionIds(applyReadyGrabToBook(book, unstartedGrab)),
     isBookmarked: row.is_bookmarked === 1,
+    isPinned: row.is_pinned === 1,
+    pinnedAt: row.pinned_at ?? null,
     unstartedGrab,
     ...(row.request_id && row.delivery_status ? {
       recordingRequest: {
@@ -62,7 +66,7 @@ export class SavedStore {
     const stmt = this.db.prepare(
       `${savedBookSelection}
        WHERE user_id = ?
-       ORDER BY updated_at DESC, saved_at DESC`
+       ORDER BY is_pinned DESC, COALESCE(pinned_at, 0) DESC, updated_at DESC, saved_at DESC`
     );
     const rows = stmt.all(userId) as unknown as SavedBookRow[];
     return rows.map(rowToSavedBook);
@@ -86,10 +90,10 @@ export class SavedStore {
   getByJobId(userId: string, jobId: string): SavedBook | null {
     const stmt = this.db.prepare(
       `${savedBookSelection}
-       WHERE user_id = ? AND grab_job_id = ?
+       WHERE user_id = ? AND (grab_job_id = ? OR json_extract(grab_job_json, '$.seriesGrabId') = ?)
        LIMIT 1`
     );
-    const row = stmt.get(userId, jobId) as unknown as SavedBookRow | undefined;
+    const row = stmt.get(userId, jobId, jobId) as unknown as SavedBookRow | undefined;
     return row ? rowToSavedBook(row) : null;
   }
 
@@ -187,14 +191,20 @@ export class SavedStore {
     const book = existing && (effectiveGrab || !acceptsSnapshot) ? existing.book : item.book;
     const effectiveBook = applyReadyGrabToBook(book, effectiveGrab);
 
+    const pin = acceptsSnapshot && item.isPinned !== undefined ? item : existing;
+    const isPinned = pin?.isPinned ? 1 : 0;
+    const pinnedAt = pin?.isPinned ? (pin.pinnedAt ?? pin.updatedAt) : null;
+
     this.db
       .prepare(
         `INSERT INTO saved_books (
-           user_id, book_id, book_json, is_bookmarked, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           user_id, book_id, book_json, is_bookmarked, is_pinned, pinned_at, grab_job_id, grab_job_json, grab_library_item_id, saved_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id, book_id) DO UPDATE SET
            book_json = excluded.book_json,
            is_bookmarked = excluded.is_bookmarked,
+           is_pinned = excluded.is_pinned,
+           pinned_at = excluded.pinned_at,
            grab_job_id = COALESCE(excluded.grab_job_id, saved_books.grab_job_id),
            grab_job_json = COALESCE(excluded.grab_job_json, saved_books.grab_job_json),
            grab_library_item_id = COALESCE(excluded.grab_library_item_id, saved_books.grab_library_item_id),
@@ -205,6 +215,8 @@ export class SavedStore {
         item.id,
         JSON.stringify(effectiveBook),
         isBookmarked ? 1 : 0,
+        isPinned,
+        pinnedAt,
         effectiveGrab?.id ?? null,
         effectiveGrab ? JSON.stringify(effectiveGrab) : null,
         effectiveGrab?.libraryItemId ?? null,
@@ -212,6 +224,26 @@ export class SavedStore {
         acceptsSnapshot ? item.updatedAt : existing?.updatedAt ?? bookmarkAt
       );
     if (acceptsBookmark) this.recordBookmarkAction(userId, item.id, bookmarkAt);
+  }
+
+  setPinned(
+    userId: string,
+    bookId: string,
+    pinned: boolean,
+    now = Date.now()
+  ): SavedBook | null {
+    const existing = this.get(userId, bookId);
+    if (!existing) return null;
+    now = Math.max(now, existing.updatedAt + 1);
+
+    this.db
+      .prepare(
+        `UPDATE saved_books
+         SET is_pinned = ?, pinned_at = ?, updated_at = ?
+         WHERE user_id = ? AND book_id = ?`
+      )
+      .run(pinned ? 1 : 0, pinned ? now : null, now, userId, bookId);
+    return this.get(userId, bookId);
   }
 
   unbookmark(
@@ -229,7 +261,7 @@ export class SavedStore {
 
       this.recordBookmarkAction(userId, bookId, removedAt);
       this.db.prepare(
-        `UPDATE saved_books SET is_bookmarked = 0, updated_at = MAX(updated_at, ?)
+        `UPDATE saved_books SET is_bookmarked = 0, is_pinned = 0, pinned_at = NULL, updated_at = MAX(updated_at, ?)
          WHERE user_id = ? AND book_id = ? AND grab_job_id IS NOT NULL`
       ).run(removedAt, userId, bookId);
       this.db.prepare(
@@ -256,13 +288,14 @@ export class SavedStore {
   }
 
   private transaction<T>(operation: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
+    this.db.exec('SAVEPOINT saved_book_edit');
     try {
       const result = operation();
-      this.db.exec('COMMIT');
+      this.db.exec('RELEASE SAVEPOINT saved_book_edit');
       return result;
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      this.db.exec('ROLLBACK TO SAVEPOINT saved_book_edit');
+      this.db.exec('RELEASE SAVEPOINT saved_book_edit');
       throw err;
     }
   }
@@ -309,6 +342,10 @@ export class SavedStore {
     const currentBook = upgradeCatalogBookId(book);
     const previous = this.get(userId, currentBook.id)?.unstartedGrab;
     if (previous?.id !== job.id) return false;
+    // The route-specific job can be shared. Queue order and aliases are private to this listener.
+    if (previous.seriesGrabId) {
+      job = { ...job, seriesGrabId: previous.seriesGrabId, seriesGrabOrder: previous.seriesGrabOrder };
+    }
     if (previous.status === 'ready' &&
         previous.libraryItemId && job.status !== 'ready') {
       const clearLink = (edition: CatalogBook['defaultEdition']) =>
@@ -399,5 +436,25 @@ export class SavedStore {
         this.finishGrab(userId, row.book_id, row.grab_job_id, row.is_bookmarked === 1);
       }
     });
+  }
+
+  // A backup can change bookmarks and pins, never the listener's server-owned
+  // acquisition subscriptions. Treat omitted bookmarks as explicit removals.
+  replaceAll(userId: string, items: SavedBook[], importedAt = Date.now()): SavedBook[] {
+    const bookmarks = new Map(items.filter(item => item.isBookmarked).map(item => [item.id, item]));
+    for (const current of this.list(userId)) {
+      if (current.isBookmarked && !bookmarks.has(current.id)) {
+        this.unbookmark(userId, current.id, Math.max(importedAt, current.updatedAt + 1));
+      }
+    }
+    for (const item of bookmarks.values()) {
+      const existing = this.get(userId, item.id);
+      const timestamp = Math.max(importedAt, (existing?.updatedAt ?? 0) + 1,
+        (this.bookmarkUpdatedAt(userId, item.id) ?? 0) + 1);
+      this.reconcileUpsert(userId, {
+        ...item, unstartedGrab: null, isPinned: item.isPinned ?? false, updatedAt: timestamp, bookmarkUpdatedAt: timestamp,
+      });
+    }
+    return this.list(userId);
   }
 }

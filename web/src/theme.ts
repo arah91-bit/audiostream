@@ -1,30 +1,59 @@
-import type { ThemeMode } from '@audiostream/shared';
+import { useEffect, useSyncExternalStore } from 'react';
+import { isThemeMode, type ThemeMode } from '@audiostream/shared';
+
+export type ResolvedTheme = Exclude<ThemeMode, 'system'>;
 
 const THEME_STORAGE_KEY = 'audiostream_theme';
+const SYSTEM_LIGHT_QUERY = '(prefers-color-scheme: light)';
 
 export function getStoredTheme(): ThemeMode {
   try {
-    const val = localStorage.getItem(THEME_STORAGE_KEY);
-    return val === 'light' ? 'light' : 'dark';
+    const value = localStorage.getItem(THEME_STORAGE_KEY);
+    return isThemeMode(value) ? value : 'dark';
   } catch {
     return 'dark';
   }
 }
 
-export function applyTheme(theme: ThemeMode): void {
-  const root = document.documentElement;
-  root.dataset.theme = theme;
-  root.classList.remove('dark', 'light');
-  root.classList.add(theme);
+const noop = () => {};
+const subscribeToManualTheme = () => noop;
 
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) {
-    meta.setAttribute('content', theme === 'light' ? '#f6f7fb' : '#090b10');
-  }
+function getSystemTheme(): ResolvedTheme {
+  return window.matchMedia?.(SYSTEM_LIGHT_QUERY)?.matches ? 'light' : 'dark';
+}
 
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch {
-    // Ignore storage errors in restricted contexts
+function subscribeToSystemTheme(listener: () => void): () => void {
+  const media = window.matchMedia?.(SYSTEM_LIGHT_QUERY);
+  if (!media) return noop;
+  if (typeof media.addEventListener === 'function') {
+    media.addEventListener('change', listener);
+    return () => media.removeEventListener('change', listener);
   }
+  media.addListener(listener);
+  return () => media.removeListener(listener);
+}
+
+export function useTheme(mode: ThemeMode): ResolvedTheme {
+  const resolved = useSyncExternalStore(
+    mode === 'system' ? subscribeToSystemTheme : subscribeToManualTheme,
+    () => mode === 'system' ? getSystemTheme() : mode
+  );
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = resolved;
+    root.classList.remove('dark', 'light');
+    root.classList.add(resolved);
+
+    const meta = document.querySelector('meta[name="theme-color"]');
+    meta?.setAttribute('content', resolved === 'light' ? '#f6f7fb' : '#090b10');
+
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, [mode, resolved]);
+
+  return resolved;
 }

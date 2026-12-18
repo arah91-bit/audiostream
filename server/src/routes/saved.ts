@@ -1,3 +1,4 @@
+import type { SeriesGrabs } from '../services/series-grabs.js';
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
@@ -14,12 +15,14 @@ export function registerSavedRoutes(
   store: SavedStore,
   config: AppConfig,
   orchestrator: GrabOrchestrator,
-  recordingRequests: RecordingRequests
+  recordingRequests: RecordingRequests,
+  seriesGrabs: SeriesGrabs,
 ): void {
   const requireAuth = makeAuthGuard(config);
 
   app.get('/api/saved', { preHandler: requireAuth }, async (request) => {
     const userId = request.session!.user.id;
+    seriesGrabs.resume(userId, request.session!.absToken);
     return { items: await recordingRequests.refreshSaved(userId, request.session!.absToken, orchestrator) };
   });
 
@@ -42,6 +45,26 @@ export function registerSavedRoutes(
       }
       const userId = request.session!.user.id;
       const item = store.bookmark(userId, request.body.book);
+      return { item };
+    }
+  );
+
+  app.patch<{ Params: { bookId: string }; Body: { pinned?: unknown } }>(
+    '/api/saved/:bookId/pin',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const bookId = request.params.bookId;
+      if (!bookId) {
+        return reply.code(400).send({ error: 'bookId is required' });
+      }
+      if (typeof request.body?.pinned !== 'boolean') {
+        return reply.code(400).send({ error: 'pinned boolean is required' });
+      }
+      const userId = request.session!.user.id;
+      const item = store.setPinned(userId, bookId, request.body.pinned);
+      if (!item) {
+        return reply.code(404).send({ error: 'Saved book not found' });
+      }
       return { item };
     }
   );

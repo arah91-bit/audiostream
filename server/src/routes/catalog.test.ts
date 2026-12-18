@@ -722,4 +722,140 @@ describe('author and series catalog routes (app.inject)', () => {
       parentGenreRes.json().items.map((b: { title: string }) => b.title)
     ).toEqual(['Project Hail Mary', 'We Are Legion (We Are Bob)']);
   });
+
+  it('GET /api/items/:itemId includes chapters and tracks from Audiobookshelf expanded item metadata', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const abs = new AbsClient(config.absUrl, config.absLibraryId);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'http://abs.test/api/items/item-77?expanded=1') {
+        return new Response(
+          JSON.stringify({
+            id: 'item-77',
+            media: {
+              duration: 3600,
+              metadata: {
+                title: 'Fourth Wing',
+                authorName: 'Rebecca Yarros',
+              },
+              chapters: [
+                { id: 0, start: 0, end: 1800, title: 'Part 1: Chapter 1' },
+                { id: 1, start: 1800, end: 3600, title: 'Part 2: Chapter 2' },
+              ],
+              tracks: [
+                {
+                  index: 0,
+                  ino: 'ino-p1',
+                  startOffset: 0,
+                  duration: 1800,
+                  mimeType: 'audio/mp4',
+                },
+                {
+                  index: 1,
+                  ino: 'ino-p2',
+                  startOffset: 1800,
+                  duration: 1800,
+                  mimeType: 'audio/mp4',
+                },
+              ],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === 'http://abs.test/api/me/progress') {
+        return new Response(JSON.stringify({ libraryItemsInProgress: [] }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const app = await buildApp({ config, db, abs });
+      apps.push(app);
+
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/items/item-77',
+        headers: { cookie: authCookie(config) },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const { item } = res.json();
+      expect(item.chapters).toEqual([
+        { id: 0, start: 0, end: 1800, title: 'Part 1: Chapter 1' },
+        { id: 1, start: 1800, end: 3600, title: 'Part 2: Chapter 2' },
+      ]);
+      expect(item.tracks).toHaveLength(2);
+      expect(item.tracks[1]).toMatchObject({
+        index: 1,
+        ino: 'ino-p2',
+        startOffset: 1800,
+        duration: 1800,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('GET /api/series/:title uses natural numeric ordering for Book 2 before Book 10 across sequences and titles', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+
+    const abs = {
+      searchLibrary: vi.fn(async () => []),
+      getMeProgress: vi.fn(async () => new Map()),
+    } as unknown as AbsClient;
+
+    const spokarrBooks: SpokarrBook[] = [
+      {
+        asin: 'B010',
+        title: 'Dresden Files Book 10',
+        authors: ['Jim Butcher'],
+        series: [{ title: 'Dresden Files', seq: '10' }],
+      },
+      {
+        asin: 'B002',
+        title: 'Dresden Files Book 2',
+        authors: ['Jim Butcher'],
+        series: [{ title: 'Dresden Files', seq: '2' }],
+      },
+      {
+        asin: 'B010U',
+        title: 'Side Story Book 10',
+        authors: ['Jim Butcher'],
+        series: [{ title: 'Dresden Files', seq: null }],
+      },
+      {
+        asin: 'B002U',
+        title: 'Side Story Book 2',
+        authors: ['Jim Butcher'],
+        series: [{ title: 'Dresden Files', seq: null }],
+      },
+    ];
+
+    const spokarr = {
+      search: vi.fn(async () => spokarrBooks),
+    } as unknown as SpokarrClient;
+
+    const app = await buildApp({ config, db, abs, spokarr });
+    apps.push(app);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/series/Dresden%20Files',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().items.map((b: { title: string }) => b.title)).toEqual([
+      'Dresden Files Book 2',
+      'Dresden Files Book 10',
+      'Side Story Book 2',
+      'Side Story Book 10',
+    ]);
+  });
 });

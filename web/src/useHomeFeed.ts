@@ -103,5 +103,10 @@ export function useHomeFeed(listenerId: string, needsSignIn: boolean) {
     publish(withPlayback(feed, item));
   }, [publish]);
 
-  return { home, refreshHome, recordPlayback, latestResumeItem };
+  const removeFromHome = useCallback((itemId: string) => {
+    if (local.current?.id === itemId) local.current = null;
+    const feed = current.current;
+    if (feed) publish({ ...feed, continueListening: feed.continueListening.filter(item => item.id !== itemId) });
+  }, [publish]);
+  return { home, refreshHome, recordPlayback, latestResumeItem, removeFromHome };
 }
