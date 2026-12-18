@@ -3,7 +3,7 @@
   position: relative;
   flex-direction: column;
   min-width: 0;
-  min-height: 16rem;
+  min-height: min(16rem, 100dvh);
   height: calc(100dvh - var(--reader-bottom, 88px) - 1rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   color: var(--text-primary);
 }
@@ -284,8 +284,9 @@
 
 .reader-panel {
   position: fixed;
-  inset: auto .5rem max(.5rem, env(safe-area-inset-bottom));
-  width: min(100% - 1rem, 33rem);
+  inset: auto 0 max(8px, env(safe-area-inset-bottom));
+  width: min(100vw - 16px, 33rem);
+  max-width: calc(100vw - 16px);
   max-height: min(78dvh, 42rem);
   margin: auto;
   padding: 0;
@@ -336,7 +337,7 @@
   color: var(--reader-ink);
   font-size: 1rem;
 }
-.reader-appearance { display: grid; gap: .5rem; }
+.reader-appearance { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 .reader-swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 12px; margin: .5rem 0; }
 .reader-swatches label {
   position: relative;
@@ -494,7 +495,32 @@
 .reader-setting select { max-width: 100%; }
 .reader-appearance, .reader-appearance fieldset { min-width: 0; }
 .reader-panel button, .reader-panel input[type='range'] { min-height: 44px; }
-@media (max-height: 480px) and (min-width: 520px) {
-  .reader-footer { display: flex; align-items: center; }
-  .reader-footer > * { flex: 1; min-width: 0; }
+
+/* Reflow controls when the reader has little room relative to the text size. */
+.reader-toolbar, .reader-footer, .reader-panel-content { container-type: inline-size; }
+.reader-panel-content { padding-inline: 16px; overflow-wrap: anywhere; }
+.reader-panel-content > header { gap: 8px; }
+.reader-panel-content > header button { padding: 8px; }
+.reader-panel h2, .reader-setting > span, .reader-setting output { min-width: 0; }
+.reader-appearance legend { max-width: 100%; }
+.reader-volume { flex-wrap: wrap; }
+.reader-dock button { overflow-wrap: anywhere; }
+.reader-toolbar svg, .reader-footer svg { max-width: 22px; max-height: 22px; }
+@container (max-width: 17rem) {
+  .reader-toolbar button, .reader-footer button { padding: 6px; gap: 4px; }
+  .reader-toolbar .reader-expand { flex-shrink: 1; padding-inline: 8px; overflow-wrap: anywhere; }
+  .reader-toolbar button span { display: none; }
+  .reader-toolbar h1 { font-size: .85rem; padding-inline: 0; }
+  .reader-location { padding-inline: 0; }
+  .reader-location .reader-return { flex-shrink: 1; overflow-wrap: anywhere; }
+  .reader-dock { flex-wrap: wrap; gap: 4px; max-height: 28dvh; overflow-y: auto; padding: 4px; }
+  .reader-dock button { flex: 1 0 auto; flex-direction: row; max-width: 100%; }
+  .reader-setting { display: grid; grid-template-columns: 1fr auto; gap: 4px; }
+  .reader-setting select, .reader-setting input[type='range'] { grid-column: 1 / -1; grid-row: 2; width: 100%; }
+  .reader-search { flex-wrap: wrap; }
+  .reader-search input { flex-basis: 100%; }
+}
+@container (max-width: 9rem) {
+  .reader-toolbar .reader-expand svg, .reader-dock svg { display: none; }
+  .reader-dock button { padding-inline: 4px; }
 }
