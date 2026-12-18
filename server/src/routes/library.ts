@@ -53,6 +53,7 @@ export function registerLibraryRoutes(
   googleBooks?: GoogleBooksClient,
   groupingCorrections?: GroupingCorrectionStore,
   seriesSources: () => string = () => 'all',
+  catalogConfigured: () => boolean = () => true,
 ): void {
   const requireAuth = makeAuthGuard(config);
   const rank = (items: CatalogBook[]) => {
@@ -79,30 +80,36 @@ export function registerLibraryRoutes(
       const q = (request.query?.q ?? '').trim();
       if (!q) return { items: [], total: 0, hasMore: false, nextOffset: 0 };
 
+      const unavailable: NonNullable<SearchCatalogResponse['unavailable']> = [];
       const token = request.session!.absToken;
       const pagination = parsePaginationParams(request.query);
       const sort = parseCatalogSortOption(request.query?.sort);
       const cacheKey = JSON.stringify([token, q]);
       const loadLibrary = () => librarySearchCache.getOrLoad(cacheKey,
-        () => searchDiscoveryLibrary(abs, token, q)).catch((err) => {
-          request.log.warn({ err }, 'Audiobookshelf search failed');
+        () => searchDiscoveryLibrary(abs, token, q)).catch(() => {
+          unavailable.push('library');
+          request.log.warn('Audiobookshelf search failed');
           return [];
         });
 
       const libraryOnly = request.query.scope === 'library';
       const [absRaw, spokarrRaw, additional] = await Promise.all([
         loadLibrary(),
-        libraryOnly ? [] : spokarrSearchCache.getOrLoad(cacheKey, () => spokarr.search(q, 50)).catch((err) => {
-          request.log.warn({ err }, 'Spokarr search failed');
+        libraryOnly || !catalogConfigured() ? [] : spokarrSearchCache.getOrLoad(cacheKey, () => spokarr.search(q, 50)).catch(() => {
+          unavailable.push('catalog');
+          request.log.warn('Spokarr search failed');
           return [];
         }),
-        libraryOnly ? [] : searchOptionalCatalogs(optionalCatalogs, q, () =>
-          request.log.warn('Optional catalog search failed')),
+        libraryOnly ? [] : searchOptionalCatalogs(optionalCatalogs, q, () => {
+          if (!unavailable.includes('additional')) unavailable.push('additional');
+          request.log.warn('Optional catalog search failed');
+        }),
       ]);
       const allItems = mergeDiscoverySearch(absRaw, spokarrRaw, additional, groupingCorrections);
 
       const sortedItems = sortCatalogBooks(rank(allItems), sort);
-      const page = paginateItems(sortedItems, pagination);
+      const page: SearchCatalogResponse = paginateItems(sortedItems, pagination);
+      if (unavailable.length) page.unavailable = unavailable;
       if (!googleBooks || libraryOnly || !page.items.length) return page;
 
       const knownIsbns = new Map<string, string>();

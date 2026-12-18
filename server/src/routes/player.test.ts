@@ -135,6 +135,23 @@ describe('player download proxy routes (app.inject)', () => {
     }
   });
 
+  it('preserves unsatisfied byte ranges and releases the upstream error body', async () => {
+    const config = makeTestConfig();
+    const cancel = vi.fn();
+    const fetchAudioStream = vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }), {
+      status: 416, headers: { 'content-range': 'bytes */100' },
+    }));
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs: { fetchAudioStream } as unknown as AbsClient });
+    apps.push(app);
+    const res = await app.inject({
+      url: '/api/player/download/item-1/ino-1',
+      headers: { cookie: authCookie(config), range: 'bytes=120-' },
+    });
+    expect(res.statusCode).toBe(416);
+    expect(res.headers['content-range']).toBe('bytes */100');
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it('requires auth and proxies downloadable audio files with attachment headers and Range support', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');

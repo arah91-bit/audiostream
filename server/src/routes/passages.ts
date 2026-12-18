@@ -117,10 +117,22 @@ export function registerPassageRoutes(
   // The audio copy of a text checkpoint keeps the original activity timestamp.
   async function mirrorText(listener: SessionPayload, id: string, revision: string, itemId: string,
     duration: number, current: PassagePosition, time: number) {
-    if (stored(listener.user.id, id, revision)?.changedAt !== current.changedAt) return;
+    const stillCurrent = () => {
+      const pair = ebooks.passagePair(listener.user.id, id);
+      const source = stored(listener.user.id, id, revision);
+      return pair?.revision === revision && pair.itemId === itemId && source?.kind === 'text' &&
+        source.changedAt === current.changedAt && source.value === current.value;
+    };
+    if (!stillCurrent()) return;
     const value = Math.max(0, Math.min(duration, time));
-    await reconcileProgress(listener, itemId, current.changedAt, { currentTime: value }, () =>
-      abs.updateProgress(listener.absToken, itemId, { currentTime: value, duration, lastUpdate: current.changedAt }));
+    try {
+      await reconcileProgress(listener, itemId, current.changedAt, { currentTime: value }, () =>
+        abs.updateProgress(listener.absToken, itemId, { currentTime: value, duration, lastUpdate: current.changedAt }),
+        stillCurrent);
+    } catch (error) {
+      // Only retry a failed mirror while its source is still authoritative.
+      if (stillCurrent()) throw error;
+    }
   }
 
   app.post<{ Body: { id: string; revision: string; position: PassagePosition; mirror?: boolean } }>(

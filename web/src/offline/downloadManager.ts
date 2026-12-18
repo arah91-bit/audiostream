@@ -226,6 +226,7 @@ async function storeDownloadRecord({ book, session, totalBytes, downloadedAt, us
     book: { ...book, inLibrary: true, libraryItemId },
     session,
     trackUrls: session.tracks.map((track) => track.streamUrl),
+    audioBytes: totalBytes,
     totalBytes,
     downloadedAt,
   };
@@ -294,7 +295,13 @@ async function transferToAndroid(
   }
   const result = await fetchForListener('/android/download/complete', {
     method: 'POST',
-    body: JSON.stringify({ session, sizes }),
+    body: JSON.stringify({
+      session: {
+        ...session,
+        tracks: session.tracks.map((track, i) => ({ ...track, sizeBytes: sizes[i] })),
+      },
+      sizes,
+    }),
   });
   if (!result.ok) throw new Error('Could not finish the Android download');
 }

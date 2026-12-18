@@ -416,7 +416,10 @@ export class AbsClient {
     const library = `${this.baseUrl}/api/libraries/${this.libraryId}`;
     const init = { headers: this.headers(token) };
     const res = await fetch(`${library}/search?q=${encodeURIComponent(query)}&limit=25`, init);
-    if (!res.ok) return [];
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`Library search unavailable (${res.status})`);
+    }
     const data = (await res.json()) as {
       book?: { libraryItem: AbsRawItem }[];
       series?: { series: AbsSeries }[];

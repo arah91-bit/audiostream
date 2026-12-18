@@ -29,7 +29,7 @@ export function LoginView({ onSuccess, onCancel }: Props) {
   }
 
   return (
-    <div className="min-h-dvh flex items-center justify-center px-6 py-12 bg-gradient-to-b from-[#090b10] via-[#0e131f] to-[#090b10]">
+    <main className="min-h-dvh flex items-center justify-center px-6 py-12 bg-gradient-to-b from-[#090b10] via-[#0e131f] to-[#090b10]">
       <div className="w-full max-w-sm rounded-3xl bg-zinc-900/80 border border-white/10 p-8 shadow-2xl backdrop-blur">
         <div className="flex flex-col items-center text-center mb-8">
           <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-4">
@@ -43,12 +43,13 @@ export function LoginView({ onSuccess, onCancel }: Props) {
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form aria-describedby={error ? 'login-error' : undefined} onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+            <label htmlFor="listener-username" className="block text-xs font-medium text-zinc-400 mb-1.5">
               Username
             </label>
             <input
+              id="listener-username"
               type="text"
               autoComplete="username"
               required
@@ -60,10 +61,11 @@ export function LoginView({ onSuccess, onCancel }: Props) {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+            <label htmlFor="listener-password" className="block text-xs font-medium text-zinc-400 mb-1.5">
               Password
             </label>
             <input
+              id="listener-password"
               type="password"
               autoComplete="current-password"
               required
@@ -75,7 +77,7 @@ export function LoginView({ onSuccess, onCancel }: Props) {
           </div>
 
           {error && (
-            <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+            <div role="alert" id="login-error" className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
               {error}
             </div>
           )}
@@ -94,6 +96,6 @@ export function LoginView({ onSuccess, onCancel }: Props) {
           )}
         </form>
       </div>
-    </div>
+    </main>
   );
 }

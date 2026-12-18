@@ -1,3 +1,6 @@
+import { ClearQueue } from './ConfirmDialog';
+import './player-access.css';
+import { seekDescription } from './seekDescription';
 import type HlsClient from 'hls.js';
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import {
@@ -41,6 +44,7 @@ import {
 import { readDownloadedTrack } from '../offline/downloadManager';
 import { getLastKnownUser, readOfflineSnapshot, writeOfflinePlaybackPosition, type DeferredPlaybackClose } from '../offline/offlineStore';
 import { api, formatTimestamp } from '../api';
+import { searchWarning } from '../searchWarning';
 import { nativeListener, iosListener, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from '../androidListener';
 import { PlayQueueList } from './PlayQueueList';
 
@@ -51,6 +55,7 @@ export interface ActivePlaybackState {
 }
 
 export interface AudioPlayerControls {
+  dismissSheet: () => boolean;
   resume: () => void;
   close: () => Promise<void>;
   passagePosition: () => { time: number; timestamp: number };
@@ -93,6 +98,8 @@ interface Props {
   onBookEnded?: () => void;
   onSelectAuthor?: (author: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
+  isOnline?: boolean;
+  pendingSyncCount?: number;
   isDownloaded?: boolean;
   downloading?: boolean;
   downloadProgress?: number;
@@ -130,7 +137,9 @@ function PlayerSheet({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    ref.current?.showModal();
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => dialog?.close?.();
   }, []);
 
   return (
@@ -203,6 +212,8 @@ export function AudioPlayer({
   onBookEnded,
   onSelectAuthor,
   onSelectSeries,
+  isOnline = true,
+  pendingSyncCount = 0,
   isDownloaded = false,
   downloading = false,
   downloadProgress = 0,
@@ -236,20 +247,35 @@ export function AudioPlayer({
   const skipBackSeconds = preferences?.skipBackSeconds ?? 15;
   const skipForwardSeconds = preferences?.skipForwardSeconds ?? 30;
 
-  const [showChapters, setShowChapters] = useState(false);
-  const [showBookmarks, setShowBookmarks] = useState(false);
-  const [showQueue, setShowQueue] = useState(false);
+  const [sheet, setSheet] = useState<'chapters' | 'bookmarks' | 'queue' | 'speed' | 'sleep' | null>(null);
+  const showChapters = sheet === 'chapters';
+  const showBookmarks = sheet === 'bookmarks';
+  useEffect(() => {
+    if (!expanded) setSheet(null);
+  }, [expanded]);
   const [queueSearchQuery, setQueueSearchQuery] = useState('');
   const [queueSearchResults, setQueueSearchResults] = useState<CatalogBook[] | null>(null);
   const [queueSearching, setQueueSearching] = useState(false);
+  const [queueSearchIssue, setQueueSearchIssue] = useState<string | null>(null);
+  const queueLookup = useRef(0);
   const [bookmarks, setBookmarks] = useState<AudioBookmark[]>([]);
   const [bookmarksLoading, setBookmarksLoading] = useState(false);
   const [bookmarkError, setBookmarkError] = useState<string | null>(null);
   const [bookmarkTitle, setBookmarkTitle] = useState('');
   const [bookmarkSaving, setBookmarkSaving] = useState(false);
-  const [showSpeedPicker, setShowSpeedPicker] = useState(false);
-  const [showSleepPicker, setShowSleepPicker] = useState(false);
   const [controlsLocked, setControlsLocked] = useState(false);
+  const [fromDownload, setFromDownload] = useState(session.sessionId.startsWith('offline-'));
+  const [buffering, setBuffering] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    // Avoid announcing the short waiting events normal at startup and after seeking.
+    if (!buffering) {
+      setWaiting(false);
+      return;
+    }
+    const id = window.setTimeout(() => setWaiting(true), 1500);
+    return () => window.clearTimeout(id);
+  }, [buffering]);
   const [playing, setPlaying] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
@@ -279,11 +305,12 @@ export function AudioPlayer({
   const listeningStartedAt = useRef<number | null>(null);
   const unreportedListeningMs = useRef(0);
   const playAfterLoad = useRef(false);
+  const stoppedForSleep = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
   const lastReportedPosition = useRef(session.currentTime);
   const latestChangeAt = useRef(0);
   const currentChapterButton = useRef<HTMLButtonElement>(null);
-  const syncLatestRef = useRef<(keepalive?: boolean, audio?: HTMLAudioElement | null) => void>(() => {});
+  const syncLatestRef = useRef<(keepalive?: boolean) => void>(() => {});
   const observedPosition = useRef({ time: session.currentTime, timestamp: 0 });
   const isPlaying = useRef(false);
   const pendingUpload = useRef<PlaybackCheckpoint | null>(null);
@@ -333,7 +360,7 @@ export function AudioPlayer({
   }, [session.coverUrl]);
 
   useEffect(() => {
-    setShowBookmarks(false);
+    setSheet(null);
     setBookmarks([]);
     setBookmarkTitle('');
     setBookmarkError(null);
@@ -593,6 +620,8 @@ export function AudioPlayer({
     native?.control(session.libraryItemId, 'seek', clamped);
     if (audioRef.current && track) {
       const localTime = Math.max(0, clamped - track.startOffset);
+      // A skip during preload supersedes the initial resume point.
+      if (pendingSeekRef.current !== null) pendingSeekRef.current = localTime;
       if (track.ino !== activeTrack?.ino || (session.playbackMethod === 'hls' && audioRef.current.readyState === 0)) {
         stopListening();
         if (track.ino !== activeTrack?.ino) {
@@ -627,6 +656,11 @@ export function AudioPlayer({
   }
 
   useImperativeHandle(ref, () => ({
+    dismissSheet: () => {
+      if (!sheet) return false;
+      setSheet(null);
+      return true;
+    },
     resume: () => void resume(),
     close: closePlayback,
     passagePosition: captureLatestPosition,
@@ -681,8 +715,10 @@ export function AudioPlayer({
     const previous = audio.getAttribute('src');
     const streaming = previous === path;
     const attach = (url: string) => {
+      setFromDownload(url.startsWith('blob:') || url === path + '?downloaded');
       if (audio.getAttribute('src') === url) return;
-      const replacing = streaming || previous === path + '?downloaded';
+      const replacing = streaming || previous === path + '?downloaded' ||
+        (!isDownloaded && previous?.startsWith('blob:'));
       if (replacing) pendingSeekRef.current ??= audio.currentTime;
       const resumePlayback = replacing && (isPlaying.current || !audio.paused);
       audio.src = url;
@@ -871,14 +907,16 @@ export function AudioPlayer({
   }, [playing, globalTime, speed, onPlaybackStateChange]);
 
   useEffect(() => {
-    syncLatestRef.current = (keepalive, audio = audioRef.current) => {
+    // HLS can hand off to a new element inside the same session. Retain
+    // the latest element here for the final checkpoint after ref teardown.
+    const audio = audioRef.current;
+    syncLatestRef.current = (keepalive) => {
       syncProgress(captureLatestPosition(audio).time, keepalive);
     };
   });
 
   useEffect(() => {
-    const audio = audioRef.current;
-    const checkpoint = () => syncLatestRef.current(true, audio);
+    const checkpoint = () => syncLatestRef.current(true);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') checkpoint();
     };
@@ -922,6 +960,8 @@ export function AudioPlayer({
       const remaining = Math.max(0, Math.ceil((sleepUntilMs - Date.now()) / 1000));
       setSleepRemaining(remaining);
       if (remaining === 0) {
+        stoppedForSleep.current = true;
+        playAfterLoad.current = false;
         audioRef.current?.pause();
         native?.control(session.libraryItemId, 'pause', 0);
         setSleepUntilMs(null);
@@ -944,6 +984,7 @@ export function AudioPlayer({
       }
     }
     setGlobalTime(state.position);
+    if (state.fromDownload !== undefined) setFromDownload(state.fromDownload);
     setPlaying(state.playing);
     if (state.autoplayBlocked || (state.error && !state.started)) {
       onAutoplayBlocked?.();
@@ -984,13 +1025,13 @@ export function AudioPlayer({
     setSleepChapter(null);
     setSleepUntilMs(Date.now() + minutes * 60_000);
     setSleepRemaining(minutes * 60);
-    setShowSleepPicker(false);
+    setSheet(null);
   }
 
   function sleepAtChapterEnd(end: number, next: boolean) {
     setSleepUntilMs(null);
     setSleepChapter({ end, next });
-    setShowSleepPicker(false);
+    setSheet(null);
   }
 
   // Lock-screen mediaSession controls
@@ -1042,6 +1083,7 @@ export function AudioPlayer({
       void audioRef.current?.play().then(() => setNeedsTapToPlay(false)).catch(() => setNeedsTapToPlay(true));
     });
     safeSetHandler('pause', () => {
+      playAfterLoad.current = false;
       audioRef.current?.pause();
     });
     safeSetHandler('seekbackward', (details) => {
@@ -1105,8 +1147,13 @@ export function AudioPlayer({
   const bookRemaining = Math.max(0, session.duration - globalTime) / speed;
   const chapterRemaining = Math.max(0, chapterDuration - chapterElapsed) / speed;
 
+  const source = fromDownload ? 'On device' :
+    !isOnline || waiting || playbackError ? 'Waiting for server' : 'Streaming';
+  const pending = pendingSyncCount > 0 ? pendingSyncCount + ' pending sync' : '';
+
   return (
     <>
+      <span role="status" className="sr-only">{source}</span>
       {!native && <audio
         key={session.playbackMethod === 'hls' ? session.sessionId : 'direct'}
         ref={audioRef}
@@ -1134,6 +1181,10 @@ export function AudioPlayer({
             sleepChapter &&
             nextGlobal >= sleepChapter.end - 0.5
           ) {
+            // The final timeupdate may be followed by an already queued ended
+            // event. Keep its automatic advance paused until the next play.
+            stoppedForSleep.current = true;
+            playAfterLoad.current = false;
             audioRef.current.pause();
             setSleepChapter(null);
             syncLatestRef.current();
@@ -1152,12 +1203,14 @@ export function AudioPlayer({
           }
         }}
         onPlay={() => {
+          stoppedForSleep.current = false;
           onListeningPosition?.(session, observedPosition.current.time, Date.now());
           isPlaying.current = true;
           setPlaying(true);
           setNeedsTapToPlay(false);
         }}
         onPlaying={({ currentTarget: audio }) => {
+          setBuffering(false);
           if (canAutoplay && !canAutoplay()) {
             audio.pause();
             onAutoplayBlocked?.();
@@ -1166,11 +1219,12 @@ export function AudioPlayer({
           onAudioStarted?.();
           startListening();
         }}
-        onWaiting={stopListening}
+        onWaiting={() => { setBuffering(true); stopListening(); }}
         onSeeking={stopListening}
         onSeeked={({ currentTarget: audio }) => {
           // A seek within buffered audio can resume without another playing event.
           if (!audio.paused && !audio.seeking && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+            setBuffering(false);
             startListening();
           }
         }}
@@ -1183,6 +1237,7 @@ export function AudioPlayer({
           }
         }}
         onPause={() => {
+          setBuffering(false);
           stopListening();
           syncLatestRef.current();
           isPlaying.current = false;
@@ -1196,12 +1251,12 @@ export function AudioPlayer({
             pendingSeekRef.current = 0;
             setActiveTrackIndex(activeTrackIndex + 1);
             setGlobalTime(next.startOffset);
-            playAfterLoad.current = true;
+            playAfterLoad.current = !stoppedForSleep.current;
           } else {
             setPlaying(false);
             observePosition(session.duration);
             syncProgress(session.duration);
-            onBookEnded?.();
+            if (!stoppedForSleep.current) onBookEnded?.();
           }
         }}
       />}
@@ -1219,14 +1274,18 @@ export function AudioPlayer({
               ref={miniLauncher}
               type="button"
               onClick={() => setExpanded(true)}
-              aria-label={`Now Playing: ${session.title}`}
               className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left"
             >
               <img src={session.coverUrl} alt="" className="size-11 shrink-0 rounded-lg object-cover" />
               <span className="min-w-0">
+                <span className="sr-only">Now Playing: </span>
                 <span className="block truncate text-sm font-semibold">{session.title}</span>
                 <span className="block truncate text-xs text-[var(--text-secondary)]">
                   {activeChapter?.title ?? `${formatTimestamp(bookRemaining)} left`}
+                </span>
+                <span className="playback-source">
+                  <span>{controlsLocked ? 'Controls locked' : source}</span>
+                  {pending && <span>{pending}</span>}
                 </span>
               </span>
             </button>
@@ -1259,7 +1318,8 @@ export function AudioPlayer({
           role="dialog"
           aria-modal="true"
           aria-label="Now Playing"
-          className={`fixed inset-0 z-50 bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pt-[env(safe-area-inset-top)] overflow-hidden ${expandedNavigation ? '' : 'pb-[env(safe-area-inset-bottom)]'}`}
+          data-locked={controlsLocked}
+          className={`now-playing fixed inset-0 z-50 bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pt-[env(safe-area-inset-top)] overflow-hidden ${expandedNavigation ? '' : 'pb-[env(safe-area-inset-bottom)]'}`}
           style={{ '--player-accent': ambient.primary } as CSSProperties}
         >
           <div
@@ -1271,22 +1331,25 @@ export function AudioPlayer({
             }}
           />
 
-          <div className="relative z-10 flex min-h-14 shrink-0 items-center justify-between gap-2 px-4 sm:px-6">
+          <div className="player-header relative z-10 flex min-h-14 shrink-0 items-center justify-between gap-2 px-4 sm:px-6">
             <button
               ref={minimizeButton}
               onClick={() => setExpanded(false)}
               className="-ml-1 grid size-12 shrink-0 place-items-center rounded-xl text-[var(--text-secondary)]"
               aria-label="Minimize"
+              title="Minimize and keep listening"
             >
               <ChevronDown className="w-6 h-6" />
             </button>
             <span className="min-w-0 truncate text-sm font-medium text-[var(--text-secondary)]">
-              Now Playing
+              {controlsLocked ? 'Controls locked' : 'Now Playing'}
             </span>
-            <div className="-mr-1 flex shrink-0 items-center">
+            <div className="player-actions -mr-1 flex shrink-0 items-center">
               <button
                 type="button"
                 onClick={onClose}
+                title="Stop and close player"
+                disabled={controlsLocked}
                 className="grid size-12 place-items-center rounded-xl"
                 aria-label="Close player"
               >
@@ -1302,7 +1365,7 @@ export function AudioPlayer({
                 <button
                   type="button"
                   onClick={() => onDownload(session.libraryItemId)}
-                  disabled={downloading || isDownloaded}
+                  disabled={controlsLocked || downloading || isDownloaded}
                   className="grid size-12 place-items-center rounded-xl disabled:opacity-75"
                   style={{
                     color: isDownloaded ? '#10b981' : 'var(--text-secondary)',
@@ -1327,14 +1390,11 @@ export function AudioPlayer({
                 </button>
               )}
               <button
-                onClick={() => {
-                  setShowChapters(false);
-                  setShowBookmarks(false);
-                  setShowQueue((s) => !s);
-                }}
+                disabled={controlsLocked}
+                onClick={() => setSheet('queue')}
                 className="relative grid size-12 place-items-center rounded-xl"
                 style={{
-                  color: showQueue ? ambient.primary : 'var(--text-secondary)',
+                  color: sheet === 'queue' ? ambient.primary : 'var(--text-secondary)',
                 }}
                 aria-label={queue.length > 0 ? `Queue (${queue.length})` : 'Queue'}
               >
@@ -1342,7 +1402,7 @@ export function AudioPlayer({
                 {queue.length > 0 && (
                   <span
                     aria-hidden="true"
-                    className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center"
+                    className="absolute top-[2px] right-[2px] min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center"
                     style={{
                       backgroundColor: ambient.primary,
                       color: 'var(--accent-contrast)',
@@ -1359,28 +1419,19 @@ export function AudioPlayer({
                 aria-label={controlsLocked ? 'Unlock playback controls' : 'Lock playback controls'}
                 className="grid size-12 shrink-0 place-items-center rounded-xl text-[var(--text-secondary)]"
               >
-                {controlsLocked ? <Lock className="size-5" /> : <Unlock className="size-5" />}
+                {controlsLocked ? <><Lock className="size-5" /> Unlock</> : <Unlock className="size-5" />}
               </button>
             </div>
           </div>
 
-          {showQueue && (
-            <PlayerSheet title="Play Queue" onDismiss={() => setShowQueue(false)}>
+          {sheet === 'queue' && (
+            <PlayerSheet title="Play Queue" onDismiss={() => setSheet(null)}>
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
                     Up Next ({queue.length})
                   </h3>
-                  {queue.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onClearQueue?.()}
-                      aria-label="Clear queue"
-                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-red-400 cursor-pointer"
-                    >
-                      Clear
-                    </button>
-                  )}
+                  <ClearQueue queue={queue} clear={onClearQueue} restore={onReorderQueue} />
                 </div>
 
                 {onAddToQueue && (
@@ -1389,16 +1440,20 @@ export function AudioPlayer({
                       onSubmit={(e) => {
                         e.preventDefault();
                         const trimmed = queueSearchQuery.trim();
-                        if (!trimmed) {
-                          setQueueSearchResults(null);
-                          return;
-                        }
+                        if (!trimmed || queueSearching) return;
+                        const request = ++queueLookup.current;
                         setQueueSearching(true);
-                        void api
-                          .search(trimmed)
-                          .then((res) => setQueueSearchResults(res.items))
-                          .catch(() => setQueueSearchResults([]))
-                          .finally(() => setQueueSearching(false));
+                        setQueueSearchResults(null);
+                        setQueueSearchIssue(null);
+                        void api.search(trimmed).then(res => {
+                          if (request !== queueLookup.current) return;
+                          setQueueSearchIssue(searchWarning(res));
+                          setQueueSearchResults(res.items);
+                        }).catch(() => {
+                          if (request === queueLookup.current) setQueueSearchIssue('Search is unavailable. Try again.');
+                        }).finally(() => {
+                          if (request === queueLookup.current) setQueueSearching(false);
+                        });
                       }}
                       className="flex gap-2"
                     >
@@ -1406,14 +1461,15 @@ export function AudioPlayer({
                         type="search"
                         value={queueSearchQuery}
                         onChange={(e) => {
+                          queueLookup.current++;
                           setQueueSearchQuery(e.target.value);
-                          if (!e.target.value.trim()) {
-                            setQueueSearchResults(null);
-                          }
+                          setQueueSearchResults(null);
+                          setQueueSearching(false);
+                          setQueueSearchIssue(null);
                         }}
                         placeholder="Search catalog to add..."
                         aria-label="Search catalog to add to queue"
-                        className="flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                        className="min-w-0 flex-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                       />
                       <button
                         type="submit"
@@ -1422,13 +1478,16 @@ export function AudioPlayer({
                           backgroundColor: ambient.primary,
                           color: 'var(--accent-contrast)',
                         }}
-                        className="rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
+                        className="min-h-12 rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
                       >
-                        {queueSearching ? 'Searching...' : 'Search'}
+                        {queueSearching ? 'Searching…' : queueSearchIssue ? 'Retry' : 'Search'}
                       </button>
                     </form>
 
-                    {queueSearchResults && (
+                    <p role="status" aria-atomic="true" className={queueSearchIssue ? 'text-sm' : 'sr-only'}>
+                      {queueSearchIssue ?? (queueSearchResults && `${Math.min(queueSearchResults.length, 6)} results shown`)}
+                    </p>
+                    {queueSearchResults && (!queueSearchIssue || queueSearchResults.length > 0) && (
                       <div className="space-y-1.5 rounded-xl bg-[var(--bg-surface)]/50 border border-[var(--border-subtle)] p-2">
                         {queueSearchResults.length === 0 ? (
                           <p className="text-xs text-[var(--text-muted)] py-2 text-center">
@@ -1459,6 +1518,7 @@ export function AudioPlayer({
                                     onAddToQueue(book, book.defaultEdition);
                                     setQueueSearchResults(null);
                                     setQueueSearchQuery('');
+                                    setQueueSearchIssue(null);
                                   }}
                                   aria-label={`Add ${book.title} to queue`}
                                   className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40 cursor-pointer shrink-0"
@@ -1490,7 +1550,7 @@ export function AudioPlayer({
             </PlayerSheet>
           )}
           {showBookmarks && (
-            <PlayerSheet title="Bookmarks" onDismiss={() => setShowBookmarks(false)}>
+            <PlayerSheet title="Bookmarks" onDismiss={() => setSheet(null)}>
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-[var(--text-secondary)]">
@@ -1513,7 +1573,7 @@ export function AudioPlayer({
                   <button
                     type="submit"
                     disabled={bookmarkSaving}
-                    aria-label="Add bookmark"
+                    aria-label={bookmarkSaving ? 'Saving...' : 'Save bookmark'}
                     style={{
                       backgroundColor: ambient.primary,
                       color: 'var(--accent-contrast)',
@@ -1548,7 +1608,7 @@ export function AudioPlayer({
                           disabled={controlsLocked}
                           onClick={() => {
                             seekToGlobal(bm.time);
-                            setShowBookmarks(false);
+                            setSheet(null);
                           }}
                           className="flex-1 text-left px-4 py-3 flex items-center justify-between gap-3 cursor-pointer min-w-0"
                         >
@@ -1565,7 +1625,7 @@ export function AudioPlayer({
                           type="button"
                           onClick={() => handleDeleteBookmark(bm.time)}
                           aria-label={`Delete bookmark ${bm.title}`}
-                          className="p-2 text-[var(--text-muted)] hover:text-red-400 cursor-pointer shrink-0"
+                          className="grid size-12 place-items-center rounded-xl text-[var(--text-muted)] hover:text-red-400 cursor-pointer shrink-0"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1577,7 +1637,7 @@ export function AudioPlayer({
             </PlayerSheet>
           )}
           {showChapters && (
-            <PlayerSheet title="Chapters" onDismiss={() => setShowChapters(false)}>
+            <PlayerSheet title="Chapters" onDismiss={() => setSheet(null)}>
               <div className="space-y-1.5">
                 <h3 className="text-sm font-semibold text-[var(--text-secondary)] mb-3">
                   Chapters ({session.chapters.length})
@@ -1593,7 +1653,7 @@ export function AudioPlayer({
                       aria-current={isCurrent ? 'true' : undefined}
                       onClick={() => {
                         seekToGlobal(ch.start);
-                        setShowChapters(false);
+                        setSheet(null);
                       }}
                       className={`w-full text-left rounded-xl px-4 py-3 flex items-center justify-between gap-3 cursor-pointer border ${
                         isCurrent
@@ -1621,11 +1681,11 @@ export function AudioPlayer({
               </div>
             </PlayerSheet>
           )}
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pb-5 sm:px-6">
-            <div className="flex min-h-[8rem] flex-1 items-center justify-center py-2">
+          <div className="player-body relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pb-5 sm:px-6">
+            <div className="player-art flex min-h-[8rem] flex-1 items-center justify-center py-2">
               <img
                 src={session.coverUrl}
-                alt={session.title}
+                alt=""
                 className="player-cover aspect-square rounded-xl object-cover border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                 style={{
                   boxShadow: `0 24px 60px -12px ${ambient.glow}`,
@@ -1633,8 +1693,12 @@ export function AudioPlayer({
               />
             </div>
 
-            <div className="w-full max-w-md mx-auto pt-2">
-              <div className="text-center mb-2">
+            <div className="player-details w-full max-w-md mx-auto pt-2">
+              <div className="player-metadata text-center mb-2">
+                <div className="playback-source">
+                  <span>{source}</span>
+                  {pending && <span>{pending}</span>}
+                </div>
                 <h2 className="listening-title text-2xl sm:text-3xl leading-tight line-clamp-2">
                   {session.title}
                 </h2>
@@ -1644,6 +1708,7 @@ export function AudioPlayer({
                       onSelectAuthor ? (
                         <button
                           key={author}
+                          disabled={controlsLocked}
                           type="button"
                           onClick={() => {
                             setExpanded(false);
@@ -1674,6 +1739,7 @@ export function AudioPlayer({
                       onSelectSeries ? (
                         <button
                           key={`${s.title}-${s.seq ?? ''}`}
+                          disabled={controlsLocked}
                           type="button"
                           onClick={() => {
                             setExpanded(false);
@@ -1699,7 +1765,8 @@ export function AudioPlayer({
                 {activeChapter && (
                   <button
                     type="button"
-                    onClick={() => setShowChapters(true)}
+                    disabled={controlsLocked}
+                    onClick={() => setSheet('chapters')}
                     className="player-tint max-w-full min-h-11 text-sm font-medium truncate"
                   >
                     {activeChapter.title}
@@ -1708,10 +1775,10 @@ export function AudioPlayer({
               </div>
 
               {/* Chapter & Total Book Scrubbers */}
-              <div className="space-y-1 mb-3">
+              <div className="playback-timeline space-y-1 mb-3">
                 {activeChapter && (
                   <div>
-                    <div className="flex justify-between text-[11px] text-[var(--text-secondary)] mb-1">
+                    <div className="flex justify-between text-xs text-[var(--text-secondary)]">
                       <span className="truncate pr-2">Chapter</span>
                       <span className="tabular-nums shrink-0">
                         {formatTimestamp(chapterElapsed)} / -
@@ -1721,6 +1788,7 @@ export function AudioPlayer({
                     <input
                       type="range"
                       aria-label="Chapter progress"
+                      aria-valuetext={seekDescription(chapterElapsed, chapterRemaining)}
                       disabled={controlsLocked}
                       min={0}
                       max={chapterDuration}
@@ -1736,10 +1804,15 @@ export function AudioPlayer({
                   </div>
                 )}
 
-                <div>
+                <div className="book-timeline">
+                  <div className="flex justify-between gap-2 text-xs text-[var(--text-secondary)] tabular-nums">
+                    <span>Book · {Math.floor(progressPct)}%</span>
+                    <span>{formatTimestamp(globalTime)} / -{formatTimestamp(bookRemaining)}</span>
+                  </div>
                   <input
                     type="range"
                     aria-label="Book progress"
+                    aria-valuetext={seekDescription(globalTime, bookRemaining)}
                     disabled={controlsLocked}
                     min={0}
                     max={Math.max(1, session.duration)}
@@ -1748,13 +1821,6 @@ export function AudioPlayer({
                     style={rangeStyle(progressPct)}
                     className="player-range w-full cursor-pointer disabled:cursor-default disabled:opacity-50"
                   />
-                  <div className="flex justify-between gap-2 text-xs text-[var(--text-secondary)] tabular-nums">
-                    <span>{formatTimestamp(globalTime)}</span>
-                    <span>{Math.floor(progressPct)}% of book</span>
-                    <span>
-                      -{formatTimestamp(bookRemaining)}
-                    </span>
-                  </div>
                 </div>
               </div>
 
@@ -1824,8 +1890,8 @@ export function AudioPlayer({
                 </button>
               </div>
 
-              {showSpeedPicker && (
-                <PlayerSheet title="Playback speed" onDismiss={() => setShowSpeedPicker(false)}>
+              {sheet === 'speed' && (
+                <PlayerSheet title="Playback speed" onDismiss={() => setSheet(null)}>
                 <div className="space-y-4">
                   <div className="flex flex-wrap gap-1.5 justify-center">
                     {SPEEDS.map((s) => {
@@ -1837,7 +1903,7 @@ export function AudioPlayer({
                           aria-pressed={active}
                           onClick={() => {
                             selectSpeed(s);
-                            setShowSpeedPicker(false);
+                            setSheet(null);
                           }}
                           style={
                             active
@@ -1892,8 +1958,8 @@ export function AudioPlayer({
                 </PlayerSheet>
               )}
 
-              {showSleepPicker && (
-                <PlayerSheet title="Sleep timer" onDismiss={() => setShowSleepPicker(false)}>
+              {sheet === 'sleep' && (
+                <PlayerSheet title="Sleep timer" onDismiss={() => setSheet(null)}>
                   <div className="grid grid-cols-3 gap-2">
                     {SLEEP_PRESETS_MINUTES.map((minutes) => (
                       <button
@@ -1947,7 +2013,7 @@ export function AudioPlayer({
                       onClick={() => {
                         setSleepUntilMs(null);
                         setSleepChapter(null);
-                        setShowSleepPicker(false);
+                        setSheet(null);
                       }}
                     >
                       Turn off timer
@@ -1962,10 +2028,11 @@ export function AudioPlayer({
               {needsTapToPlay && (
                 <p role="status" className="mb-2 text-center text-xs text-[var(--text-secondary)]">Tap Play to start listening.</p>
               )}
-              <div className="grid grid-cols-4 gap-1 border-t border-[var(--border-subtle)] pt-2">
+              <div className="player-dock grid grid-cols-4 gap-1 border-t border-[var(--border-subtle)] pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowSpeedPicker(true)}
+                  disabled={controlsLocked}
+                  onClick={() => setSheet('speed')}
                   className="player-dock-button"
                   aria-label={`${speed}x Speed`}
                   data-active={speed !== 1}
@@ -1975,7 +2042,8 @@ export function AudioPlayer({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowSleepPicker(true)}
+                  disabled={controlsLocked}
+                  onClick={() => setSheet('sleep')}
                   className="player-dock-button"
                   aria-label={sleepUntilMs || sleepChapter ? `Sleep timer, ${sleepLabel}` : 'Sleep timer'}
                   data-active={Boolean(sleepUntilMs || sleepChapter)}
@@ -1985,7 +2053,8 @@ export function AudioPlayer({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowBookmarks(true)}
+                  disabled={controlsLocked}
+                  onClick={() => setSheet('bookmarks')}
                   className="player-dock-button"
                 >
                   <Bookmark aria-hidden="true" className="size-5" />
@@ -1993,8 +2062,8 @@ export function AudioPlayer({
                 </button>
                 <button
                   type="button"
-                  disabled={session.chapters.length === 0}
-                  onClick={() => setShowChapters(true)}
+                  disabled={controlsLocked || session.chapters.length === 0}
+                  onClick={() => setSheet('chapters')}
                   className="player-dock-button"
                 >
                   <ListMusic aria-hidden="true" className="size-5" />

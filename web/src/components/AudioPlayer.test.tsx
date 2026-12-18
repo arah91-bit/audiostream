@@ -51,6 +51,50 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
 }
 
 describe('AudioPlayer Now Playing sheet', () => {
+  it('announces source separately from pending sync and describes both seek positions', () => {
+    const session = makeSession();
+    const view = (online: boolean) => <AudioPlayer expanded session={session}
+      autoPlay={false} onClose={vi.fn()} isOnline={online} pendingSyncCount={2} />;
+    const { rerender } = render(view(true));
+    expect(screen.getByRole('status')).toHaveTextContent('Streaming');
+    expect(screen.getByText('2 pending sync')).toBeVisible();
+    for (const scope of ['Chapter', 'Book']) {
+      expect(screen.getByRole('slider', { name: scope + ' progress' }))
+        .toHaveAttribute('aria-valuetext', expect.stringMatching(/elapsed.*remaining/));
+    }
+    rerender(view(false));
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for server');
+    rerender(view(true));
+    expect(screen.getByRole('status')).toHaveTextContent('Streaming');
+  });
+
+  it('protects close and queue commands while locked and lets listeners minimize', () => {
+    const close = vi.fn();
+    render(<AudioPlayer session={makeSession()} autoPlay={false} onClose={close} />);
+    fireEvent.click(screen.getByRole('button', {name: /Now Playing: Mistborn/}));
+    fireEvent.click(screen.getByLabelText('Lock playback controls'));
+    expect(screen.getByLabelText('Close player')).toBeDisabled();
+    expect(screen.getByLabelText('Queue')).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Minimize'));
+    expect(screen.getByText('Controls locked')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: /Now Playing: Mistborn/}));
+    fireEvent.click(screen.getByLabelText('Unlock playback controls'));
+    fireEvent.click(screen.getByLabelText('Close player'));
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the last skip made before track metadata arrives', () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true })));
+    const { container } = render(
+      <AudioPlayer expanded session={makeSession()} autoPlay={false} onClose={vi.fn()} />
+    );
+    const audio = container.querySelector('audio')!;
+    fireEvent.click(screen.getByRole('button', { name: /forward 30 seconds/i }));
+    fireEvent.click(screen.getByRole('button', { name: /forward 30 seconds/i }));
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(1360);
+  });
+
   it.each([true, false])('keeps the position when the server stream is replaced by the download (playing = %s)', (playing) => {
     const session = makeSession();
     const props = { session, listenerId: 'alice', autoPlay: playing, onClose: vi.fn() };
@@ -405,6 +449,28 @@ describe('AudioPlayer Now Playing sheet', () => {
     expect(audio.currentTime).toBe(1200);
   });
 
+  it.each([true, false])('respects chapter sleep when the track ends (another track = %s)', (hasNext) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true })));
+    const first = { ...makeSession().tracks[0], duration: 2400 };
+    const next = { ...first, index: 1, ino: 'ino-2', streamUrl: '/api/player/stream/item-1/ino-2', startOffset: 2400, duration: 1200 };
+    const session = makeSession(hasNext ? { tracks: [first, next] } : { currentTime: 3000 });
+    const ended = vi.fn();
+    const { container } = render(<AudioPlayer expanded session={session} onClose={vi.fn()} onBookEnded={ended} />);
+    const audio = container.querySelector('audio')!;
+    fireEvent.loadedMetadata(audio);
+    fireEvent.play(audio);
+    const resume = vi.spyOn(audio, 'play').mockResolvedValue(undefined);
+    fireEvent.click(screen.getByRole('button', { name: /sleep/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^end of chapter$/i }));
+    audio.currentTime = session.tracks[0].duration;
+    fireEvent.timeUpdate(audio);
+    fireEvent.pause(audio);
+    fireEvent.ended(audio);
+    fireEvent.loadedMetadata(audio);
+    expect(resume).not.toHaveBeenCalled();
+    expect(ended).not.toHaveBeenCalled();
+  });
+
   it('supports speed selection (0.5x–3.0x), sleep timer presets + End of Chapter, and Chapters drawer navigation', async () => {
     vi.stubGlobal(
       'fetch',
@@ -606,7 +672,7 @@ describe('AudioPlayer Now Playing sheet', () => {
     // Create a bookmark at current timestamp (1300s -> 21:40)
     const input = screen.getByLabelText(/bookmark title/i);
     await user.type(input, 'Bridge Four');
-    await user.click(screen.getByRole('button', { name: /add bookmark/i }));
+    await user.click(screen.getByRole('button', { name: /save bookmark/i }));
 
     expect(await screen.findByText('Bridge Four')).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
@@ -634,6 +700,25 @@ describe('AudioPlayer Now Playing sheet', () => {
     await user.click(screen.getByRole('button', { name: /^bridge four/i }));
     expect(audio.currentTime).toBe(1300);
     expect(screen.getByLabelText(/book progress/i)).toBeInTheDocument();
+  });
+
+  it('retries a failed queue search without presenting an empty catalog', async () => {
+    let offline = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.startsWith('/api/search?') && offline) return new Response(null, { status: 503 });
+      return Response.json({ items: [] });
+    }));
+    const user = userEvent.setup();
+    render(<AudioPlayer session={makeSession()} expanded onClose={vi.fn()} onAddToQueue={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: /^queue/i }));
+    const input = screen.getByLabelText('Search catalog to add to queue');
+    await user.type(input, 'Ferry{Enter}');
+    expect(await screen.findByText(/Search is unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText('No matching books found.')).toBeNull();
+    offline = false;
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(input).toHaveValue('Ferry');
+    expect(await screen.findByText('No matching books found.')).toBeInTheDocument();
   });
 
   it('opens Queue drawer in Now Playing, reorders, removes, and clears queued items', async () => {
@@ -720,6 +805,7 @@ describe('AudioPlayer Now Playing sheet', () => {
 
     // Clear queue
     await user.click(screen.getByRole('button', { name: /clear queue/i }));
+    await user.click(screen.getByRole('button', { name: 'Clear all' }));
     expect(onClearQueue).toHaveBeenCalled();
   });
 

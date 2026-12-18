@@ -138,6 +138,7 @@ final class ListenerWebView {
                     .put("itemId", playback.item())
                     .put("position", playback.position())
                     .put("playing", playback.isPlaying())
+                    .put("fromDownload", playback.isUsingDownload())
                     .put("finished", playback.isFinished())
                     .put("error", playback.error() == null ? JSONObject.NULL : playback.error())
                     .put("session", playback.session()).toString();
@@ -390,7 +391,16 @@ final class ListenerWebView {
                             String item = session.getString("libraryItemId");
                             long bytes = 0;
                             var tracks = session.getJSONArray("tracks");
-                            for (int index = 0; index < tracks.length(); index++) bytes += account.track(item, index).length();
+                            boolean complete = tracks.length() > 0;
+                            for (int index = 0; index < tracks.length(); index++) {
+                                long size = account.track(item, index).length();
+                                if (size <= 0 || size != tracks.getJSONObject(index).optLong("sizeBytes", size)) {
+                                    complete = false;
+                                    break;
+                                }
+                                bytes += size;
+                            }
+                            if (!complete) continue;
                             assets.put(new JSONObject().put("session", session)
                                     .put("totalBytes", bytes).put("downloadedAt", file.lastModified()));
                         }

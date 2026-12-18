@@ -80,7 +80,11 @@ export function registerBrowseRoutes(
     return profile ? items.map((book) => rankBookEditions(book, profile)) : items;
   };
   const feeds = new BrowseFeedStore(db);
-  const categoryCache = new TtlCache<CatalogBook[]>();
+  // An outage can make an owned recording look unowned. Serve partial
+  // results for this request, but recheck ownership on the next one.
+  const categoryCache = new TtlCache<{ items: CatalogBook[]; complete: boolean }>(
+    result => result.complete ? 60_000 : 0
+  );
 
   app.get('/api/browse', { preHandler: requireAuth }, async (request) => {
     const token = request.session!.absToken;
@@ -211,15 +215,20 @@ export function registerBrowseRoutes(
       const token = request.session!.absToken;
       const pagination = parsePaginationParams(request.query);
       const sort = parseCatalogSortOption(request.query?.sort);
-      const allItems = await categoryCache.getOrLoad(
+      const { items: allItems } = await categoryCache.getOrLoad(
         JSON.stringify([config.absSessionServer?.() ?? config.absUrl, selectedLibrary(), token, category.id]),
         async () => {
+          let complete = true;
+          const missing = (): never[] => {
+            complete = false;
+            return [];
+          };
           const [spokarrRaw, absSearchRaw, absLibraryRaw] = await Promise.all([
             spokarr
               .search('', 250, { genre: category.query, continueGenre: true })
-              .catch(() => []),
-            abs.searchLibrary(token, category.query).catch(() => []),
-            abs.getLibraryItems(token).catch(() => []),
+              .catch(missing),
+            abs.searchLibrary(token, category.query).catch(missing),
+            abs.getLibraryItems(token).catch(missing),
           ]);
 
           const absItems = dedupeAbsItems([...absSearchRaw, ...absLibraryRaw]);
@@ -227,12 +236,12 @@ export function registerBrowseRoutes(
             const byGenre = [category.query, category.label].flatMap((genre) =>
               filterGenreCatalogInputs(genre, [], absItems).abs
             );
-            return mergeDiscoverySearch(dedupeAbsItems(byGenre), []);
+            return { items: mergeDiscoverySearch(dedupeAbsItems(byGenre), []), complete };
           }
 
           const absCandidates = toAbsMatchCandidates(absItems);
 
-          return groupCatalogBooks(spokarrRaw, absCandidates);
+          return { items: groupCatalogBooks(spokarrRaw, absCandidates), complete };
         }
       );
 

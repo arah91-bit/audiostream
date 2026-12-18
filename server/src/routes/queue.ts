@@ -1,21 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import type {
-  Edition,
   PlayQueueItem,
   PlayQueueSource,
 } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
 import type { QueueStore } from '../db/queue-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
-import { isValidCatalogBook } from '../lib/validation.js';
-
-function isValidEdition(value: unknown): value is Edition {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const e = value as Record<string, unknown>;
-  return typeof e.primaryAsin === 'string' && Array.isArray(e.asins);
-}
+import { isValidCatalogBook, isValidEdition } from '../lib/validation.js';
 
 /**
  * Registers per-user Play Queue CRUD & reorder endpoints backed by SQLite.
@@ -91,7 +82,7 @@ export function registerQueueRoutes(
     '/api/queue/:bookId',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const bookId = decodeURIComponent(request.params.bookId);
+      const { bookId } = request.params;
       if (!bookId) {
         return reply.code(400).send({ error: 'bookId is required' });
       }

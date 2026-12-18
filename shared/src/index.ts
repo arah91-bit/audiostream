@@ -555,6 +555,8 @@ export interface GoogleBooksMetadata {
 }
 
 export interface SearchCatalogResponse {
+  /** Sources that failed on this request. A successful empty result omits this field. */
+  unavailable?: ('library' | 'catalog' | 'additional')[];
   googleBooks?: Record<string, GoogleBooksMetadata>;
   items: CatalogBook[];
   total?: number;

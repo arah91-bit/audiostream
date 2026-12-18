@@ -1,6 +1,7 @@
 package app.audiostream.listener;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayInputStream;
@@ -12,6 +13,7 @@ import java.nio.file.Files;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Rule;
@@ -21,6 +23,41 @@ import org.junit.rules.TemporaryFolder;
 public class TrackSourceTest {
     private static final int BLOCK_SIZE = 256 * 1024;
     @Rule public final TemporaryFolder files = new TemporaryFolder();
+
+    @Test public void completedDownloadUnblocksDecoderWaitingOnStalledReadAhead() throws Exception {
+        File audio = files.newFile();
+        byte[] bytes = new byte[2 * BLOCK_SIZE];
+        bytes[BLOCK_SIZE] = 42;
+        Files.write(audio.toPath(), bytes);
+        AtomicReference<File> completed = new AtomicReference<>();
+        CountDownLatch prefetchStarted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        var decoder = Executors.newSingleThreadExecutor();
+        try (TrackSource track = new TrackSource(range -> {
+            if (range.startsWith("bytes=" + BLOCK_SIZE + "-")) {
+                prefetchStarted.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(stopped);
+                }
+                throw new IOException("Server unavailable");
+            }
+            return rangeResponse(range, 2);
+        }, completed::get)) {
+            byte[] sample = new byte[1];
+            assertEquals(1, track.readAt(0, sample, 0, 1));
+            assertTrue(prefetchStarted.await(1, TimeUnit.SECONDS));
+            var read = decoder.submit(() -> track.readAt(BLOCK_SIZE, sample, 0, 1));
+            completed.set(audio);
+            assertEquals(1, (int) read.get(2, TimeUnit.SECONDS));
+            assertEquals(42, sample[0]);
+        } finally {
+            release.countDown();
+            decoder.shutdownNow();
+        }
+    }
 
     @Test public void interruptedRangeCanFinishFromANewlyCompletedDownload() throws Exception {
         File audio = files.newFile();
@@ -51,6 +88,7 @@ public class TrackSourceTest {
             byte[] sample = new byte[1];
             assertEquals(1, track.readAt(0, sample, 0, 1));
             assertEquals(1, sample[0]);
+            assertFalse(track.isUsingDownload());
             File audio = files.newFile();
             byte[] bytes = new byte[4 * BLOCK_SIZE];
             bytes[3 * BLOCK_SIZE + 7] = 56;
@@ -59,6 +97,7 @@ public class TrackSourceTest {
             // Seek beyond the decoder's prefetched block.
             assertEquals(1, track.readAt(3 * BLOCK_SIZE + 7, sample, 0, 1));
             assertEquals(56, sample[0]);
+            assertTrue(track.isUsingDownload());
         }
     }
 

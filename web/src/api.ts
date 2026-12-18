@@ -139,7 +139,7 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(settings),
     }),
-  me: () => jsonFetch<{ user: AuthUser }>('/api/auth/me'),
+  me: (signal?: AbortSignal) => jsonFetch<{ user: AuthUser }>('/api/auth/me', { signal }),
   login: (username: string, password: string) =>
     jsonFetch<{ user: AuthUser }>('/api/auth/login', {
       method: 'POST',
@@ -175,7 +175,9 @@ export const api = {
     if (offset > 0) params.set('offset', String(offset));
     if (sort !== 'featured') params.set('sort', sort);
     if (scope) params.set('scope', scope);
-    return jsonFetch<SearchCatalogResponse>(`/api/search?${params.toString()}`);
+    return jsonFetch<SearchCatalogResponse>(`/api/search?${params.toString()}`, {
+      signal: AbortSignal.timeout(20_000),
+    });
   },
   author: (name: string) =>
     jsonFetch<AuthorCatalogResponse>(
@@ -279,9 +281,10 @@ export const api = {
       `/api/saved/${encodeURIComponent(bookId)}/imports/${encodeURIComponent(jobId)}`,
       { method: 'DELETE' }
     ),
-  startPlay: (itemId: string, supportedMimeTypes?: string[], deferReadyAcknowledgement = false) =>
+  startPlay: (itemId: string, supportedMimeTypes?: string[], deferReadyAcknowledgement = false, signal?: AbortSignal) =>
     jsonFetch<{ session: PlaybackSession }>(`/api/player/${encodeURIComponent(itemId)}/play`, {
       method: 'POST',
+      signal,
       ...((supportedMimeTypes || deferReadyAcknowledgement) && {
         body: JSON.stringify({ supportedMimeTypes, ...(deferReadyAcknowledgement && { deferReadyAcknowledgement }) }),
       }),

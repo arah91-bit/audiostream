@@ -147,6 +147,7 @@ it('describes Hardcover audiobook search and lets the owner enable it with a sec
   window.history.replaceState(null, '', '/setup#sources');
   render(<OwnerSetup/>);
   const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: /^Hardcover/ }));
   const capability = await screen.findByText(/Adds editions with verified audiobook format to search/);
   expect(capability).toHaveTextContent('imports require a configured acquisition service');
   const token = screen.getByLabelText('Hardcover API token');
@@ -184,6 +185,7 @@ it('explains the discovery requirement beside the secret Google Books API key', 
   window.history.replaceState(null, '', '/setup#sources');
   render(<OwnerSetup/>);
   const user = userEvent.setup();
+  await userEvent.click(await screen.findByRole('button', { name: /^Google Books/ }));
   const key = await screen.findByLabelText('Google Books API key');
   expect(key).toHaveAccessibleDescription(/Audiobook discovery requires another source/);
   expect(key).toHaveAttribute('type', 'password');

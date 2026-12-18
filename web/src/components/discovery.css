@@ -1,0 +1,45 @@
+.shelf-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .625rem;
+  margin-bottom: .5rem;
+  overflow-wrap: anywhere;
+}
+
+.shelf-heading button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 50%;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.shelf-heading button[aria-disabled="true"] {
+  opacity: .45;
+  cursor: default;
+}
+
+.shelf-heading button[aria-disabled="false"]:hover {
+  color: var(--accent);
+  border-color: currentColor;
+}
+
+.catalog-meta {
+  min-height: 32px;
+  width: 100%;
+}
+
+@media (pointer: coarse) {
+  .catalog-meta, .genre-chip, .shelf-heading button { min-height: 48px; }
+  .shelf-heading button { min-width: 48px; }
+}
+
+.catalog-query::-webkit-search-cancel-button {
+  appearance: none;
+  display: none;
+}

@@ -14,6 +14,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,6 +32,9 @@ final class TrackSource extends MediaDataSource {
     private final RangeRequest request;
     private final Supplier<File> download;
     private RandomAccessFile local;
+    private volatile boolean usingDownload;
+
+    boolean isUsingDownload() { return usingDownload; }
     private final Map<Long, byte[]> blocks = new LinkedHashMap<>(CACHED_BLOCKS + 1, 1, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<Long, byte[]> eldest) {
             return size() > CACHED_BLOCKS;
@@ -84,11 +89,20 @@ final class TrackSource extends MediaDataSource {
     }
 
     private byte[] readBlock(long blockStart) throws IOException {
-        if (pendingBlock != null && pendingStart == blockStart) {
+        while (pendingBlock != null && pendingStart == blockStart) {
             try {
-                byte[] block = pendingBlock.get();
+                byte[] block = pendingBlock.get(250, TimeUnit.MILLISECONDS);
                 pendingBlock = null;
                 return block;
+            } catch (TimeoutException waiting) {
+                // A disconnected server can leave read-ahead waiting until the socket
+                // times out. Let the decoder use a completed download in the meantime.
+                Range saved = readDownload(blockStart, size);
+                if (saved != null) {
+                    pendingBlock.cancel(true);
+                    pendingBlock = null;
+                    return saved.bytes;
+                }
             } catch (CancellationException failure) {
                 throw new IOException("Track closed", failure);
             } catch (InterruptedException failure) {
@@ -118,7 +132,9 @@ final class TrackSource extends MediaDataSource {
         Range saved = readDownload(blockStart, expectedSize);
         if (saved != null) return saved;
         try {
-            return requestRange(blockStart, expectedSize);
+            Range streamed = requestRange(blockStart, expectedSize);
+            usingDownload = false;
+            return streamed;
         } catch (IOException failure) {
             // A download can finish while a range is already in flight.
             saved = readDownload(blockStart, expectedSize);
@@ -173,6 +189,7 @@ final class TrackSource extends MediaDataSource {
                 byte[] bytes = new byte[(int) Math.min(BLOCK_SIZE, total - start)];
                 local.seek(start);
                 local.readFully(bytes);
+                usingDownload = true;
                 return new Range(bytes, total);
             } catch (IOException unavailable) {
                 // A removed or unreadable download can still stream.

@@ -8,8 +8,33 @@ import type { PreferencesStore } from '../db/preferences-store.js';
 import type { QueueStore } from '../db/queue-store.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
+import { isValidCatalogBook, isValidEdition } from '../lib/validation.js';
+import { parsePreferencesPatch } from './preferences.js';
 import type { RecordingRequests } from '../services/recording-requests.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
+
+// Validate the entire snapshot before replacing the queue or committing a
+// preference. These collections are written independently.
+function validSnapshot({ preferences, queue, saved }: SyncReconcileRequest): boolean {
+  const timestamp = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  const id = (s: string) => typeof s === 'string' && s.trim().length > 0;
+  if (preferences !== undefined && (!preferences || !timestamp(preferences.updatedAt) ||
+      !parsePreferencesPatch(preferences).patch)) return false;
+  if (queue !== undefined && (!queue || !timestamp(queue.updatedAt) || !Array.isArray(queue.items) ||
+      !queue.items.every(row => row && isValidCatalogBook(row.book) &&
+        (row.edition == null || isValidEdition(row.edition)) && timestamp(row.addedAt)))) return false;
+  if (saved === undefined) return true;
+  return !!saved && Array.isArray(saved.items) && saved.items.every(item =>
+      item && isValidCatalogBook(item.book) && id(item.id) && typeof item.isBookmarked === 'boolean' &&
+      (item.id === item.book.id || (item.unstartedGrab && id(item.unstartedGrab.id) &&
+        Array.isArray(item.unstartedGrab.asins) && item.unstartedGrab.asins.every(id))) &&
+      timestamp(item.savedAt) && timestamp(item.updatedAt) &&
+      (item.bookmarkUpdatedAt === undefined || timestamp(item.bookmarkUpdatedAt))) &&
+    (saved.deleted === undefined || (Array.isArray(saved.deleted) &&
+      saved.deleted.every(entry => entry && id(entry.bookId) && timestamp(entry.deletedAt)))) &&
+    (saved.dismissedGrabs === undefined || (Array.isArray(saved.dismissedGrabs) &&
+      saved.dismissedGrabs.every(entry => entry && id(entry.bookId) && id(entry.jobId))));
+}
 
 /**
  * Registers the latest-timestamp-wins sync reconciliation endpoint for
@@ -31,17 +56,17 @@ export function registerSyncRoutes(
   app.post<{ Body: SyncReconcileRequest }>(
     '/api/sync',
     { preHandler: requireAuth },
-    async (request): Promise<SyncReconcileResponse> => {
+    async (request, reply): Promise<SyncReconcileResponse | void> => {
       const userId = request.session!.user.id;
       const body = request.body ?? {};
+      if (typeof body !== 'object' || Array.isArray(body) || !validSnapshot(body)) {
+        reply.code(400).send({ error: 'Invalid sync snapshot' });
+        return;
+      }
 
       // 1. Preferences: latest-timestamp-wins
       let preferences = stores.preferencesStore.get(userId);
-      if (
-        body.preferences &&
-        typeof body.preferences.updatedAt === 'number' &&
-        body.preferences.updatedAt > preferences.updatedAt
-      ) {
+      if (body.preferences && body.preferences.updatedAt > preferences.updatedAt) {
         preferences = stores.preferencesStore.upsert(
           userId,
           {
@@ -56,12 +81,7 @@ export function registerSyncRoutes(
 
       // 2. Play Queue: latest-timestamp-wins
       let queue = stores.queueStore.getState(userId);
-      if (
-        body.queue &&
-        Array.isArray(body.queue.items) &&
-        typeof body.queue.updatedAt === 'number' &&
-        body.queue.updatedAt > queue.updatedAt
-      ) {
+      if (body.queue && body.queue.updatedAt > queue.updatedAt) {
         queue = stores.queueStore.replace(
           userId,
           body.queue.items,
@@ -72,21 +92,19 @@ export function registerSyncRoutes(
 
       // 3. Saved: per-item latest-timestamp-wins (upserts + offline deletions)
       if (body.saved) {
-        for (const incoming of body.saved.items ?? []) {
-          if (!incoming?.id || !incoming.book) continue;
-          stores.savedStore.reconcileUpsert(userId, incoming);
+        for (const incoming of body.saved.items) {
+          // Older clients could replace the nested book when the same GrabJob
+          // appeared under a different catalog ID. Keep the original Saved key.
+          stores.savedStore.reconcileUpsert(userId, incoming.id === incoming.book.id ? incoming : {
+            ...incoming, book: { ...incoming.book, id: incoming.id },
+          });
         }
 
         for (const del of body.saved.deleted ?? []) {
-          if (!del?.bookId || typeof del.deletedAt !== 'number') continue;
           stores.savedStore.unbookmark(userId, del.bookId, del.deletedAt);
         }
 
         for (const dismissal of body.saved.dismissedGrabs ?? []) {
-          if (
-            typeof dismissal?.bookId !== 'string' ||
-            typeof dismissal.jobId !== 'string'
-          ) continue;
           stores.savedStore.dismissGrab(userId, dismissal.bookId, dismissal.jobId);
         }
       }

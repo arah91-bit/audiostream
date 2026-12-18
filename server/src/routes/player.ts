@@ -30,7 +30,10 @@ async function proxyAudioStream(
     typeof ifRange === 'string' ? ifRange : undefined
   );
 
-  if (!upstream.ok && upstream.status !== 206) {
+  if (!upstream.ok) {
+    await upstream.body?.cancel().catch(() => {});
+    const range = upstream.headers.get('content-range');
+    if (range) reply.header('Content-Range', range);
     return reply.code(upstream.status).send();
   }
 
@@ -140,15 +143,19 @@ export function registerPlayerRoutes(
     '/api/player/session/:sessionId/sync',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const { currentTime = 0, timeListened = 0, duration = 0, itemId, libraryItemId = itemId, changedAt } =
+      const { currentTime, timeListened = 0, duration = 0, itemId, libraryItemId = itemId, changedAt } =
         request.body ?? {};
+      if (typeof currentTime !== 'number' || !Number.isFinite(currentTime) || currentTime < 0 ||
+          !Number.isFinite(duration) || duration < 0 || !Number.isFinite(timeListened) || timeListened < 0) {
+        return reply.code(400).send({ error: 'Invalid playback values' });
+      }
       const session = request.session!;
       const write = () => abs.syncSession(
         session.absToken, request.params.sessionId, currentTime, timeListened, duration
       );
       try {
         if (changedAt !== undefined) {
-          if (!libraryItemId || !Number.isSafeInteger(changedAt) || changedAt <= 0) {
+          if (typeof libraryItemId !== 'string' || !libraryItemId || !Number.isSafeInteger(changedAt) || changedAt <= 0) {
             return reply.code(400).send({ error: 'Invalid playback change' });
           }
           const result = await reconcile(session, libraryItemId, changedAt, { currentTime }, write);
@@ -180,7 +187,8 @@ export function registerPlayerRoutes(
           return { ok: true };
         }
         if (!libraryItemId || changedAt === undefined || !Number.isSafeInteger(changedAt) ||
-            changedAt <= 0 || currentTime === undefined || !Number.isFinite(currentTime)) {
+            changedAt <= 0 || currentTime === undefined || !Number.isFinite(currentTime) || currentTime < 0 ||
+            !Number.isFinite(duration) || duration < 0 || !Number.isFinite(timeListened) || timeListened < 0) {
           return reply.code(400).send({ error: 'Invalid playback change' });
         }
         let finalized = false;

@@ -73,6 +73,7 @@ const legacyDownload: OfflineDownloadRecord = {
 function createCacheStorage() {
   const entries = new Map<string, Map<string, Response>>();
   return {
+    match: async (url: string, { cacheName }: { cacheName: string }) => entries.get(cacheName)?.get(url)?.clone(),
     keys: async () => Array.from(entries.keys()),
     delete: async (name: string) => entries.delete(name),
     open: async (name: string) => {
@@ -126,6 +127,13 @@ function startWorker(fetch: typeof globalThis.fetch) {
   });
   return {
     ready: () => activation,
+    navigate() {
+      return new Promise<Response>((resolve) => {
+        const request = new Request(origin);
+        Object.defineProperty(request, 'mode', { value: 'navigate' });
+        handleFetch({ request, respondWith: resolve });
+      });
+    },
     fetch(url: string, headers?: HeadersInit) {
       return new Promise<Response>((resolve) => {
         handleFetch({
@@ -139,6 +147,18 @@ function startWorker(fetch: typeof globalThis.fetch) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it('opens the offline shell during a proxy outage and keeps authorization errors intact', async () => {
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  vi.stubGlobal('caches', createCacheStorage());
+  const unavailable = startWorker(async () => new Response('gateway', { status: 502 }));
+  await unavailable.ready();
+  expect((await unavailable.navigate()).status).toBe(502);
+  await (await caches.open(shellCacheName)).put('/', new Response('offline shell'));
+  expect(await (await unavailable.navigate()).text()).toBe('offline shell');
+  const forbidden = startWorker(async () => new Response('denied', { status: 403 }));
+  expect((await forbidden.navigate()).status).toBe(403);
 });
 
 it('removes obsolete AudioStream caches during activation and preserves other caches', async () => {

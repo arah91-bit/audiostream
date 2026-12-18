@@ -1,0 +1,137 @@
+/* Keep touch areas independent of WebView text zoom. Allow labels to reflow. */
+.now-playing .player-header {
+  width: 100%;
+  max-width: 38rem;
+  margin-inline: auto;
+  padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+  min-height: 56px;
+  justify-content: space-between;
+  gap: 4px;
+}
+.now-playing .player-header button,
+[aria-label="Mini-player"] button:not(:first-of-type) {
+  width: 48px;
+  height: 48px;
+  margin: 0;
+}
+.now-playing .player-header svg,
+[aria-label="Mini-player"] button:not(:first-of-type) svg { max-width: 29px; max-height: 29px; }
+.now-playing .player-actions { margin: 0; }
+.now-playing .player-header > span { flex: 1; text-align: left; padding-left: 8px; }
+.now-playing[data-locked="true"] .player-actions button:not(:last-child) { display: none; }
+.now-playing[data-locked="true"] .player-actions button:last-child {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: auto;
+  background: var(--text-primary);
+  color: var(--bg-app);
+  padding-inline: 14px;
+  font-size: .875rem;
+  font-weight: 650;
+}
+.now-playing[data-locked="true"] .player-header > span { white-space: normal; }
+
+.playback-source {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-size: .75rem;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+.playback-source > span + span::before { content: '·'; padding-inline: 6px; }
+.player-metadata .playback-source { justify-content: center; margin-bottom: 4px; }
+[aria-label="Mini-player"] .playback-source { flex-wrap: nowrap; }
+[aria-label="Mini-player"] .playback-source span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[aria-label="Mini-player"] .playback-source span:first-child { flex: none; max-width: 100%; }
+[aria-label="Mini-player"] button:first-of-type img { width: 44px; height: 44px; }
+[aria-label="Mini-player"] button:first-of-type { gap: 10px; }
+
+.now-playing .player-body { padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); }
+.now-playing .player-art { min-height: 92px; padding-block: 6px; flex: 1 0 92px; container-type: size; }
+.now-playing .player-cover { width: min(63vw, 33dvh, 22rem); width: min(78cqw, 98cqh, 22rem); }
+.now-playing .player-details { flex: none; padding-top: 4px; }
+.now-playing .player-metadata { overflow-wrap: anywhere; }
+.now-playing .player-metadata button { min-height: 28px; max-width: 100%; }
+.now-playing .player-metadata button.player-tint { min-height: 40px; }
+.now-playing .playback-timeline { font-variant-numeric: tabular-nums; margin-bottom: 6px; }
+.now-playing .playback-timeline .player-range { height: 44px; touch-action: pan-y; }
+.now-playing .book-timeline { margin-top: 6px; --range-accent: var(--text-secondary); }
+.now-playing .book-timeline .player-range { --range-accent: var(--text-secondary); }
+.now-playing .playback-timeline .timeline-times { flex-wrap: wrap; }
+.now-playing .player-transport { gap: clamp(2px, (100vw - 306px) / 4, 16px); }
+.now-playing .player-transport button:not(.rounded-full) { width: 50px; height: 50px; }
+.now-playing .player-transport svg { max-width: 34px; max-height: 34px; }
+.now-playing .player-dock { grid-template-columns: repeat(auto-fit, minmax(min(4rem, 100%), 1fr)); }
+.now-playing .player-dock-button { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 520px) {
+  .now-playing[data-locked="false"] .player-header > span { display: none; }
+  .now-playing .player-actions { flex: 1; max-width: 260px; justify-content: space-between; }
+  .now-playing[data-locked="true"] .player-actions { flex: none; }
+}
+@media (max-width: 359px) {
+  .now-playing .player-header { padding-inline: 8px; }
+  .now-playing .player-dock-button { font-size: .625rem; }
+  [aria-label="Mini-player"] button:first-of-type img { display: none; }
+}
+
+/* Short screens share space between art and metadata rather than pushing
+   playback controls below a full-height cover. The body remains scrollable. */
+@media (max-height: 728px) {
+  .now-playing .player-header { min-height: 48px; }
+  .now-playing .player-body {
+    display: grid;
+    grid-template-columns: minmax(0, 27%) minmax(0, 1fr);
+    gap: 6px 12px;
+    align-content: center;
+    align-content: safe center;
+    align-items: center;
+    padding-bottom: 6px;
+    max-width: 580px;
+    width: 100%;
+    margin-inline: auto;
+  }
+  .now-playing .player-art { grid-column: 1; grid-row: 1; width: 100%; height: auto; min-height: 76px; padding: 0; container-type: normal; }
+  .now-playing .player-cover { width: min(100%, 124px); }
+  .now-playing .player-details { display: contents; }
+  .now-playing .player-details > :not(dialog) { grid-column: 1 / -1; min-width: 0; margin-block: 0; }
+  .now-playing .player-details .player-metadata { grid-column: 2; grid-row: 1; text-align: left; }
+  .now-playing .player-metadata h2 { font-size: 1.125rem; }
+  .now-playing .player-metadata > div { justify-content: flex-start; margin-block: 0; }
+  .now-playing .player-metadata button.player-tint { min-height: 30px; }
+  .now-playing .player-transport button.rounded-full { width: 60px; height: 60px; }
+  .now-playing .player-dock { padding-top: 4px; }
+  .now-playing .player-dock-button { min-height: 48px; }
+  .now-playing .player-undo { left: 0; bottom: 0; padding: 4px; min-width: 88px; font-size: .75rem; }
+}
+@media (orientation: landscape) and (min-width: 560px) and (max-height: 728px) {
+  .now-playing .player-header { max-width: 980px; }
+  .now-playing .player-body {
+    max-width: 980px;
+    grid-template-columns: minmax(0, 1fr) minmax(292px, 56%);
+    grid-template-rows: 1fr auto auto;
+    gap: 4px 20px;
+    align-content: start;
+  }
+  .now-playing .player-art {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: end;
+    position: relative;
+  }
+  .now-playing .player-cover { width: min(28dvh, 80%); }
+  .now-playing .player-details .player-metadata { grid-column: 1; grid-row: 2 / 4; align-self: start; text-align: center; }
+  .now-playing .player-details .player-metadata > div { justify-content: center; }
+  .now-playing .player-details .playback-timeline { grid-column: 2; grid-row: 1; align-self: end; }
+  .now-playing .player-details .player-transport { grid-column: 2; grid-row: 2; }
+  .now-playing .player-details .player-dock { grid-column: 2; grid-row: 3; align-self: start; }
+  .now-playing .player-undo { left: auto; }
+}

@@ -17,7 +17,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { AbsClient } from './clients/abs.js';
 import { AudnexusClient, audnexusSettings } from './clients/audnexus.js';
 import { LibrivoxClient, librivoxSetting } from './clients/librivox.js';
@@ -94,7 +94,19 @@ export async function buildApp(
   const config = { ...(options.config ?? loadConfig()) };
   const db = options.db ?? openDatabase(config.dbPath);
   const ownerAccess = new OwnerAccess(config.dbPath);
-  const app = Fastify({ logger: options.logger ?? false });
+  const app = Fastify({
+    logger: options.logger ? {
+      serializers: {
+        // Record the route pattern without listener searches, titles or IDs.
+        req(request: FastifyRequest) {
+          return {
+            method: request.method, url: request.routeOptions?.url ?? '[unmatched]',
+            host: request.host, remoteAddress: request.ip, remotePort: request.socket?.remotePort,
+          };
+        },
+      },
+    } : false,
+  });
 
   await app.register(cookie);
 
@@ -335,7 +347,8 @@ export async function buildApp(
   registerAuthRoutes(app, abs, config);
   registerQualityProfileRoutes(app, qualityProfiles, requireOwner);
   registerLibraryRoutes(app, abs, spokarr, config, db, optionalCatalogs, () => qualityProfiles.active(),
-    new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections, () => configuration.snapshot().seriesMetadataSources);
+    new GoogleBooksClient(() => configuration.snapshot().googleBooksApiKey), groupingCorrections,
+    () => configuration.snapshot().seriesMetadataSources, canAcquireSpokarr);
   registerBrowseRoutes(app, abs, spokarr, config, db, () => qualityProfiles.active(), groupingCorrections,
     options.abs ? undefined : () => absSettings().absLibraryId);
   registerJobRoutes(app, orchestrator, config, savedStore, recordingRequests, audiobookDb, hardcover,

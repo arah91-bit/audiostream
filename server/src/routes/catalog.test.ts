@@ -44,6 +44,29 @@ describe('author and series catalog routes (app.inject)', () => {
     }
   });
 
+  it('reports missing sources on partial results and distinguishes a valid empty result', async () => {
+    const config = makeTestConfig();
+    const abs = new AbsClient(config.absUrl, config.absLibraryId);
+    vi.spyOn(abs, 'getLibraryItems').mockRejectedValue(new Error('unreachable'));
+    const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
+    try {
+      const search = vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValue([]);
+      const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr: { search } as unknown as SpokarrClient });
+      apps.push(app);
+      const request = async () => (await app.inject({
+        url: '/api/search?q=Ferry', headers: { cookie: authCookie(config) },
+      })).json();
+      expect((await request()).unavailable?.sort()).toEqual(['catalog', 'library']);
+      expect((await request()).unavailable).toEqual(['library']);
+      upstream.mockResolvedValueOnce(Response.json({ book: [] }));
+      const empty = await request();
+      expect(empty.items).toEqual([]);
+      expect(empty.unavailable).toBeUndefined();
+    } finally {
+      upstream.mockRestore();
+    }
+  });
+
   it('retries the catalog after a transient search error on the same query', async () => {
     const config = makeTestConfig();
     const search = vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValue([

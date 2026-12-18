@@ -4,6 +4,7 @@ export interface AndroidPlayback {
   itemId: string;
   position: number;
   playing: boolean;
+  fromDownload?: boolean;
   finished: boolean;
   error: string | null;
   session?: PlaybackSession;

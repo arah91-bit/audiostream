@@ -102,8 +102,9 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
     // Switch edition from GraphicAudio to Unabridged
     await user.click(screen.getByRole('button', { name: /Unabridged/i }));
     expect(
-      screen.getByText(/Narrated by Michael Kramer, Kate Reading/i)
+      screen.getByRole('button', { name: 'Narrated by Michael Kramer' })
     ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Kate Reading' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /^Save$/i }));
     expect(onToggleSave).toHaveBeenLastCalledWith({
@@ -246,6 +247,10 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
     });
 
     await user.click(screen.getByRole('button', { name: /Reset Progress/i }));
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onProgressUpdated).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole('button', { name: /Reset Progress/i }));
+    await user.click(screen.getByRole('button', { name: 'Reset to start' }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/items/item-99/progress/reset',
@@ -345,15 +350,11 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
       />
     );
 
-    expect(screen.getByText('DCI Harry Grimm Book 25')).toBeInTheDocument();
+    expect(screen.getByText('DCI Harry Grimm #25')).toBeInTheDocument();
     expect(screen.getByText('11/30/2026')).toBeInTheDocument();
     expect(screen.getByText('Weirdstone Publishing')).toBeInTheDocument();
     expect(screen.getByText('5')).toBeInTheDocument();
     expect(screen.getByText('B0HR78QRF1')).toBeInTheDocument();
-    expect(screen.getByText('Series')).toBeInTheDocument();
-    expect(screen.getByText('Author')).toBeInTheDocument();
-    expect(screen.getByText('Narrator')).toBeInTheDocument();
-    expect(screen.getByText('Length')).toBeInTheDocument();
     expect(screen.getByText('Released')).toBeInTheDocument();
     expect(screen.getByText('Genre')).toBeInTheDocument();
     expect(screen.getByText('Publisher')).toBeInTheDocument();
@@ -362,17 +363,17 @@ describe('BookDetailModal (CatalogBook bottom sheet)', () => {
 
     // Every browsable metadata item under synopsis is clickable
     await user.click(
-      screen.getByRole('button', { name: 'Series: DCI Harry Grimm Book 25' })
+      screen.getByRole('button', { name: 'DCI Harry Grimm #25' })
     );
     expect(onSelectSeries).toHaveBeenCalledWith('DCI Harry Grimm');
 
     await user.click(
-      screen.getByRole('button', { name: 'Author: David J. Gatward' })
+      screen.getByRole('button', { name: 'David J. Gatward' })
     );
     expect(onSelectAuthor).toHaveBeenCalledWith('David J. Gatward');
 
     await user.click(
-      screen.getByRole('button', { name: 'Narrator: Aubrey Parsons' })
+      screen.getByRole('button', { name: 'Narrated by Aubrey Parsons' })
     );
     expect(onSelectNarrator).toHaveBeenCalledWith('Aubrey Parsons');
 

@@ -107,7 +107,20 @@ public final class MainActivity extends Activity {
 
     private void pairingFields(LinearLayout fields) {
         EditText url = input(fields, "Server URL", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        button(fields, "Use server URL", () -> confirmPairing(url.getText().toString()));
+        Button connect = button(fields, "Use server URL", () -> {
+            String address = url.getText().toString().trim();
+            try {
+                Pairing.parse(address);
+            } catch (IllegalArgumentException invalid) {
+                url.setError("Enter the full server URL, including https:// or http://");
+                url.requestFocus();
+                return;
+            }
+            dismissKeyboard(url);
+            confirmPairing(address);
+        });
+        submitOnDone(url, connect);
+        label(fields, "Enter the server address above or scan its pairing code.");
         button(fields, "Scan pairing QR", this::requestQr);
     }
 
@@ -140,7 +153,7 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
         if (request == CAMERA_PERMISSION && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) scanQr();
-        else if (request == CAMERA_PERMISSION) notice("Camera permission is needed to scan a QR code.");
+        else if (request == CAMERA_PERMISSION) notice("Camera unavailable. Enter your server URL above to pair manually.");
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -181,11 +194,18 @@ public final class MainActivity extends Activity {
         EditText password = input(page, "Audiobookshelf password", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         Button signIn = button(page, "Sign in", null);
+        username.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
+        submitOnDone(password, signIn);
         signIn.setOnClickListener(view -> {
-            if (username.length() == 0 || password.length() == 0) {
+            if (username.getText().toString().trim().isEmpty() || password.length() == 0) {
+                boolean missingName = username.getText().toString().trim().isEmpty();
+                EditText missing = missingName ? username : password;
+                missing.setError(missingName ? "Enter a username" : "Enter a password");
+                missing.requestFocus();
                 notice("Enter your Audiobookshelf username and password.");
                 return;
             }
+            dismissKeyboard(password);
             signIn.setEnabled(false);
             String name = username.getText().toString();
             String secret = password.getText().toString();
@@ -401,9 +421,35 @@ public final class MainActivity extends Activity {
         return label;
     }
 
+    private void dismissKeyboard(View field) {
+        android.view.inputmethod.InputMethodManager keyboard =
+                getSystemService(android.view.inputmethod.InputMethodManager.class);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(field.getWindowToken(), 0);
+    }
+
+    private void submitOnDone(EditText field, Button action) {
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        field.setOnEditorActionListener((view, id, event) -> {
+            if (id != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+            if (action.isEnabled()) action.performClick();
+            return true;
+        });
+    }
+
     private EditText input(LinearLayout parent, String hint, int type) {
         EditText input = new EditText(this);
-        input.setHint(hint);
+        input.setId(View.generateViewId());
+        TextView caption = label(parent, hint);
+        caption.setLabelFor(input.getId());
+        caption.setPadding(0, 16, 0, 0);
+        if (hint.equals("Server URL")) {
+            input.setHint("https://books.example.com");
+            input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        } else if (hint.toLowerCase(java.util.Locale.ROOT).contains("username")) {
+            input.setAutofillHints(View.AUTOFILL_HINT_USERNAME);
+        } else if (hint.toLowerCase(java.util.Locale.ROOT).contains("password")) {
+            input.setAutofillHints(hint.startsWith("New") ? "newPassword" : View.AUTOFILL_HINT_PASSWORD);
+        }
         input.setInputType(type);
         input.setSingleLine(true);
         parent.addView(input);

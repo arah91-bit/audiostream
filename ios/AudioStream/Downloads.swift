@@ -39,9 +39,16 @@ final class Downloads {
         // An HLS playlist covers the whole book and uses the transcode session ID as its inode.
         if session["playbackMethod"] as? String == "hls" { return local }
         guard let tracks = session["tracks"] as? [[String: Any]], tracks.count == local.count else { return nil }
-        for (file, track) in zip(local, tracks) {
-            guard file["ino"] as? String == track["ino"] as? String,
+        for index in local.indices {
+            let file = local[index], track = tracks[index]
+            guard let ino = file["ino"] as? String, !ino.isEmpty, ino == track["ino"] as? String,
+                  file["duration"] as? Double == track["duration"] as? Double,
                   file["startOffset"] as? Double == track["startOffset"] as? Double else { return nil }
+            if let expected = (track["sizeBytes"] as? NSNumber)?.int64Value {
+                let size = file["sizeBytes"] as? Int64 ??
+                    (try? fileSize(trackURL(id, index: index, pathExtension: Self.fileExtension(file))))
+                guard size == expected else { return nil }
+            }
         }
         return local
     }
@@ -94,8 +101,21 @@ final class Downloads {
     }
 
     private func readRecord(_ folder: URL) -> [String: Any]? {
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent("manifest.json")) else { return nil }
-        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("manifest.json")),
+              let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let saved = record["session"] as? [String: Any],
+              let id = saved["libraryItemId"] as? String, Pairing.digest(id) == folder.lastPathComponent,
+              let tracks = saved["tracks"] as? [[String: Any]], !tracks.isEmpty,
+              var remaining = record["totalBytes"] as? Int64 else { return nil }
+        // Older manifests only contain a total. Validate that too, before
+        // advertising a download or replacing an already playing stream.
+        for (index, track) in tracks.enumerated() {
+            let file = trackURL(id, index: index, pathExtension: Self.fileExtension(track))
+            guard let size = try? fileSize(file), size > 0, size <= remaining,
+                  (track["sizeBytes"] as? Int64 ?? size) == size else { return nil }
+            remaining -= size
+        }
+        return remaining == 0 ? record : nil
     }
 
     func saveEbook(_ item: String, id: String, revision: String, format: String) async throws -> Int {
@@ -148,7 +168,11 @@ final class Downloads {
             throw ListenerError("Could not start this audiobook download")
         }
         var folder = folder(id)
-        if let completed = readRecord(folder) { return completed }
+        if let completed = readRecord(folder) {
+            guard matchingTracks(session) != nil else { throw ListenerError("A different recording is downloaded") }
+            return completed
+        }
+        let repairing = files.fileExists(atPath: folder.appendingPathComponent("manifest.json").path)
         active[id] = 1
         defer { active.removeValue(forKey: id) }
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -162,11 +186,15 @@ final class Downloads {
             let target = trackURL(id, index: index, pathExtension: Self.fileExtension(track))
             let checkpoint = target.appendingPathExtension("json")
             let signature = try JSONSerialization.data(withJSONObject: track, options: .sortedKeys)
-            if (try? Data(contentsOf: checkpoint)) != signature || (try? fileSize(target) > 0) != true {
+            let expected = (track["sizeBytes"] as? NSNumber)?.int64Value
+            let stored = (try? fileSize(target)) ?? 0
+            if repairing || (try? Data(contentsOf: checkpoint)) != signature ||
+                stored <= 0 || stored != (expected ?? stored) {
                 try await downloadTrack(path, to: target, signature: signature) { offset, total in
                     let completed = Double(index) + Double(offset) / Double(total)
                     active[id] = min(99, max(1, Int(completed * 100 / Double(tracks.count))))
                 }
+                if let expected, try fileSize(target) != expected { throw invalidSize() }
                 try signature.write(to: checkpoint, options: .atomic)
             }
             bytes += try fileSize(target)

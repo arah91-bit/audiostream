@@ -532,6 +532,26 @@ describe('browse routes (app.inject + stubbed AbsClient/SpokarrClient)', () => {
     ]);
   });
 
+  it('rechecks library ownership after a category lookup temporarily failed', async () => {
+    const config = makeTestConfig();
+    const getLibraryItems = vi.fn()
+      .mockRejectedValueOnce(new Error('disconnected'))
+      .mockResolvedValue([{ id: 'a1', media: { metadata: { title: 'Night Ferry', authorName: 'Jay Best', asin: 'B123456789' } } }]);
+    const app = await buildApp({
+      config, db: openDatabase(':memory:'),
+      abs: { searchLibrary: async () => [], getLibraryItems } as unknown as AbsClient,
+      spokarr: { search: async () => [{ title: 'Night Ferry', authors: ['Jay Best'], asin: 'B123456789' }] } as unknown as SpokarrClient,
+    });
+    apps.push(app);
+    const read = async () => (await app.inject({
+      url: '/api/browse/categories/fantasy', headers: { cookie: authCookie(config) },
+    })).json().items[0];
+    expect(await read()).toMatchObject({ inLibrary: false });
+    expect(await read()).toMatchObject({ inLibrary: true, libraryItemId: 'a1' });
+    expect(await read()).toMatchObject({ inLibrary: true });
+    expect(getLibraryItems).toHaveBeenCalledTimes(2);
+  });
+
   it('requires authentication for browse endpoints', async () => {
     const config = makeTestConfig();
     const app = await buildApp({

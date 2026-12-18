@@ -1,5 +1,5 @@
 import { localReading, queueReading, uploadReading } from './readingSync';
-import type { EbookImport } from '@audiostream/shared';
+import type { CatalogBook, EbookImport } from '@audiostream/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enqueueOfflineMutation, readOfflineMutations } from './offlineStore';
 import { flushOfflineSync } from './syncManager';
@@ -36,6 +36,31 @@ describe('offline playback progress sync', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     localStorage.clear();
+  });
+
+  it('replays pending edits missing from an old snapshot and protects changes made during sync', async () => {
+    const book = { id: 'book-1' } as CatalogBook;
+    enqueueOfflineMutation(userId, { id: 'queue', type: 'queue_replace', items: [], overridden: true, timestamp: 10 });
+    enqueueOfflineMutation(userId, { id: 'theme', type: 'preferences', patch: { theme: 'light' }, timestamp: 11 });
+    enqueueOfflineMutation(userId, { id: 'save', type: 'save_book', book, timestamp: 12 });
+    let respond!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { respond = resolve; });
+    const requests = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(delayed);
+    const first = flushOfflineSync(params);
+    const body = JSON.parse(String(requests.mock.calls[0][1]?.body));
+
+    enqueueOfflineMutation(userId, { id: 'queue2', type: 'queue_replace', items: [], overridden: false, timestamp: 20 });
+    enqueueOfflineMutation(userId, { id: 'speed', type: 'preferences', patch: { defaultSpeed: 2 }, timestamp: 21 });
+    enqueueOfflineMutation(userId, { id: 'unsave', type: 'unsave_book', bookId: book.id, timestamp: 22 });
+    respond(Response.json({ preferences: body.preferences, queue: body.queue, saved: body.saved.items, syncedAt: 23 }));
+    const result = await first;
+    expect(body.queue).toMatchObject({ overridden: true, updatedAt: 10 });
+    expect(body.preferences).toMatchObject({ theme: 'light', updatedAt: 11 });
+    expect(body.saved.items).toMatchObject([{ id: book.id, isBookmarked: true }]);
+    expect(result.queue).toMatchObject({ overridden: false, updatedAt: 20 });
+    expect(result.preferences).toMatchObject({ theme: 'light', defaultSpeed: 2, updatedAt: 21 });
+    expect(result.saved).toEqual([]);
+    expect(readOfflineMutations(userId).map(m => m.id)).toEqual(['queue2', 'speed', 'unsave']);
   });
 
   it('uploads the original playback change time and keeps the authoritative position', async () => {

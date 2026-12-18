@@ -87,9 +87,10 @@ export type OfflineMutation =
       timestamp: number;
     };
 
-export type StoredOfflineDownloadRecord = OfflineDownloadRecord & { mediaCacheVersion?: 2 };
+export type StoredOfflineDownloadRecord = OfflineDownloadRecord & { mediaCacheVersion?: 2; audioBytes?: number };
 
 export interface OfflineSnapshot {
+  lastSyncedAt?: number;
   user: AuthUser | null;
   home: HomeFeed | null;
   saved: SavedBook[];

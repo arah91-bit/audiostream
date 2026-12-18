@@ -44,8 +44,8 @@ export function ReaderAppearance({ preferences, pdf, onChange }: {
               style={{ background: paper, color: ink, borderColor: line }}>
               <input type="radio" name="reader-palette" checked={preferences.palette === name}
                 onChange={() => onChange({ ...preferences, palette: name as keyof typeof palettes })} />
-              <span aria-hidden="true">Aa</span>
-              <span className="sr-only">{name}</span>
+              <span aria-hidden="true">{preferences.palette === name ? '✓' : 'Aa'}</span>
+              <span className="palette-name">{name}</span>
             </label>
           ))}
         </div>

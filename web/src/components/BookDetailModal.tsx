@@ -1,3 +1,4 @@
+import { ConfirmDialog } from './ConfirmDialog';
 import { ebookStatus } from '../ebookStatus';
 import type { EbookImport } from '@audiostream/shared';
 import { ReportProblem } from './Reports';
@@ -132,7 +133,7 @@ export function BookDetailModal({
     if (!dialog) return;
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (!dialog?.open || event.defaultPrevented) return;
+      if (!dialog?.open || event.defaultPrevented || document.querySelector('dialog[data-confirmation][open]')) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onClose();
@@ -171,6 +172,7 @@ export function BookDetailModal({
     : bookEditions;
   const [explicitEdition, setExplicitEdition] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(Math.max(0, initialEditionIndex));
+  const [resetting, setResetting] = useState(false);
   const [progressBusy, setProgressBusy] = useState<'finish' | 'reset' | null>(
     null
   );
@@ -232,6 +234,7 @@ export function BookDetailModal({
   return (
     <dialog
       ref={dialogRef}
+      data-book-detail
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
@@ -242,6 +245,10 @@ export function BookDetailModal({
       }}
       className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden bg-transparent text-[var(--text-primary)] outline-none open:flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop:bg-black/70 backdrop:backdrop-blur-sm"
     >
+      {resetting && <ConfirmDialog title="Reset progress?"
+        description={`Return “${book.title}” to the beginning on your synced devices?`}
+        action="Reset to start" onCancel={() => setResetting(false)}
+        onConfirm={() => { setResetting(false); void handleProgressAction('reset'); }} />}
       <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl pb-[calc(1rem+env(safe-area-inset-bottom))]">
         <div className="sticky top-0 z-10 flex items-center justify-between px-4 pt-3 pb-2 bg-[var(--bg-surface)]/95 backdrop-blur">
           <div className="w-9" aria-hidden="true" />
@@ -269,7 +276,7 @@ export function BookDetailModal({
           <div className="flex gap-4 items-start">
             <img
               src={selected.coverUrl ?? book.coverUrl ?? '/icon.svg'}
-              alt={book.title}
+              alt=""
               className="w-28 h-28 sm:w-32 sm:h-32 rounded-2xl object-cover shadow-lg bg-[var(--bg-surface-elevated)] shrink-0"
             />
             <div className="min-w-0 flex-1">
@@ -338,9 +345,14 @@ export function BookDetailModal({
               )}
 
               {selected.narrators.length > 0 && (
-                <p className="text-xs text-[var(--text-secondary)] mt-1.5">
-                  Narrated by {selected.narrators.join(', ')}
-                </p>
+                <div className="flex flex-wrap items-center gap-x-2 text-xs text-[var(--text-secondary)]">
+                  {selected.narrators.map((name, index) => (
+                    <button type="button" key={name} className="text-left hover:underline"
+                      onClick={() => onSelectNarrator?.(name)}>
+                      {index === 0 ? `Narrated by ${name}` : name}
+                    </button>
+                  ))}
+                </div>
               )}
               <CatalogAttribution editions={[book.defaultEdition, ...book.editions]} />
               {selected.minutes && (
@@ -394,7 +406,7 @@ export function BookDetailModal({
             {ebook && ebook.status !== 'ready' && (
               <p role="status" className="text-xs text-[var(--text-secondary)]">{ebookStatus(ebook)}</p>
             )}
-            <div className="grid grid-cols-3 gap-2">
+            <div className="book-actions grid gap-2">
               <button
                 type="button"
                 onClick={() => onAddToQueue?.(book, selected)}
@@ -499,7 +511,7 @@ export function BookDetailModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleProgressAction('reset')}
+                  onClick={() => setResetting(true)}
                   disabled={progressBusy !== null}
                   className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] py-2.5 px-3 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)]/40 disabled:opacity-50 transition cursor-pointer"
                 >
@@ -631,114 +643,6 @@ export function BookDetailModal({
           )}
 
           <dl className="mt-6 pt-5 border-t border-[var(--border-subtle)] grid grid-cols-2 gap-x-4 gap-y-3.5">
-            {book.series.length > 0 && (
-              <div>
-                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Series
-                </dt>
-                <dd className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm text-[var(--text-primary)]">
-                  {book.series.map((s, idx) => {
-                    const label = s.seq ? `${s.title} Book ${s.seq}` : s.title;
-                    return (
-                      <span
-                        key={`${s.title}-${s.seq ?? ''}`}
-                        className="inline-flex items-baseline"
-                      >
-                        <button
-                          type="button"
-                          aria-label={`Series: ${label}`}
-                          onClick={() => onSelectSeries?.(s.title)}
-                          className="text-[var(--accent)] hover:underline text-left cursor-pointer"
-                        >
-                          {label}
-                        </button>
-                        {idx < book.series.length - 1 && (
-                          <span aria-hidden="true">,</span>
-                        )}
-                      </span>
-                    );
-                  })}
-                </dd>
-              </div>
-            )}
-            {book.authors.length > 0 && (
-              <div>
-                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Author
-                </dt>
-                <dd className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm text-[var(--text-primary)]">
-                  {book.authors.map((author, idx) => (
-                    <span key={author} className="inline-flex items-baseline">
-                      {author !== 'Unknown Author' ? (
-                        <button
-                          type="button"
-                          aria-label={`Author: ${author}`}
-                          onClick={() => onSelectAuthor?.(author)}
-                          className="text-[var(--accent)] hover:underline text-left cursor-pointer"
-                        >
-                          {author}
-                        </button>
-                      ) : (
-                        <span>{author}</span>
-                      )}
-                      {idx < book.authors.length - 1 && (
-                        <span aria-hidden="true">,</span>
-                      )}
-                    </span>
-                  ))}
-                </dd>
-              </div>
-            )}
-            {selected.narrators.length > 0 && (
-              <div>
-                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Narrator
-                </dt>
-                <dd className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm text-[var(--text-primary)]">
-                  {selected.narrators.map((narrator, idx) => (
-                    <span
-                      key={narrator}
-                      className="inline-flex items-baseline"
-                    >
-                      <button
-                        type="button"
-                        aria-label={`Narrator: ${narrator}`}
-                        onClick={() => onSelectNarrator?.(narrator)}
-                        className="text-[var(--accent)] hover:underline text-left cursor-pointer"
-                      >
-                        {narrator}
-                      </button>
-                      {idx < selected.narrators.length - 1 && (
-                        <span aria-hidden="true">,</span>
-                      )}
-                    </span>
-                  ))}
-                </dd>
-              </div>
-            )}
-            {selected.minutes && (
-              <div>
-                <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Length
-                </dt>
-                <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
-                  {formatDuration(selected.minutes * 60)}
-                </dd>
-              </div>
-            )}
-            <div>
-              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Edition
-              </dt>
-              <dd className="mt-0.5 text-sm text-[var(--text-primary)]">
-                {selected.isGraphicAudio
-                  ? 'GraphicAudio (Dramatized)'
-                  : selected.isUnabridged
-                    ? 'Unabridged'
-                    : 'Abridged'}
-                {selected.partCount > 1 ? ` · ${selected.partCount} Parts` : ''}
-              </dd>
-            </div>
             {selected.releaseDate && (
               <div>
                 <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">

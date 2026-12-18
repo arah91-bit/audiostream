@@ -67,7 +67,8 @@ export async function searchDiscoveryLibrary(
   ).includes(key);
   if (!Array.isArray(items)) {
     if (!abs.getLibraryItems) throw items.err;
-    return key ? (await abs.getLibraryItems(token)).filter(matchesTitle) : [];
+    if (!key) throw items.err;
+    return (await abs.getLibraryItems(token, 500, undefined, true)).filter(matchesTitle);
   }
   // A series hit is complete even when the individual titles omit its name.
   const matched = items.some(item => matchesTitle(item) ||

@@ -15,6 +15,41 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
 public class ProgressJournalTest {
+    @Test public void unavailableItemStaysPendingWithoutBlockingOtherProgress() throws Exception {
+        var attempts = new java.util.ArrayList<String>();
+        ProgressJournal journal = new ProgressJournal(preferences(), (item, event) -> {
+            attempts.add(item);
+            if (attempts.size() == 1) throw new ServerClient.ResponseException(502);
+            return response(true, event.getInt("currentTime"), 100, 100);
+        }, () -> 100);
+        journal.record("one", 10, 100, false);
+        journal.record("two", 20, 100, false);
+
+        journal.flush((item, winner) -> {});
+        assertEquals(2, attempts.size());
+        assertNull(journal.pendingPosition(attempts.get(1)));
+
+        journal.flush((item, winner) -> {});
+        assertEquals(3, attempts.size());
+        assertEquals(attempts.get(0), attempts.get(2));
+        assertNull(journal.pendingPosition(attempts.get(0)));
+    }
+
+    @Test public void expiredSessionStopsUploadsAndPreservesPendingPositions() throws Exception {
+        var attempts = new java.util.ArrayList<String>();
+        ProgressJournal journal = new ProgressJournal(preferences(), (item, event) -> {
+            attempts.add(item);
+            throw new ServerClient.ResponseException(401);
+        }, () -> 100);
+        journal.record("one", 10, 100, false);
+        journal.record("two", 20, 100, false);
+
+        org.junit.Assert.assertThrows(ServerClient.ResponseException.class, () -> journal.flush((item, winner) -> {}));
+        assertEquals(1, attempts.size());
+        assertEquals(10, new JSONObject(journal.pendingPosition("one")).getInt("currentTime"));
+        assertEquals(20, new JSONObject(journal.pendingPosition("two")).getInt("currentTime"));
+    }
+
     @Test public void reconnectKeepsTheListeningTimestampOfTheWinningRewind() throws Exception {
         ProgressJournal journal = new ProgressJournal(preferences(), (item, event) -> {
             assertEquals(80, event.getInt("currentTime"));

@@ -337,7 +337,7 @@
   font-size: 1rem;
 }
 .reader-appearance { display: grid; gap: .5rem; }
-.reader-swatches { display: grid; grid-template-columns: repeat(7, 1fr); gap: .4rem; margin: .25rem 0; }
+.reader-swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 12px; margin: .5rem 0; }
 .reader-swatches label {
   position: relative;
   display: grid;
@@ -487,3 +487,14 @@
 }
 .reader-shell[data-palette="Night Contrast"] canvas { filter: invert(1) hue-rotate(180deg); }
 .reader-shell[data-palette^="Sepia"] canvas { filter: sepia(.35); }
+
+.reader-swatches label { min-height: 58px; height: auto; padding: 6px; }
+.palette-name { font: 600 12px/1.3 system-ui, sans-serif; overflow-wrap: anywhere; }
+.reader-setting { flex-wrap: wrap; }
+.reader-setting select { max-width: 100%; }
+.reader-appearance, .reader-appearance fieldset { min-width: 0; }
+.reader-panel button, .reader-panel input[type='range'] { min-height: 44px; }
+@media (max-height: 480px) and (min-width: 520px) {
+  .reader-footer { display: flex; align-items: center; }
+  .reader-footer > * { flex: 1; min-width: 0; }
+}

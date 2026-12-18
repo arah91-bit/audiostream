@@ -205,6 +205,119 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
     expect(res.statusCode).toBe(401);
   });
 
+  it('keeps the original Saved ID when an older client swaps books for the same GrabJob', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+    const saved = new SavedStore(db);
+    const original = makeBook('author::work', 'Work');
+    const alternate = makeBook('grab::B000000001', 'Work');
+    alternate.defaultEdition = { ...alternate.defaultEdition, primaryAsin: 'B000000001', asins: ['B000000001'] };
+    original.editions = [original.defaultEdition, alternate.defaultEdition];
+    const job: GrabJob = {
+      id: 'grab-job', title: 'Work', asins: alternate.defaultEdition.asins,
+      status: 'downloading', progress: 20, message: null, libraryItemId: null,
+    };
+    saved.startGrab('user-1', original, job);
+    const item = saved.get('user-1', original.id)!;
+    const legacy = { ...item, book: alternate, isBookmarked: true, updatedAt: item.updatedAt + 1 };
+    const sync = () => app.inject({
+      method: 'POST', url: '/api/sync', headers: { cookie: authCookie(config) },
+      payload: { preferences: { defaultSpeed: 1.5, updatedAt: 200 }, saved: { items: [legacy] } },
+    });
+    const response = await sync();
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      preferences: { defaultSpeed: 1.5 },
+      saved: [{ id: original.id, book: { id: original.id }, isBookmarked: true, unstartedGrab: job }],
+    });
+    saved.dismissGrab('user-1', original.id, job.id);
+    legacy.updatedAt++;
+    expect((await sync()).json().saved).toMatchObject([
+      { id: original.id, book: { id: original.id }, unstartedGrab: null },
+    ]);
+  });
+
+  it('rejects malformed sync snapshots before changing any collection', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+    const headers = { cookie: authCookie(config) };
+    const prefs = new PreferencesStore(db);
+    const queue = new QueueStore(db);
+    const saved = new SavedStore(db);
+    const book = makeBook('book', 'Current');
+    const current = queue.append('user-1', book);
+    const preferences = { ...prefs.get('user-1'), defaultSpeed: 2, updatedAt: 200 };
+    const replacement = { items: [], overridden: true, updatedAt: current.updatedAt + 100 };
+    const invalid = { ...book, editions: null };
+    for (const payload of [
+      { preferences: { ...preferences, defaultSpeed: 0 } },
+      { preferences, queue: { ...replacement, items: [{ ...current.items[0], book: invalid }] } },
+      { preferences, queue: replacement, saved: { items: [{
+        id: book.id, book: invalid, savedAt: 50, updatedAt: 100, isBookmarked: true, unstartedGrab: null,
+      }] } },
+      { preferences, queue: replacement, saved: { items: [{
+        id: 'other', book, savedAt: 50, updatedAt: 100, isBookmarked: true, unstartedGrab: null,
+      }] } },
+      { preferences, queue: replacement, saved: { items: [], deleted: {} } },
+    ]) {
+      expect((await app.inject({ method: 'POST', url: '/api/sync', headers, payload })).statusCode).toBe(400);
+      expect(prefs.get('user-1').updatedAt).toBe(0);
+      expect(queue.getState('user-1')).toEqual(current);
+      expect(saved.list('user-1')).toEqual([]);
+    }
+  });
+
+  it('deletes the exact Saved and Play Queue ID including literal percent escapes', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+    const headers = { cookie: authCookie(config) };
+    const queue = new QueueStore(db);
+    const saved = new SavedStore(db);
+    for (const id of ['item%20one', 'item one']) {
+      const book = makeBook(id, id);
+      queue.append('user-1', book);
+      saved.bookmark('user-1', book);
+    }
+    for (const collection of ['queue', 'saved']) {
+      const url = '/api/' + collection + '/' + encodeURIComponent('item%20one');
+      expect((await app.inject({ method: 'DELETE', url, headers })).statusCode).toBe(200);
+    }
+    expect(queue.getState('user-1').items.map(row => row.book.id)).toEqual(['item one']);
+    expect(saved.list('user-1').map(row => row.id)).toEqual(['item one']);
+  });
+
+  it('keeps subsequent online edits when a device with an ahead clock resends its snapshot', async () => {
+    const config = makeTestConfig();
+    const app = await buildApp({ config, db: openDatabase(':memory:') });
+    apps.push(app);
+    const headers = { cookie: authCookie(config) };
+    const book = makeBook('book', 'Queue item');
+    const updatedAt = Date.now() + 30_000;
+    const snapshot = {
+      queue: {
+        items: [{ book, edition: book.defaultEdition, source: 'manual', addedAt: updatedAt }],
+        overridden: true, updatedAt,
+      },
+      preferences: { theme: 'light', defaultSpeed: 2, skipForwardSeconds: 30, skipBackSeconds: 15, updatedAt },
+    };
+    const sync = async () => (await app.inject({ method: 'POST', url: '/api/sync', headers, payload: snapshot })).json();
+    expect((await sync()).queue.items).toHaveLength(1);
+    expect((await app.inject({ method: 'DELETE', url: '/api/queue', headers })).statusCode).toBe(200);
+    const edit = await app.inject({ method: 'PUT', url: '/api/preferences', headers, payload: { defaultSpeed: 1.5 } });
+    expect(edit.statusCode).toBe(200);
+    const result = await sync();
+    expect(result.queue.items).toEqual([]);
+    expect(result.queue.updatedAt).toBeGreaterThan(updatedAt);
+    expect(result.preferences.defaultSpeed).toBe(1.5);
+    expect(result.preferences.updatedAt).toBeGreaterThan(updatedAt);
+  });
+
   it('reconciles preferences and play queue using latest-timestamp-wins', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');

@@ -101,7 +101,8 @@ final class Player {
     var state: [String: Any]? {
         guard let itemID, let session else { return nil }
         return ["itemId": itemID, "position": position, "playing": wantsPlay && failure == nil,
-                "started": started, "finished": finished, "error": failure as Any? ?? NSNull(), "session": session]
+                "started": started, "fromDownload": source == nil && player.currentItem != nil && failure == nil,
+                "finished": finished, "error": failure as Any? ?? NSNull(), "session": session]
     }
 
     func open(_ manifest: [String: Any], autoPlay: Bool, acquisition: Bool, foreground: Bool) {

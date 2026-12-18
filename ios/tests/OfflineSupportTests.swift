@@ -56,6 +56,7 @@ struct OfflineSupportTests {
         try await checkDownload(client, other: ServerClient(other))
         try await checkWeakValidator(client)
         await checkJournal(client, other: ServerClient(other))
+        await checkIndependentUploads(client)
         await checkRewindAfterReconnect(client)
         try await checkListeningAfterReconnect(client)
     }
@@ -168,6 +169,20 @@ struct OfflineSupportTests {
         precondition(written == prefix + suffix)
         precondition(Downloads(client: client, listener: "bob").list().isEmpty)
         precondition(Downloads(client: other, listener: "alice").list().isEmpty)
+
+        // A manifest may survive a truncated file. Do not switch a live stream to it.
+        try Data([7]).write(to: completed)
+        precondition(restored.localTrack(session, index: 0) == nil, "Accepted truncated audio")
+        precondition(restored.list().isEmpty)
+        client.sendDownload = { _ in
+            (Data([1, 2]), 206, ["Content-Range": "bytes 0-1/2"])
+        }
+        _ = try await restored.save(session)
+        let repaired = try Data(contentsOf: restored.localTrack(session, index: 0)!)
+        precondition(repaired == Data([1, 2]))
+        var replacement = session
+        replacement["tracks"] = [["ino": "audio", "sizeBytes": 3]]
+        precondition(restored.localTrack(replacement, index: 0) == nil)
     }
 
     private static func checkWeakValidator(_ client: ServerClient) async throws {
@@ -303,6 +318,41 @@ struct OfflineSupportTests {
         }
         await restored.flush()?.value
         precondition(markedFinished && restored.flush() == nil)
+    }
+
+    private static func checkIndependentUploads(_ client: ServerClient) async {
+        let journal = ProgressJournal(client: client, listener: "alice")
+        var attempts: [Double] = []
+        var retry = false
+        client.sendProgress = { _, data in
+            let sent = try JSONSerialization.jsonObject(with: data!) as! [String: Any]
+            let time = sent["currentTime"] as! Double
+            let stamp = sent["changedAt"] as! Int64
+            attempts.append(time)
+            // Simulate an item removed from the library while this device was offline.
+            if !retry && attempts.first == time { return (Data(), 502) }
+            let result: [String: Any] = [
+                "applied": true, "changedAt": stamp,
+                "position": ["currentTime": time, "lastUpdate": stamp, "isFinished": false]
+            ]
+            return (try JSONSerialization.data(withJSONObject: result), 200)
+        }
+        journal.save(item: "first", session: "offline-first", position: 5, duration: 100,
+                     listened: 5, finished: false)
+        journal.save(item: "second", session: "offline-second", position: 10, duration: 100,
+                     listened: 10, finished: false)
+        await journal.flush()?.value
+        journal.close()
+        precondition(attempts.sorted() == [5, 10], "One unavailable book blocked another upload")
+
+        let unavailable = attempts[0]
+        attempts = []
+        retry = true
+        let restored = ProgressJournal(client: client, listener: "alice")
+        await restored.flush()?.value
+        precondition(attempts == [unavailable])
+        precondition(restored.flush() == nil)
+        restored.close()
     }
 
     private static func position(_ journal: ProgressJournal) -> Double {

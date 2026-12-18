@@ -174,6 +174,8 @@ final class ListenerModel: ObservableObject {
 
 private struct ListenerRoot: View {
     @ObservedObject var model: ListenerModel
+    private enum Field: Hashable { case server, username, password, code }
+    @FocusState private var focused: Field?
     @State private var username = ""
     @State private var password = ""
 
@@ -201,11 +203,21 @@ private struct ListenerRoot: View {
                         TextField("https://audiostream.example.com", text: $model.url)
                             .keyboardType(.URL).textContentType(.URL).textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        Button("Continue") { model.propose(model.url) }
-                        Button("Scan pairing QR") { model.scanner = true }
+                            .accessibilityLabel("Server URL")
+                            .focused($focused, equals: .server)
+                            .submitLabel(.go)
+                            .onSubmit { focused = nil; model.propose(model.url) }
+                        Button("Continue") { focused = nil; model.propose(model.url) }
+                        Button("Scan pairing QR") { focused = nil; model.scanner = true }
+                        Text("You can always pair manually by entering the server address above.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                    if let error = model.error { Text(error).foregroundStyle(.red) }
+                    if let error = model.error {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.red).accessibilityLabel("Error. " + error)
+                    }
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .navigationTitle("Pair AudioStream")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.showPicker = false } } }
                 .sheet(isPresented: $model.scanner) {
@@ -230,18 +242,30 @@ private struct ListenerRoot: View {
                         }
                     }
                     Section("Audiobookshelf account") {
+                        Text("Username").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
                         TextField("Username", text: $username)
+                            .focused($focused, equals: .username)
+                            .submitLabel(.next)
+                            .onSubmit { focused = .password }
                             .textContentType(.username).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        Text("Password").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
                         SecureField("Password", text: $password).textContentType(.password)
+                            .focused($focused, equals: .password)
+                            .submitLabel(.done).onSubmit { focused = nil }
                         Button(model.busy ? "Signing in…" : "Sign in") {
+                            focused = nil
                             let secret = password
                             password = ""
                             Task { await model.signIn(username: username, password: secret) }
                         }
                         .disabled(model.busy || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
                     }
-                    if let error = model.error { Text(error).foregroundStyle(.red) }
+                    if let error = model.error {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.red).accessibilityLabel("Error. " + error)
+                    }
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .navigationTitle("Sign in to AudioStream")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.showLogin = false } } }
             }
@@ -298,7 +322,7 @@ private final class ScannerController: UIViewController, AVCaptureMetadataOutput
         view.backgroundColor = .black
         Task { @MainActor in
             guard await AVCaptureDevice.requestAccess(for: .video) else {
-                onError("Allow camera access in Settings to scan an AudioStream pairing QR code.")
+                onError("Enter your server URL to pair manually, or enable camera access in Settings.")
                 return
             }
             do {

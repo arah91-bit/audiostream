@@ -50,7 +50,7 @@ export class PreferencesStore {
   upsert(
     userId: string,
     patch: UserPreferencesPatch,
-    updatedAt = Date.now()
+    updatedAt?: number
   ): UserPreferences {
     const current = this.get(userId);
     const next: UserPreferences = {
@@ -58,7 +58,8 @@ export class PreferencesStore {
       defaultSpeed: patch.defaultSpeed ?? current.defaultSpeed,
       skipForwardSeconds: patch.skipForwardSeconds ?? current.skipForwardSeconds,
       skipBackSeconds: patch.skipBackSeconds ?? current.skipBackSeconds,
-      updatedAt,
+      // A synced snapshot may have come from a device whose clock runs ahead.
+      updatedAt: updatedAt ?? Math.max(Date.now(), current.updatedAt + 1),
     };
 
     const stmt = this.db.prepare(

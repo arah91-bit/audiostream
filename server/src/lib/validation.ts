@@ -1,4 +1,12 @@
-import type { CatalogBook } from '@audiostream/shared';
+import type { CatalogBook, Edition } from '@audiostream/shared';
+
+export function isValidEdition(value: unknown): value is Edition {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const e = value as Record<string, unknown>;
+  return typeof e.primaryAsin === 'string' && Array.isArray(e.asins);
+}
 
 /**
  * Validates that an unknown payload has the minimum required CatalogBook shape.

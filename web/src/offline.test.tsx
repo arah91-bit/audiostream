@@ -1,4 +1,4 @@
-import { readOfflineMutations } from './offline/offlineStore';
+import { readOfflineMutations, setLastKnownUser, writeOfflineSnapshot } from './offline/offlineStore';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -98,11 +98,46 @@ function setNavigatorOnline(online: boolean) {
   });
 }
 
+// A connected device can still be out of reach of its server. Complete
+// these requests only when the caller's own timeout cancels them.
+function stallUntilTimeout(path: string) {
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    const controller = new AbortController();
+    queueMicrotask(() => controller.abort(new DOMException('Timed out', 'TimeoutError')));
+    return controller.signal;
+  });
+  const cancelled = vi.fn();
+  vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
+    if (url !== path) return Promise.resolve(new Response(null, { status: 502 }));
+    return new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        cancelled();
+        reject(init.signal?.reason);
+      });
+    });
+  });
+  return () => {
+    expect(timeout).toHaveBeenCalledWith(2500);
+    expect(cancelled).toHaveBeenCalledOnce();
+  };
+}
+
 describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
   beforeEach(() => vi.stubGlobal('indexedDB', createIndexedDb()));
   afterEach(() => {
     vi.unstubAllGlobals();
     setNavigatorOnline(true);
+  });
+
+  it('opens the cached home after a stalled identity check on a connected device', async () => {
+    const listener = { id: 'u1', username: 'alice', type: 'user' };
+    await setLastKnownUser(listener);
+    await writeOfflineSnapshot(listener.id, { home: makeHomeFeed() });
+    setNavigatorOnline(true);
+    const checkTimeout = stallUntilTimeout('/api/auth/me');
+    render(<App />);
+    expect(await screen.findByText('Mistborn: The Final Empire')).toBeInTheDocument();
+    checkTimeout();
   });
 
   it('stays signed out after a disconnected sign-out and cold relaunch', async () => {
@@ -190,16 +225,18 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     unmount();
     setNavigatorOnline(false);
-    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    // Some WebViews leave a request pending indefinitely after losing the network.
+    fetchMock.mockClear().mockImplementation(() => new Promise(() => {}));
     render(<App />);
 
     expect(await screen.findByText('Words of Radiance')).toBeInTheDocument();
     expect(screen.queryByText('Mistborn: The Final Empire')).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/auth/me')).toBe(false);
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(screen.getByText('bob')).toBeInTheDocument();
   });
 
-  it('downloads an unopened book, seeks across tracks after reopening offline, and removes the download', async () => {
+  it.each(['gateway outage', 'offline relaunch', 'play timeout', 'forbidden'])('opens downloaded tracks during %s', async (outage) => {
     const user = userEvent.setup();
     const { mockCache } = makeMockCacheStorage();
     setNavigatorOnline(true);
@@ -309,6 +346,32 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       );
     });
 
+    if (outage === 'gateway outage') {
+      await within(dialog).findByText('Available offline');
+      fetchMock.mockImplementation(async () => new Response(null, { status: 502 }));
+      await user.click(within(dialog).getByRole('button', { name: 'Play' }));
+      await screen.findByRole('dialog', { name: 'Now Playing' });
+      expect(fetchMock.mock.calls.some(([url]) => url === '/api/player/item-99/play')).toBe(true);
+      expect(document.querySelector('audio')).toHaveAttribute('src', '/api/player/stream/item-99/ino-99');
+      return;
+    }
+
+    if (outage === 'play timeout' || outage === 'forbidden') {
+      await within(dialog).findByText('Available offline');
+      const checkTimeout = outage === 'play timeout' ? stallUntilTimeout('/api/player/item-99/play') : null;
+      if (!checkTimeout) vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 403 }));
+      await user.click(within(dialog).getByRole('button', { name: 'Play' }));
+      if (checkTimeout) {
+        await screen.findByRole('dialog', { name: 'Now Playing' });
+        expect(document.querySelector('audio')).toHaveAttribute('src', '/api/player/stream/item-99/ino-99');
+        checkTimeout();
+      } else {
+        expect(document.querySelector('audio')).toBeNull();
+        expect(dialog).toBeInTheDocument();
+      }
+      return;
+    }
+
     // Close modal and navigate to Saved tab -> Offline Downloads shows the book
     await user.click(screen.getByRole('button', { name: /close/i }));
     await user.click(await screen.findByRole('button', { name: 'Settings' }));
@@ -355,6 +418,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     await user.click(
       screen.getByRole('button', { name: /Remove The Way of Kings download/i })
     );
+    await user.click(screen.getByRole('button', { name: 'Remove file' }));
 
     await waitFor(() => {
       expect(mockCache.delete).toHaveBeenCalledWith(
@@ -548,6 +612,15 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     expect(pause).not.toHaveBeenCalled();
     expect(audio.currentTime).toBe(945);
 
+    // The HLS element is replaced when the download takes over. Page lifecycle
+    // checkpoints must read from the element playing the local file.
+    fireEvent.play(audio);
+    audio.currentTime = 965;
+    fireEvent(window, new Event('pagehide'));
+    expect(readOfflineMutations('u1')).toContainEqual(expect.objectContaining({
+      type: 'playback_progress', currentTime: 965,
+    }));
+
     // Remount to verify offline shell + snapshot + offline playback fallback.
     unmount();
     expect(release).toHaveBeenCalledWith('blob:audio-1024');
@@ -571,7 +644,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     await user.click(await screen.findByRole('button', { name: 'Read' }));
     expect(await screen.findByText(/Offline passage/)).toBeInTheDocument();
     expect(readOfflineMutations('u1').some((m) => m.type === 'reading_progress')).toBe(false);
-    await user.click(screen.getByRole('button', { name: 'Contents' }));
+    await user.click(screen.getByRole('button', { name: /, Contents$/ }));
     await user.click(screen.getByRole('button', { name: /2. The garden/ }));
     expect(readOfflineMutations('u1')).toContainEqual(expect.objectContaining({
       type: 'reading_progress', point: expect.objectContaining({ value: 2 }),

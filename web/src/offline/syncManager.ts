@@ -9,7 +9,9 @@ import type {
 } from '@audiostream/shared';
 import { api, ApiError, type PlaybackProgressResponse } from '../api';
 import {
+  type OfflineMutation,
   readOfflineMutations,
+  readOfflineSnapshot,
   writeOfflinePlaybackPosition,
   writeOfflineMutations,
   writeOfflineSnapshot,
@@ -50,6 +52,38 @@ async function uploadPlaybackProgress(
     }
   }
   return api.syncItemProgress(libraryItemId, currentTime, duration, timestamp, userId);
+}
+
+// The snapshot can lag a queued change, and another edit can arrive while
+// the server is reconciling. Apply only changes newer than the given state.
+function applyPendingEdits(
+  { preferences, queue, saved }: Pick<FlushSyncParams, 'preferences' | 'queue' | 'saved'>,
+  changes: OfflineMutation[],
+) {
+  for (const change of changes) {
+    const updatedAt = change.timestamp;
+    if (change.type === 'queue_replace' && updatedAt >= queue.updatedAt) {
+      queue = { items: change.items, overridden: change.overridden, updatedAt };
+    } else if (change.type === 'preferences' && updatedAt >= preferences.updatedAt) {
+      preferences = { ...preferences, ...change.patch, updatedAt };
+    } else if (change.type === 'save_book' || change.type === 'unsave_book') {
+      const id = change.type === 'save_book' ? change.book.id : change.bookId;
+      const item = saved.find(entry => entry.id === id);
+      if (item && (item.bookmarkUpdatedAt ?? item.updatedAt) > updatedAt) continue;
+      const others = saved.filter(entry => entry.id !== id);
+      if (change.type === 'save_book') {
+        saved = [{
+          savedAt: updatedAt, unstartedGrab: null, ...item, id, book: change.book,
+          isBookmarked: true, bookmarkUpdatedAt: updatedAt, updatedAt: Math.max(item?.updatedAt ?? 0, updatedAt),
+        }, ...others];
+      } else {
+        saved = item?.unstartedGrab
+          ? [{ ...item, isBookmarked: false, bookmarkUpdatedAt: updatedAt, updatedAt: Math.max(item.updatedAt, updatedAt) }, ...others]
+          : others;
+      }
+    }
+  }
+  return { preferences, queue, saved };
 }
 
 async function reconcileOfflineSync({
@@ -122,11 +156,12 @@ async function reconcileOfflineSync({
   }
 
   removeAcknowledged();
+  const outgoing = applyPendingEdits({ preferences, queue, saved }, mutations);
   const reconciled = await api.sync({
-    preferences,
-    queue,
+    preferences: outgoing.preferences,
+    queue: outgoing.queue,
     saved: {
-      items: saved,
+      items: outgoing.saved,
       ...(deleted.length > 0 ? { deleted } : {}),
       ...(dismissedGrabs.length > 0 ? { dismissedGrabs } : {}),
     },
@@ -137,11 +172,13 @@ async function reconcileOfflineSync({
   }
   removeAcknowledged();
 
-  writeOfflineSnapshot(userId, {
-    preferences: reconciled.preferences,
-    queue: reconciled.queue,
-    saved: reconciled.saved,
-  });
-
-  return reconciled;
+  const latest = applyPendingEdits(reconciled, readOfflineMutations(userId));
+  // The listener may also have completed an online save in another tab.
+  const current = readOfflineSnapshot(userId);
+  if (current.queue.updatedAt > latest.queue.updatedAt) latest.queue = current.queue;
+  if (current.preferences && current.preferences.updatedAt > latest.preferences.updatedAt) {
+    latest.preferences = current.preferences;
+  }
+  void writeOfflineSnapshot(userId, { ...latest, lastSyncedAt: reconciled.syncedAt });
+  return { ...reconciled, ...latest };
 }

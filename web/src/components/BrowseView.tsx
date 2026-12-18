@@ -10,6 +10,7 @@ import {
 } from '@audiostream/shared';
 import { MissingRecordingRequest } from './MissingRecordingRequest';
 import { CatalogCard } from './CatalogCard';
+import { ShelfStrip } from './ShelfStrip';
 
 interface BrowseViewProps {
   query: string;
@@ -18,6 +19,8 @@ interface BrowseViewProps {
   sort?: CatalogSortOption;
   onSortChange?: (sort: CatalogSortOption) => void;
   searchResults: CatalogBook[] | null;
+  searchIssue: string | null;
+  onRetrySearch: () => void;
   searching: boolean;
   searchHasMore?: boolean;
   searchNextOffset?: number;
@@ -48,6 +51,8 @@ export function BrowseView({
   sort = 'featured',
   onSortChange,
   searchResults,
+  searchIssue,
+  onRetrySearch,
   searching,
   searchHasMore = false,
   searchNextOffset = 0,
@@ -70,6 +75,10 @@ export function BrowseView({
   const categories = browseFeed?.categories ?? [];
   const sections = browseFeed?.sections ?? [];
   const searchInputId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const resultCount = searchResults?.length ?? 0;
+  const settled = Boolean(query.trim()) && searchResults !== null && !searching;
+  const reportCount = !searchIssue || resultCount > 0;
 
   return (
     <div className="space-y-5">
@@ -87,18 +96,22 @@ export function BrowseView({
             className="w-4 h-4 text-[var(--text-secondary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
           />
           <input
+            ref={input}
             id={searchInputId}
             type="search"
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
             placeholder="Search any audiobook…"
-            className="w-full rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] pl-10 pr-9 py-3 text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
+            className="catalog-query w-full min-h-12 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] pl-10 pr-14 py-3 text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
           />
           {query && (
             <button
               type="button"
-              onClick={() => onQueryChange('')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              onClick={() => {
+                onQueryChange('');
+                input.current?.focus();
+              }}
+              className="absolute right-0 grid size-12 place-items-center rounded-2xl top-1/2 -translate-y-1/2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               aria-label="Clear search"
             >
               <X className="w-4 h-4" aria-hidden="true" />
@@ -109,12 +122,7 @@ export function BrowseView({
 
       {categories.length > 0 && (
         <section>
-          <h2 className="text-sm font-semibold mb-2">Genres</h2>
-          <div
-            role="group"
-            aria-label="Browse categories"
-            className="flex gap-2 overflow-x-auto no-scrollbar pb-1"
-          >
+          <ShelfStrip title="Genres" categories heading={<h2 className="text-sm font-semibold">Genres</h2>}>
             {categories.map((cat) => {
               const isActive = activeCategory?.id === cat.id && !query.trim();
               return (
@@ -126,7 +134,7 @@ export function BrowseView({
                     if (query.trim()) onQueryChange('');
                     onSelectCategory(isActive ? null : cat);
                   }}
-                  className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold border transition cursor-pointer ${
+                  className={`genre-chip shrink-0 min-h-10 rounded-full px-3.5 py-1.5 text-xs font-semibold border transition cursor-pointer ${
                     isActive
                       ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-contrast)]'
                       : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -136,7 +144,7 @@ export function BrowseView({
                 </button>
               );
             })}
-          </div>
+          </ShelfStrip>
         </section>
       )}
 
@@ -144,11 +152,25 @@ export function BrowseView({
         <h2 className="text-xl font-bold">For You</h2>
       )}
 
-      {query.trim() && searchResults !== null && !searching && onRecordingRequested && (
+      {settled && !searchIssue && onRecordingRequested && (
         <MissingRecordingRequest key={query} query={query} onSaved={onRecordingRequested} />
       )}
 
-      {searchResults !== null ? (
+      <div className={settled && searchIssue ? 'flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--bg-surface)] px-4 py-2 text-sm' : 'sr-only'}>
+        <p role="status" aria-atomic="true">
+          {settled && reportCount && (
+            <span className="sr-only">{resultCount} {resultCount === 1 ? 'result' : 'results'} for {query.trim()}. </span>
+          )}
+          {settled && searchIssue}
+        </p>
+        {settled && searchIssue && (
+          <button type="button" className="min-h-12 px-2 font-semibold text-[var(--accent)] underline" onClick={onRetrySearch}>
+            Retry search
+          </button>
+        )}
+      </div>
+
+      {settled && !reportCount ? null : searchResults !== null ? (
         <CatalogGridSection
           key={JSON.stringify([query.trim(), sort])}
           pageOffset={searchNextOffset}
@@ -198,16 +220,17 @@ export function BrowseView({
           )}
           {sections.map((section) => (
             <section key={section.id}>
-              <header className="mb-3">
-                {section.kind === 'discovery' && (
-                  <p className="text-xs font-medium text-[var(--text-secondary)]">Discovery picks</p>
-                )}
-                <h3 className="text-lg font-bold text-[var(--text-primary)]">{section.title}</h3>
-                {section.reason && (
-                  <p className="mt-0.5 text-sm text-[var(--text-secondary)]">{section.reason}</p>
-                )}
-              </header>
-              <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
+              <ShelfStrip title={section.title} heading={
+                <header>
+                  {section.kind === 'discovery' && (
+                    <p className="text-xs font-medium text-[var(--text-secondary)]">Discovery picks</p>
+                  )}
+                  <h3 className="text-lg font-bold text-[var(--text-primary)]">{section.title}</h3>
+                  {section.reason && (
+                    <p className="mt-0.5 text-sm text-[var(--text-secondary)]">{section.reason}</p>
+                  )}
+                </header>
+              }>
                 {section.items.map((book) => (
                   <div key={book.id} className="w-36 sm:w-40 shrink-0">
                     <CatalogCard
@@ -218,7 +241,7 @@ export function BrowseView({
                     />
                   </div>
                 ))}
-              </div>
+              </ShelfStrip>
             </section>
           ))}
         </div>

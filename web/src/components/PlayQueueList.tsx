@@ -28,6 +28,7 @@ export function PlayQueueList({
   const list = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: string; pointerId: number; startY: number; y: number; rowTop: number } | null>(null);
   const frame = useRef(0);
+  const [announcement, setAnnouncement] = useState('');
   const [preview, setPreview] = useState<{ id: string; index: number; offset: number } | null>(null);
 
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
@@ -37,7 +38,10 @@ export function PlayQueueList({
     const next = [...queue];
     const [moved] = next.splice(from, 1);
     next.splice(to, 0, moved);
-    onReorderQueue?.(next);
+    if (onReorderQueue) {
+      onReorderQueue(next);
+      setAnnouncement(`${moved.book.title} moved to position ${to + 1} of ${queue.length}.`);
+    }
   }
 
   function getDropPosition(id: string, y: number) {
@@ -105,6 +109,8 @@ export function PlayQueueList({
   const draggedIndex = preview ? queue.findIndex((item) => item.book.id === preview.id) : -1;
 
   return (
+    <>
+    <p className="sr-only" role="status" aria-atomic="true">{announcement}</p>
     <div ref={list} className="space-y-2">
       {queue.map((item, idx) => {
         const owned = Boolean(
@@ -125,14 +131,14 @@ export function PlayQueueList({
             )}
             <div style={dragging ? { transform: `translateY(${preview.offset}px)` } : undefined}>
               <SwipeToRemove
-                className={itemSurfaceClassName}
+                className={itemSurfaceClassName + ' flex-wrap'}
                 onRemove={onRemoveFromQueue && (() => onRemoveFromQueue(item.book.id))}
               >
                 {onReorderQueue && queue.length > 1 && (
                   <button
                     type="button"
                     aria-label={`Drag to reorder ${item.book.title}`}
-                    className="shrink-0 touch-none rounded-lg px-1 py-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-grab active:cursor-grabbing"
+                    className="shrink-0 touch-none size-12 grid place-items-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-grab active:cursor-grabbing"
                     onPointerDown={(event) => startDrag(event, item.book.id)}
                     onPointerMove={(event) => {
                       const current = drag.current;
@@ -153,17 +159,17 @@ export function PlayQueueList({
                 <button
                   type="button"
                   onClick={(event) => onSelectQueueItem?.(item, event.currentTarget)}
-                  className="flex items-center gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+                  className="flex items-center gap-2.5 flex-auto basis-40 min-w-0 text-left cursor-pointer"
                 >
                   <img
                     src={
                       item.edition.coverUrl ?? item.book.coverUrl ?? '/icon.svg'
                     }
-                    alt={item.book.title}
+                    alt=""
                     className="w-11 h-11 rounded-lg object-cover bg-[var(--bg-surface-elevated)] shrink-0"
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                    <p className="text-sm font-semibold text-[var(--text-primary)] line-clamp-2 [overflow-wrap:anywhere]">
                       {item.book.title}
                     </p>
                     <p className="text-xs text-[var(--text-secondary)] truncate">
@@ -182,13 +188,13 @@ export function PlayQueueList({
                   </div>
                 </button>
 
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="ml-auto flex flex-wrap items-center gap-1">
                   <button
                     type="button"
                     onClick={() => moveItem(idx, idx - 1)}
                     disabled={idx === 0}
                     aria-label={`Move ${item.book.title} up`}
-                    className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+                    className="size-12 grid place-items-center rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
                   >
                     <ArrowUp className="w-4 h-4" />
                   </button>
@@ -197,7 +203,7 @@ export function PlayQueueList({
                     onClick={() => moveItem(idx, idx + 1)}
                     disabled={idx === queue.length - 1}
                     aria-label={`Move ${item.book.title} down`}
-                    className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+                    className="size-12 grid place-items-center rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
                   >
                     <ArrowDown className="w-4 h-4" />
                   </button>
@@ -205,7 +211,7 @@ export function PlayQueueList({
                     type="button"
                     onClick={() => onRemoveFromQueue?.(item.book.id)}
                     aria-label={`Remove ${item.book.title} from queue`}
-                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
+                    className="size-12 grid place-items-center rounded-lg text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -216,5 +222,6 @@ export function PlayQueueList({
         );
       })}
     </div>
+    </>
   );
 }

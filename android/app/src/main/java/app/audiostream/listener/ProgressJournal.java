@@ -49,7 +49,16 @@ final class ProgressJournal {
         for (String key : progress.getAll().keySet()) {
             if (!key.startsWith("pending:")) continue;
             String item = key.substring("pending:".length());
-            String winner = flush(item);
+            String winner;
+            try {
+                winner = flush(item);
+            } catch (ServerClient.ResponseException failure) {
+                // A removed book can return 502. Keep it pending without
+                // blocking the remaining books for this listener.
+                if (failure.status == 403 || failure.status == 404
+                        || failure.status == 410 || failure.status == 502) continue;
+                throw failure;
+            }
             if (winner != null) reconciled.accept(item, winner);
         }
     }

@@ -71,7 +71,7 @@ export class QueueStore {
          VALUES (?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            overridden = excluded.overridden,
-           updated_at = excluded.updated_at`
+           updated_at = MAX(play_queue_meta.updated_at + 1, excluded.updated_at)`
       )
       .run(userId, overridden ? 1 : 0, now);
   }

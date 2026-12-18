@@ -403,20 +403,26 @@ export class EbookImports {
     }
     const checked = new Set<string>();
     let failed = false;
+    const currentAttachment = () => this.row(user, id)?.attached_item_id ?? lookedUp;
     const checkAttached = async () => {
-      if (this.closing || fillingSet) return false;
-      const item = this.row(user, id)?.attached_item_id ?? lookedUp;
-      if (!item || checked.has(item)) return false;
-      checked.add(item);
-      try {
-        const response = await this.abs.fetchAttachedEbook(token, item, book.title);
-        if (!response) return false;
-        this.publish(user, token, id, 'Audiobookshelf', await validateEbook(await readResponse(response)));
-        return true;
-      } catch {
-        failed = true;
-        return false;
+      // A replacement can arrive while fetching or parsing the previous
+      // file. The existing job owns retries for this book until it finishes.
+      while (!this.closing && !fillingSet) {
+        const item = currentAttachment();
+        if (!item || checked.has(item)) return false;
+        checked.add(item);
+        try {
+          const response = await this.abs.fetchAttachedEbook(token, item, book.title);
+          if (!response) continue;
+          const file = await validateEbook(await readResponse(response));
+          if (this.closing || currentAttachment() !== item) continue;
+          this.publish(user, token, id, 'Audiobookshelf', file);
+          return true;
+        } catch {
+          failed = true;
+        }
       }
+      return false;
     };
     if (await checkAttached() || attachmentOnly || this.closing) return;
 

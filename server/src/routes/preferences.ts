@@ -4,7 +4,7 @@ import type { AppConfig } from '../config.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 
-function parsePatch(body: unknown): { patch?: UserPreferencesPatch; error?: string } {
+export function parsePreferencesPatch(body: unknown): { patch?: UserPreferencesPatch; error?: string } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { error: 'Request body must be a JSON object' };
   }
@@ -81,7 +81,7 @@ export function registerPreferencesRoutes(
     '/api/preferences',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const { patch, error } = parsePatch(request.body);
+      const { patch, error } = parsePreferencesPatch(request.body);
       if (error || !patch) {
         return reply.code(400).send({ error: error ?? 'Invalid preferences' });
       }

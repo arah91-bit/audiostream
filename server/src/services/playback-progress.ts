@@ -38,7 +38,8 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
     libraryItemId: string,
     changedAt: number,
     expected: PositionChange,
-    write: () => Promise<void>
+    write: () => Promise<void>,
+    stillCurrent?: () => boolean
   ) {
     const { absToken, user } = session;
     const key = JSON.stringify([user.id, libraryItemId]);
@@ -61,6 +62,9 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
       if (position && changedAt <= previousAt) {
         return { applied: false, position, changedAt: previousAt };
       }
+      // The source can change while queued or while reading the upstream
+      // position. Cancel before recording an intent for a write we won't send.
+      if (stillCurrent && !stillCurrent()) throw new Error('Playback source changed');
       const intent: PlaybackIntent = {
         changedAt,
         before: position ? playbackPositionVersion(position) : null,

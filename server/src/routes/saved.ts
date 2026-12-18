@@ -50,7 +50,7 @@ export function registerSavedRoutes(
     '/api/saved/:bookId',
     { preHandler: requireAuth },
     async (request, reply) => {
-      const bookId = decodeURIComponent(request.params.bookId);
+      const { bookId } = request.params;
       if (!bookId) {
         return reply.code(400).send({ error: 'bookId is required' });
       }

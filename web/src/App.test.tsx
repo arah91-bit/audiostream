@@ -13,7 +13,7 @@ import type {
   UserPreferences,
 } from '@audiostream/shared';
 import { App } from './App';
-import { enqueueOfflineMutation, setLastKnownUser, writeOfflineSnapshot } from './offline/offlineStore';
+import { enqueueOfflineMutation, readOfflineMutations, setLastKnownUser, writeOfflineSnapshot } from './offline/offlineStore';
 
 function makeHomeFeed(): HomeFeed {
   return {
@@ -371,7 +371,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(await screen.findByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/setup');
   });
 
-  it('opens Saved through Settings and shows the listener shelves on Home', async () => {
+  it('opens Saved from primary navigation and shows the listener shelves on Home', async () => {
     stubApiFetch();
     const user = userEvent.setup();
 
@@ -384,7 +384,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     expect(screen.getByRole('button', { name: /^home$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^browse$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /now playing/i })).toBeInTheDocument();
-    expect(within(nav).queryByRole('button', { name: /^saved$/i })).not.toBeInTheDocument();
+    expect(within(nav).getByRole('button', { name: /^saved$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^settings$/i })).toBeInTheDocument();
 
     // Home shows Continue Listening
@@ -715,7 +715,7 @@ describe('App phone-first shell, navigation, and themes', () => {
     fireEvent.play(first);
     first.currentTime = 915;
     await user.click(screen.getByRole('button', { name: 'Minimize' }));
-    await user.click(screen.getByRole('button', { name: 'Second Book Second Book' }));
+    await user.click(screen.getByRole('button', { name: 'Second Book' }));
 
     const details = await screen.findByRole('dialog', { name: 'Second Book' });
     const playSecond = within(details).getByRole('button', { name: /^Play$/i });
@@ -1406,6 +1406,56 @@ function stubBrowseFetch() {
 }
 
 describe('Catalog-First Browse tab', () => {
+  it('preserves failed queries for retry and keeps the clear action focused on search', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const original = fetchMock.getMockImplementation()!;
+    let failed = true;
+    fetchMock.mockImplementation(async (...args) => {
+      if (String(args[0]).startsWith('/api/search?')) {
+        return failed ? new Response(null, { status: 503 }) : Response.json({ items: [] });
+      }
+      return original(...args);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
+    const input = screen.getByRole('searchbox');
+    await user.type(input, 'Ferry');
+    const retry = await screen.findByRole('button', { name: 'Retry search' });
+    expect(screen.queryByText(/No audiobooks found/)).toBeNull();
+    expect(screen.queryByText('Request a recording')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Search is unavailable');
+    failed = false;
+    await user.click(retry);
+    expect(input).toHaveValue('Ferry');
+    expect(await screen.findByText('No audiobooks found for "Ferry".')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('0 results');
+    await user.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(input).toHaveValue('');
+    expect(input).toHaveFocus();
+  });
+
+  it('keeps partial results and gives each card a single spoken title', async () => {
+    const { fetchMock } = stubBrowseFetch();
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (...args) => {
+      if (String(args[0]).startsWith('/api/search?')) {
+        return Response.json({ items: [makeCatalogBook({ id: 'ferry', title: 'The Night Ferry' })], unavailable: ['catalog'] });
+      }
+      return original(...args);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
+    await user.type(screen.getByRole('searchbox'), 'Ferry');
+    expect(await screen.findByRole('button', { name: 'Retry search' })).toBeInTheDocument();
+    const card = screen.getByRole('button', { name: /The Night Ferry/ });
+    expect(within(card).queryByRole('img')).toBeNull();
+    expect(card).not.toHaveAccessibleName(/The Night Ferry.*The Night Ferry/);
+    expect(screen.getByRole('status')).toHaveTextContent('1 result');
+    expect(screen.queryByText('Request a recording')).toBeNull();
+  });
+
   it('renders search bar, genre chips, discover sections, and subtle green inLibrary checkmarks', async () => {
     stubBrowseFetch();
     const user = userEvent.setup();
@@ -2129,6 +2179,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
 
     // Clear queue -> marks overridden, so re-playing The Way of Kings does NOT re-populate
     await user.click(screen.getByRole('button', { name: /clear queue/i }));
+    await user.click(screen.getByRole('button', { name: 'Clear all' }));
     await waitFor(() => {
       expect(screen.queryByText('Words of Radiance')).not.toBeInTheDocument();
     });
@@ -2444,6 +2495,14 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       await screen.findByRole('dialog', { name: /Now Playing/i })
     ).toBeInTheDocument();
 
+    await user.click(screen.getByRole('button', { name: 'Sleep timer' }));
+    expect(await screen.findByRole('dialog', { name: 'Sleep timer' })).toBeInTheDocument();
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(screen.queryByRole('dialog', { name: 'Sleep timer' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Now Playing' })).toBeInTheDocument();
+
     await act(async () => {
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
@@ -2452,6 +2511,65 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     ).not.toBeInTheDocument();
 
     pushStateSpy.mockRestore();
+  });
+
+  it('does not announce a rejected queue addition', async () => {
+    const { fetchMock, getQueueState } = stubQueueFetch();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Browse' }));
+    await user.click(await screen.findByRole('button', { name: /The Way of Kings/i }));
+    const dialog = await screen.findByRole('dialog', { name: 'The Way of Kings' });
+    let reject!: () => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>(resolve => {
+      reject = () => resolve(Response.json({}, { status: 400 }));
+    }));
+    await user.click(within(dialog).getByRole('button', { name: /\+ Queue/i }));
+    expect(screen.queryByText('Added to Play Queue.')).toBeNull();
+    await act(async () => { reject(); });
+    expect(screen.queryByText('Added to Play Queue.')).toBeNull();
+    expect(within(dialog).getByRole('button', { name: /\+ Queue/i })).toBeEnabled();
+    expect(getQueueState().items).toHaveLength(0);
+  });
+
+  it.each([true, false])('preserves the queue across server outages during playback (play fails = %s)', async (playFails) => {
+    const book = makeSeriesBook('cat-1', 'The Way of Kings', '1', 'item-99');
+    const { fetchMock, getQueueState } = stubQueueFetch({
+      items: [{ book, edition: book.defaultEdition, addedAt: 1000, source: 'manual' }],
+      overridden: true,
+      updatedAt: 1000,
+    });
+    const user = userEvent.setup();
+    const request = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url === '/api/player/item-99/play' && playFails) return Response.json({}, { status: 503 });
+      if (String(url).startsWith('/api/queue/') && init?.method === 'DELETE') return Response.json({}, { status: 502 });
+      return request(url, init);
+    });
+    render(<App />);
+
+    await screen.findByText('Mistborn: The Final Empire');
+    await user.click(await screen.findByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Saved' }));
+    const queueSection = await screen.findByRole('region', { name: /Play Queue/i });
+    await user.click(within(queueSection).getByRole('button', { name: /The Way of Kings.*In Library/i }));
+
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/player/item-99/play', expect.anything());
+    expect(getQueueState().items).toHaveLength(1);
+    const details = screen.getByRole('dialog', { name: book.title });
+    expect(within(details).getByRole('heading', { name: 'Synopsis' })).toBeInTheDocument();
+
+    await user.click(within(details).getByRole('button', { name: 'Play' }));
+    if (playFails) {
+      expect(fetchMock).toHaveBeenCalledWith('/api/player/item-99/play', expect.anything());
+      expect(fetchMock).not.toHaveBeenCalledWith('/api/queue/cat-1?advance=true', expect.anything());
+      expect(within(queueSection).getByText('Play Queue (1)')).toBeInTheDocument();
+    } else {
+      await screen.findByRole('dialog', { name: 'Now Playing' });
+      await waitFor(() => expect(readOfflineMutations('u1')).toContainEqual(expect.objectContaining({
+        type: 'queue_replace', items: [], overridden: true,
+      })));
+    }
   });
 
   it('opens a queued book’s details in Saved and waits for Play before advancing the queue', async () => {
@@ -2526,10 +2644,10 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     expect(getQueueState().items).toHaveLength(0);
   });
 
-  it('displays Play Queue in the Saved section and allows reordering, removing, and clearing', async () => {
+  it.each([true, false])('preserves removal and clearing in Saved with a delayed reorder (delayed = %s)', async (delayed) => {
     const wayOfKings = makeSeriesBook('cat-1', 'The Way of Kings', '1', 'item-99');
     const wordsOfRadiance = makeSeriesBook('cat-2', 'Words of Radiance', '2', null);
-    stubQueueFetch({
+    const { fetchMock, getQueueState } = stubQueueFetch({
       items: [
         {
           book: wayOfKings,
@@ -2562,6 +2680,15 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     expect(within(queueSection).getByText('The Way of Kings')).toBeInTheDocument();
     expect(within(queueSection).getByText('Words of Radiance')).toBeInTheDocument();
 
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    if (delayed) {
+      const request = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementationOnce(async (url, init) => {
+        await pending;
+        return request(url, init);
+      });
+    }
     // Reorder
     await user.click(
       within(queueSection).getByRole('button', {
@@ -2583,10 +2710,14 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
     await user.click(
       within(queueSection).getByRole('button', { name: 'Clear queue' })
     );
+    await user.click(screen.getByRole('button', { name: 'Clear all' }));
     expect(within(queueSection).getByText('Play Queue (0)')).toBeInTheDocument();
     expect(
       within(queueSection).getByText(/Play queue is empty/i)
     ).toBeInTheDocument();
+    await act(async () => { release(); });
+    await waitFor(() => expect(getQueueState().items).toHaveLength(0));
+    expect(within(queueSection).getByText('Play Queue (0)')).toBeInTheDocument();
   });
 
   it('opens the last-played audiobook in listening mode paused when clicking the headphones launcher', async () => {
@@ -2792,7 +2923,7 @@ describe('Play Queue, Auto-Series Enqueue & Pre-Grab', () => {
       name: /The Way of Kings/i,
     });
     await user.click(
-      within(dialog1).getByRole('button', { name: 'Narrator: Michael Kramer' })
+      within(dialog1).getByRole('button', { name: 'Narrated by Michael Kramer' })
     );
     expect(
       await screen.findByRole('heading', { name: 'Michael Kramer' })

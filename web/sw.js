@@ -221,7 +221,10 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       (async () => {
         try {
-          return await fetch(request);
+          const response = await fetch(request);
+          if (response.status < 500) return response;
+          // A gateway may answer while the audiobook server is unreachable.
+          return (await matchShell('/')) || response;
         } catch {
           return (await matchShell('/')) || Response.error();
         }

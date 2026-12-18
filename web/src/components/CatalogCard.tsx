@@ -33,7 +33,7 @@ export function CatalogCard({
         <div className="relative aspect-square rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
           <img
             src={book.coverUrl ?? '/icon.svg'}
-            alt={book.title}
+            alt=""
             loading="lazy"
             className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
           />
@@ -68,7 +68,7 @@ export function CatalogCard({
             e.stopPropagation();
             onSelectAuthor?.(primaryAuthor);
           }}
-          className="block max-w-full text-xs text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline truncate text-left cursor-pointer"
+          className="catalog-meta block max-w-full text-xs text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline truncate text-left cursor-pointer"
         >
           {primaryAuthor}
         </button>
@@ -84,7 +84,7 @@ export function CatalogCard({
             e.stopPropagation();
             onSelectSeries?.(primarySeries.title);
           }}
-          className="block max-w-full text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:underline truncate text-left mt-0.5 cursor-pointer"
+          className="catalog-meta block max-w-full text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:underline truncate text-left mt-0.5 cursor-pointer"
         >
           {primarySeries.title}
           {primarySeries.seq ? ` #${primarySeries.seq}` : ''}

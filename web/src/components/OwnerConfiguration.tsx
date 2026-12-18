@@ -1,3 +1,4 @@
+import { ProviderPanel } from './ProviderPanel';
 import { PassageSyncConfiguration } from './PassageSyncConfiguration';
 import { Reports } from './Reports';
 import { IndexerPriorities } from './IndexerPriorities';
@@ -195,15 +196,25 @@ export function OwnerConfiguration() {
       {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
       </div>
       <div hidden={section !== 'sources'} className="space-y-6">
+      <h2 className="listening-title text-2xl">Sources</h2>
+      <p className="text-sm text-[var(--text-secondary)]">Open a provider to check its connection or edit its settings. Unsaved edits stay here until you leave the dashboard.</p>
       {configuration && section === 'sources' && <IndexerPriorities />}
-      {configuration && <SpokarrConfiguration configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <PersonalTorrentConfiguration configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <AudiobookDbConfiguration configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <AudnexusConfiguration configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <GoogleBooksConfiguration configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <HardcoverConfiguration configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <LibrivoxConfiguration configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <SabnzbdConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <ProviderPanel title="Spokarr" form={SpokarrConfiguration}
+        status={configuration.connections?.spokarr?.status ?? 'Unconfigured'} configuration={configuration} onSaved={setConfiguration} />}
+      {configuration?.connections?.personalProwlarr && configuration.connections.qBittorrent && <ProviderPanel title="Personal downloaders" form={PersonalTorrentConfiguration}
+        status={configuration.connections?.personalProwlarr?.status ?? 'Unconfigured'} configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <ProviderPanel title="AudiobookDB" form={AudiobookDbConfiguration}
+        status={configuration.settings.audiobookDbAgreementConfirmed === 'true' ? 'Enabled' : 'Off'} configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <ProviderPanel title="Audnexus" form={AudnexusConfiguration}
+        status={configuration.settings.audnexusEnabled === 'true' ? 'Enabled' : 'Off'} configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <ProviderPanel title="Google Books" form={GoogleBooksConfiguration}
+        status={configuration.secretsConfigured.googleBooksApiKey ? 'Configured' : 'No API key'} configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <ProviderPanel title="Hardcover" form={HardcoverConfiguration}
+        status={configuration.settings.hardcoverEnabled === 'true' ? 'Enabled' : 'Off'} configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <ProviderPanel title="LibriVox" form={LibrivoxConfiguration}
+        status={configuration.settings.librivoxEnabled === 'true' ? 'Enabled' : 'Off'} configuration={configuration} onSaved={setConfiguration} />}
+      {configuration && <ProviderPanel title="SABnzbd" form={SabnzbdConfiguration}
+        status={configuration.connections?.sabnzbd?.status ?? 'Unconfigured'} configuration={configuration} onSaved={setConfiguration} />}
       </div>
       {configuration && section === 'passage' && <PassageSyncConfiguration configuration={configuration} onSaved={setConfiguration} />}
       <div hidden={section !== 'installation'} className="space-y-6">

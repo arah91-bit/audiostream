@@ -75,12 +75,18 @@ export function registerProgressRoutes(
     { preHandler: requireAuth },
     (request, reply) => {
       const {
-        currentTime = 0,
+        currentTime,
         duration = 0,
         progress,
         isFinished,
         changedAt,
       } = request.body ?? {};
+      if (typeof currentTime !== 'number' || !Number.isFinite(currentTime) || currentTime < 0 ||
+          !Number.isFinite(duration) || duration < 0 ||
+          (progress !== undefined && (!Number.isFinite(progress) || progress < 0 || progress > 1)) ||
+          (isFinished !== undefined && typeof isFinished !== 'boolean')) {
+        return reply.code(400).send({ error: 'Invalid playback values' });
+      }
       const computedProgress =
         typeof progress === 'number'
           ? progress

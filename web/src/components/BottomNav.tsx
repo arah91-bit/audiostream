@@ -1,4 +1,5 @@
 import {
+  Bookmark,
   Compass,
   Headphones,
   Home,
@@ -10,8 +11,6 @@ export type NavTab = 'home' | 'browse' | 'saved' | 'settings';
 interface BottomNavProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  hasSession: boolean;
-  persistentPlayerTab?: boolean;
   expanded?: boolean;
   onOpenNowPlaying: () => void;
 }
@@ -19,8 +18,6 @@ interface BottomNavProps {
 export function BottomNav({
   activeTab,
   onSelectTab,
-  hasSession,
-  persistentPlayerTab = false,
   expanded = false,
   onOpenNowPlaying,
 }: BottomNavProps) {
@@ -29,7 +26,7 @@ export function BottomNav({
       aria-label="Primary"
       className={`${expanded ? 'relative shrink-0 z-10' : 'fixed bottom-0 inset-x-0 z-30'} pb-[env(safe-area-inset-bottom)] border-t border-[var(--border-subtle)] bg-[var(--bg-nav)] backdrop-blur-xl`}
     >
-      <div className={`mx-auto grid h-16 max-w-lg items-center px-2 ${hasSession && !persistentPlayerTab ? 'grid-cols-3' : 'grid-cols-4'}`}>
+      <div className="mx-auto grid h-[64px] max-w-lg grid-cols-5 items-center px-1">
         <NavButton
           label="Home"
           active={!expanded && activeTab === 'home'}
@@ -42,17 +39,21 @@ export function BottomNav({
           onClick={() => onSelectTab('browse')}
           icon={<Compass className="size-5" />}
         />
-        {(!hasSession || persistentPlayerTab) && (
-          <NavButton
-            label="Now Playing"
-            active={expanded}
-            onClick={onOpenNowPlaying}
-            icon={<Headphones className="size-5" />}
-          />
-        )}
+        <NavButton
+          label="Now Playing"
+          active={expanded}
+          onClick={onOpenNowPlaying}
+          icon={<Headphones className="size-5" />}
+        />
+        <NavButton
+          label="Saved"
+          active={!expanded && activeTab === 'saved'}
+          onClick={() => onSelectTab('saved')}
+          icon={<Bookmark className="size-5" />}
+        />
         <NavButton
           label="Settings"
-          active={!expanded && (activeTab === 'settings' || activeTab === 'saved')}
+          active={!expanded && activeTab === 'settings'}
           onClick={() => onSelectTab('settings')}
           icon={<Settings className="size-5" />}
         />
@@ -84,7 +85,7 @@ function NavButton({
       }`}
     >
       {icon}
-      <span className="text-[11px] leading-none">{label}</span>
+      <span className="text-[12px] leading-[14px] text-center">{label}</span>
     </button>
   );
 }

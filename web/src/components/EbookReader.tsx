@@ -387,7 +387,7 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
               onClick={() => turn(-1)}><ChevronLeft /></button>
             {returnWord !== null && <button type="button" className="reader-return" aria-label="Return to previous place"
               onClick={() => { goTo(returnWord, false); setReturnWord(null); }}><Undo2 /> Return</button>}
-            <button type="button" className="reader-contents" aria-label={pdf ? 'Pages' : 'Contents'}
+            <button type="button" className="reader-contents" aria-label={pdf ? `Page ${page.number} of ${page.total}, ${progress}%, Pages` : `${sections[displayChapter].title}, ${progress}%, Contents`}
               onClick={() => openPanel(pdf ? 'Pages' : 'Contents')}>
               <List /><span>{pdf ? `Page ${page.number} of ${page.total}` : sections[displayChapter].title}</span>
               <small>{progress}%</small>

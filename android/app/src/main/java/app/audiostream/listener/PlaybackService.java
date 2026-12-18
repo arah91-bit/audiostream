@@ -89,6 +89,7 @@ public final class PlaybackService extends Service {
     private Bitmap artwork;
     private boolean online;
     private boolean local;
+    private TrackSource currentStream;
     private int opening;
     private boolean loading;
     private String error;
@@ -158,6 +159,7 @@ public final class PlaybackService extends Service {
     boolean ready() { return ready; }
     boolean wantsPlayback() { return playWhenReady; }
     boolean isPlaying() { return playing; }
+    boolean isUsingDownload() { return local || (currentStream != null && currentStream.isUsingDownload()); }
     boolean isFinished() { return finished; }
     String item() { return item; }
 
@@ -415,7 +417,10 @@ public final class PlaybackService extends Service {
             current.setAudioAttributes(AUDIO);
             current.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
             if (local) current.setDataSource(account.track(item, trackIndex).getAbsolutePath());
-            else current.setDataSource(account.stream(item, session, trackIndex));
+            else {
+                currentStream = account.stream(item, session, trackIndex);
+                current.setDataSource(currentStream);
+            }
             long relative = Math.max(0, Math.round((position - trackOffset) * 1000));
             current.setOnPreparedListener(prepared -> {
                 if (player != prepared) return;
@@ -556,6 +561,7 @@ public final class PlaybackService extends Service {
         playing = false;
         MediaPlayer previous = player;
         player = null;
+        currentStream = null;
         if (previous != null) previous.release();
     }
 

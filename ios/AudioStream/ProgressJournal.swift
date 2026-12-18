@@ -3,6 +3,8 @@ import CoreFoundation
 
 @MainActor
 final class ProgressJournal {
+    private struct UnavailableItem: Error {}
+
     private struct Change: Codable {
         let item: String
         let session: String
@@ -117,7 +119,9 @@ final class ProgressJournal {
         let task = Task {
             defer { flushTask = nil }
             do {
-                while let change = state.changes.min(by: { $0.changedAt < $1.changedAt }) {
+                var unavailable = Set<String>()
+                while let change = state.changes.lazy.filter({ !unavailable.contains($0.item) })
+                    .min(by: { $0.changedAt < $1.changedAt }) {
                     if state.pending[change.item]?.changedAt == change.changedAt {
                         var next = state
                         next.pending.removeValue(forKey: change.item)
@@ -125,7 +129,14 @@ final class ProgressJournal {
                         guard persist(next) else { return }
                         state = next
                     }
-                    let result = try await upload(change)
+                    let result: [String: Any]
+                    do {
+                        result = try await upload(change)
+                    } catch is UnavailableItem {
+                        // Retry this book next time without blocking other books on this pass.
+                        unavailable.insert(change.item)
+                        continue
+                    }
                     try Task.checkCancellation()
                     guard let position = result["position"] as? [String: Any],
                           let time = position["currentTime"] as? Double, time.isFinite,
@@ -173,6 +184,8 @@ final class ProgressJournal {
             (data, response) = try await client.data("POST", fallback,
                 body: JSONSerialization.data(withJSONObject: body), listener: listener)
         }
+        // The progress API also returns 502 when a library item has disappeared.
+        if [403, 404, 410, 502].contains(response.statusCode) { throw UnavailableItem() }
         guard (200..<300).contains(response.statusCode) else {
             throw ListenerError("Could not sync listening progress")
         }

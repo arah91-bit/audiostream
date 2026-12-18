@@ -23,6 +23,9 @@ interface SettingsViewProps {
   user: AuthUser;
   preferences: UserPreferences;
   syncing: boolean;
+  lastSyncedAt?: number;
+  syncFailed?: boolean;
+  needsSignIn?: boolean;
   downloads?: OfflineDownloadRecord[];
   storageUsage?: {
     totalBytes: number;
@@ -34,7 +37,6 @@ interface SettingsViewProps {
   onSyncNow: () => void;
   onRemoveDownload?: (libraryItemId: string) => void;
   onLogout: () => void;
-  onOpenSaved: () => void;
   playbackReport?: Parameters<typeof ReportProblem>[0];
 }
 
@@ -46,6 +48,9 @@ export function SettingsView({
   user,
   preferences,
   syncing,
+  lastSyncedAt,
+  syncFailed,
+  needsSignIn,
   downloads = [],
   storageUsage,
   isOnline = true,
@@ -54,7 +59,6 @@ export function SettingsView({
   onSyncNow,
   onRemoveDownload,
   onLogout,
-  onOpenSaved,
   playbackReport,
 }: SettingsViewProps) {
   return (
@@ -65,15 +69,11 @@ export function SettingsView({
         </h1>
       </div>
 
-      <button type="button" onClick={onOpenSaved}
-        className="w-full min-h-12 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-left text-sm font-semibold">
-        Saved
-      </button>
 
       {/* Profile Card */}
-      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-11 h-11 rounded-full bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-[1_1_9rem] items-center gap-3 min-w-0 [overflow-wrap:anywhere]">
+          <div className="size-[44px] rounded-full bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
             <User className="w-5 h-5 text-[var(--accent)]" />
           </div>
           <div className="min-w-0">
@@ -88,7 +88,7 @@ export function SettingsView({
         <button
           type="button"
           onClick={onLogout}
-          className="px-3 py-2 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer shrink-0"
+          className="min-h-12 px-3 py-2 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer shrink-0"
         >
           <LogOut className="w-3.5 h-3.5" />
           Sign out
@@ -106,7 +106,7 @@ export function SettingsView({
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5" role="group" aria-label="Theme">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(6.5rem,100%),1fr))] gap-2.5" role="group" aria-label="Theme">
           {(['dark', 'light'] as ThemeMode[]).map((mode) => {
             const active = preferences.theme === mode;
             return (
@@ -115,19 +115,19 @@ export function SettingsView({
                 type="button"
                 aria-pressed={active}
                 onClick={() => onUpdatePreferences({ theme: mode })}
-                className={`rounded-xl px-4 py-3 text-sm font-semibold flex items-center justify-center gap-2 border cursor-pointer transition ${
+                className={`min-h-12 rounded-xl px-2 py-2 text-sm font-semibold flex flex-wrap items-center justify-center gap-1 border cursor-pointer transition ${
                   active
                     ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent'
                     : 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
                 }`}
               >
                 {mode === 'dark' ? (
-                  <Moon className="w-4 h-4" />
+                  <Moon className="size-4 shrink-0" aria-hidden="true" />
                 ) : (
-                  <Sun className="w-4 h-4" />
+                  <Sun className="size-4 shrink-0" aria-hidden="true" />
                 )}
                 <span>{mode === 'dark' ? 'Dark' : 'Light'}</span>
-                {active && <Check className="w-4 h-4" />}
+                {active && <Check className="size-4 shrink-0" aria-hidden="true" />}
               </button>
             );
           })}
@@ -146,10 +146,10 @@ export function SettingsView({
         </div>
 
         <div className="space-y-2">
-          <label className="block text-xs font-medium text-[var(--text-secondary)]">
+          <p className="block text-sm font-medium text-[var(--text-secondary)]">
             Default Playback Speed
-          </label>
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+          </p>
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(4.75rem,100%),1fr))] gap-2" role="group" aria-label="Default Playback Speed">
             {SPEED_OPTIONS.map((spd) => {
               const active = preferences.defaultSpeed === spd;
               return (
@@ -158,13 +158,14 @@ export function SettingsView({
                   type="button"
                   aria-pressed={active}
                   onClick={() => onUpdatePreferences({ defaultSpeed: spd })}
-                  className={`rounded-xl py-2 text-xs font-semibold border cursor-pointer ${
+                  className={`min-h-12 rounded-xl px-1 py-2 text-sm font-semibold border cursor-pointer flex flex-wrap items-center justify-center gap-1 ${
                     active
                       ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent'
                       : 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
                   }`}
                 >
-                  {spd}x
+                  {active && <Check className="size-4" aria-hidden="true" />}
+                  <span>{spd}x</span>
                 </button>
               );
             })}
@@ -173,11 +174,11 @@ export function SettingsView({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-2">
-            <label className="block text-xs font-medium text-[var(--text-secondary)]">
+            <p className="block text-sm font-medium text-[var(--text-secondary)]">
               Skip Back Interval
-            </label>
+            </p>
             <div
-              className="grid grid-cols-4 gap-1.5"
+              className="grid grid-cols-[repeat(auto-fit,minmax(min(3.5rem,100%),1fr))] gap-1.5"
               role="group"
               aria-label="Skip Back Interval"
             >
@@ -189,13 +190,14 @@ export function SettingsView({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onUpdatePreferences({ skipBackSeconds: sec })}
-                    className={`rounded-xl py-2 text-xs font-semibold border cursor-pointer ${
+                    className={`min-h-12 rounded-xl px-1 py-2 text-sm font-semibold border cursor-pointer flex flex-wrap items-center justify-center gap-1 ${
                       active
                         ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent'
                         : 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
                     }`}
                   >
-                    {sec}s
+                    {active && <Check className="size-4" aria-hidden="true" />}
+                    <span>{sec}s</span>
                   </button>
                 );
               })}
@@ -203,11 +205,11 @@ export function SettingsView({
           </div>
 
           <div className="space-y-2">
-            <label className="block text-xs font-medium text-[var(--text-secondary)]">
+            <p className="block text-sm font-medium text-[var(--text-secondary)]">
               Skip Forward Interval
-            </label>
+            </p>
             <div
-              className="grid grid-cols-4 gap-1.5"
+              className="grid grid-cols-[repeat(auto-fit,minmax(min(3.5rem,100%),1fr))] gap-1.5"
               role="group"
               aria-label="Skip Forward Interval"
             >
@@ -221,13 +223,14 @@ export function SettingsView({
                     onClick={() =>
                       onUpdatePreferences({ skipForwardSeconds: sec })
                     }
-                    className={`rounded-xl py-2 text-xs font-semibold border cursor-pointer ${
+                    className={`min-h-12 rounded-xl px-1 py-2 text-sm font-semibold border cursor-pointer flex flex-wrap items-center justify-center gap-1 ${
                       active
                         ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent'
                         : 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)]'
                     }`}
                   >
-                    {sec}s
+                    {active && <Check className="size-4" aria-hidden="true" />}
+                    <span>{sec}s</span>
                   </button>
                 );
               })}
@@ -265,10 +268,10 @@ export function SettingsView({
             {downloads.map((dl) => (
               <div
                 key={`settings-dl-${dl.libraryItemId}`}
-                className="flex items-center justify-between gap-3 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-3 py-2"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] px-3 py-2"
               >
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                <div className="min-w-0 flex-[1_1_7rem]">
+                  <p className="text-xs font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]">
                     {dl.book.title}
                   </p>
                   <p className="text-[11px] text-[var(--text-secondary)]">
@@ -280,7 +283,7 @@ export function SettingsView({
                     type="button"
                     onClick={() => onRemoveDownload(dl.libraryItemId)}
                     aria-label={`Remove ${dl.book.title} download`}
-                    className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-red-400 hover:bg-red-500/10 flex items-center gap-1 cursor-pointer shrink-0"
+                    className="min-h-12 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-red-400 hover:bg-red-500/10 flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     Remove
@@ -293,9 +296,9 @@ export function SettingsView({
       </section>
 
       {/* Profile Sync */}
-      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 flex items-center justify-between gap-3">
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)] flex flex-wrap items-center gap-1.5">
             Profile Sync
             {!isOnline && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-semibold text-amber-400">
@@ -304,22 +307,27 @@ export function SettingsView({
               </span>
             )}
           </h2>
-          <p className="text-xs text-[var(--text-secondary)]">
-            {pendingSyncCount > 0
-              ? `${pendingSyncCount} pending ${pendingSyncCount === 1 ? 'change' : 'changes'} queued for reconnect`
-              : preferences.updatedAt > 0
-                ? `Last synced ${new Date(preferences.updatedAt).toLocaleTimeString()}`
-                : 'Using default preferences'}
-          </p>
+          <div role="status" className="space-y-1 text-sm text-[var(--text-secondary)]">
+            <p>{lastSyncedAt
+              ? 'Last synced ' + new Date(lastSyncedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+              : 'No completed sync on this device yet.'}</p>
+            {pendingSyncCount > 0 && (
+              <p>{pendingSyncCount} pending {pendingSyncCount === 1 ? 'change' : 'changes'}</p>
+            )}
+            {needsSignIn ? <p>Sign in to resume syncing.</p>
+              : !isOnline ? <p>Changes will sync when you reconnect.</p>
+              : syncFailed && !syncing ? <p>Sync failed. Try again when the server is available.</p>
+              : null}
+          </div>
         </div>
         <button
           type="button"
           onClick={onSyncNow}
-          disabled={syncing}
-          className="px-3.5 py-2 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          disabled={syncing || !isOnline || needsSignIn}
+          className="min-h-12 px-3.5 py-2 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-          Sync Now
+          {syncing ? 'Syncing…' : 'Sync Now'}
         </button>
       </section>
     </div>

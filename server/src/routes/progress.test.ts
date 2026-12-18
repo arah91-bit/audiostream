@@ -125,6 +125,27 @@ describe('progress proxy routes (app.inject + stubbed AbsClient)', () => {
     }
   });
 
+  it('does not turn missing or invalid progress into a position reset', async () => {
+    const config = makeTestConfig();
+    const abs = { updateProgress: vi.fn(), syncSession: vi.fn() };
+    const app = await buildApp({ config, db: openDatabase(':memory:'), abs: abs as unknown as AbsClient });
+    apps.push(app);
+    const headers = { cookie: authCookie(config) };
+    for (const url of ['/api/items/item-1/progress', '/api/player/session/session-1/sync']) {
+      for (const payload of [{}, { currentTime: -1 }, { currentTime: '3' }, { currentTime: 1, duration: -5 }]) {
+        expect((await app.inject({ method: 'POST', url, headers, payload })).statusCode).toBe(400);
+      }
+    }
+    for (const payload of [{ progress: 2 }, { isFinished: 'false' }]) {
+      const response = await app.inject({
+        method: 'POST', url: '/api/items/item-1/progress', headers, payload: { currentTime: 1, ...payload },
+      });
+      expect(response.statusCode).toBe(400);
+    }
+    expect(abs.updateProgress).not.toHaveBeenCalled();
+    expect(abs.syncSession).not.toHaveBeenCalled();
+  });
+
   it('requires authentication for progress endpoints', async () => {
     const config = makeTestConfig();
     const absStub = {

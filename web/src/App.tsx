@@ -1,3 +1,5 @@
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { formatBytes as downloadSize } from './offline/downloadManager';
 import { localReading, offlineProjection, queueReading, rememberPassage, uploadReading } from './offline/readingSync';
 import { EbookReader } from './components/EbookReader';
 import { isWorkRecording } from '@audiostream/shared';
@@ -36,6 +38,7 @@ import {
   OfflineDownloadRecord,
   PlaybackSession,
   PlayQueueItem,
+  PlayQueueState,
   SavedBook,
   UserPreferences,
   UserPreferencesPatch,
@@ -47,6 +50,8 @@ import { CatalogCollectionView } from './components/CatalogCollectionView';
 import { BottomNav, type NavTab } from './components/BottomNav';
 import { BrowseView } from './components/BrowseView';
 import { CatalogCard } from './components/CatalogCard';
+import { ShelfStrip } from './components/ShelfStrip';
+import { searchWarning } from './searchWarning';
 import { LoginView } from './components/LoginView';
 import { SavedView } from './components/SavedView';
 import { SettingsView } from './components/SettingsView';
@@ -197,6 +202,10 @@ async function restoreAndroidDownloads(user: AuthUser) {
   }
 }
 
+// Wi-Fi can remain connected while the server is unreachable. Only bound
+// requests that can fall back to a known listener or a completed download.
+const offlineFallbackDelayMs = 2_500;
+
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -218,11 +227,13 @@ export function App() {
         setAuthChecked(true);
         return;
       }
-      const cachedListener = getLastKnownUser();
+      const cachedListener = getLastKnownUser() ?? readAndroidIdentity();
       let listener: AuthUser | null;
       let expired = false;
       try {
-        listener = (await api.me()).user;
+        listener = navigator.onLine === false
+          ? readAndroidIdentity() ?? cachedListener
+          : (await api.me(cachedListener ? AbortSignal.timeout(offlineFallbackDelayMs) : undefined)).user;
       } catch (err) {
         listener = cachedListener ?? readAndroidIdentity();
         expired = err instanceof ApiError && err.status === 401;
@@ -334,6 +345,8 @@ function ListenerApp({
   );
   const [googleBooks, setGoogleBooks] = useState<Record<string, GoogleBooksMetadata>>({});
   const [searching, setSearching] = useState(false);
+  const [searchIssue, setSearchIssue] = useState<string | null>(null);
+  const [searchAttempt, setSearchAttempt] = useState(0);
   const [searchHasMore, setSearchHasMore] = useState(false);
   const [searchNextOffset, setSearchNextOffset] = useState(0);
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
@@ -389,6 +402,8 @@ function ListenerApp({
   const readerAvailable = webReaderEnabled && (!nativeListener || (isOnline && !needsSignIn));
   const downloadedBooks = downloads.flatMap(d => d.ebooks?.map(e => e.item) ?? []);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => readOfflineSnapshot(user.id).lastSyncedAt);
+  const [syncFailed, setSyncFailed] = useState(false);
   const [catalogView, setCatalogView] = useState<{
     type: CatalogCollectionType;
     name: string;
@@ -443,6 +458,9 @@ function ListenerApp({
     hasBook: false,
     expanded: false,
   });
+  const queueVersion = useRef(0);
+  type QueueWriteResult = 'saved' | 'queued' | 'rejected';
+  const queueWrite = useRef<Promise<QueueWriteResult> | null>(null);
   const queueRef = useRef<PlayQueueItem[]>(queue);
   queueRef.current = queue;
   const savedItemsRef = useRef<SavedBook[]>(savedItems);
@@ -494,6 +512,7 @@ function ListenerApp({
     if (needsSignIn) return;
     setSyncingPrefs(true);
     try {
+      const version = queueVersion.current;
       const reconciled = await flushOfflineSync({
         userId: user.id,
         preferences,
@@ -505,16 +524,16 @@ function ListenerApp({
         saved: savedItems,
         applyPosition: applyReconciledPosition,
       });
+      setLastSyncedAt(reconciled.syncedAt);
+      setSyncFailed(false);
       setPreferences(reconciled.preferences);
       applyTheme(reconciled.preferences.theme);
-      setQueue(reconciled.queue.items);
-      setQueueOverridden(reconciled.queue.overridden);
-      setQueueUpdatedAt(reconciled.queue.updatedAt);
+      applyQueue(reconciled.queue, version);
       setSavedItems(withoutDismissedGrabs(reconciled.saved));
       setPendingSyncCount(readOfflineMutations(user.id).length);
       await refreshHome();
     } catch {
-      // Will retry on next reconnect or manual sync
+      setSyncFailed(true);
     } finally {
       setSyncingPrefs(false);
     }
@@ -583,6 +602,7 @@ function ListenerApp({
     }
 
     setLoadingHome(true);
+    const version = queueVersion.current;
     let pendingSync = Promise.resolve();
     if (pending.length > 0) {
       pendingSync = flushOfflineSync({
@@ -593,17 +613,17 @@ function ListenerApp({
         applyPosition: applyReconciledPosition,
       })
         .then((reconciled) => {
+          setLastSyncedAt(reconciled.syncedAt);
+          setSyncFailed(false);
           setPreferences(reconciled.preferences);
           applyTheme(reconciled.preferences.theme);
-          setQueue(reconciled.queue.items);
-          setQueueOverridden(reconciled.queue.overridden);
-          setQueueUpdatedAt(reconciled.queue.updatedAt);
+          applyQueue(reconciled.queue, version);
           const items = withoutDismissedGrabs(reconciled.saved);
           setSavedItems(items);
           resumePendingSavedGrab(items);
           setPendingSyncCount(readOfflineMutations(user.id).length);
         })
-        .catch(() => {});
+        .catch(() => setSyncFailed(true));
     } else {
       void loadPreferencesFromServer();
       api
@@ -617,9 +637,7 @@ function ListenerApp({
       api
         .getQueue()
         .then((res) => {
-          setQueue(res.items ?? []);
-          setQueueOverridden(Boolean(res.overridden));
-          setQueueUpdatedAt(res.updatedAt ?? 0);
+          applyQueue(res, version);
         })
         .catch(() => {});
     }
@@ -739,6 +757,7 @@ function ListenerApp({
 
   useEffect(() => {
     const reqId = ++searchRequestIdRef.current;
+    setSearchIssue(null);
     let cancelled = false;
     const trimmed = query.trim();
     const isSortOnlyChange =
@@ -763,7 +782,7 @@ function ListenerApp({
         let preview: CatalogBook[] = [];
         let combinedSucceeded = false;
         const isCurrent = () => !cancelled && searchRequestIdRef.current === reqId;
-        api.search(trimmed, 0, browseSort, 'library')
+        const libraryPreview = api.search(trimmed, 0, browseSort, 'library')
           .then((res) => {
             if (!isCurrent() || combinedSucceeded) return;
             preview = res.items;
@@ -777,6 +796,7 @@ function ListenerApp({
             if (!isCurrent()) return;
             combinedSucceeded = true;
             setGoogleBooks(res.googleBooks ?? {});
+            setSearchIssue(searchWarning(res));
             setSearchResults(res.items);
             setBookDetail((detail) => {
               if (!detail || detail.queuedEdition || !preview.some((book) => book.id === detail.book.id)) {
@@ -794,8 +814,11 @@ function ListenerApp({
             setSearchNextOffset(res.nextOffset ?? res.items.length);
             setSearching(false);
           })
-          .catch(() => {
+          .catch(async () => {
+            // A fast gateway failure can arrive before the library preview.
+            await libraryPreview;
             if (!isCurrent()) return;
+            setSearchIssue(preview.length ? 'Catalog unavailable. Showing library matches only.' : 'Search is unavailable. Try again.');
             setSearchResults(preview);
             setSearchHasMore(false);
             setSearchNextOffset(0);
@@ -808,7 +831,7 @@ function ListenerApp({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, browseSort]);
+  }, [query, browseSort, searchAttempt]);
 
   const handleLoadMoreSearch = useCallback(() => {
     const trimmed = query.trim();
@@ -822,12 +845,18 @@ function ListenerApp({
       .search(trimmed, offset, browseSort)
       .then((res) => {
         if (searchRequestIdRef.current !== reqId) return;
+        const warning = searchWarning(res);
+        if (warning) setSearchIssue(warning);
         setSearchResults((prev) => appendUniqueBooks(prev, res.items));
         if (res.googleBooks) setGoogleBooks((prev) => ({ ...prev, ...res.googleBooks }));
         setSearchHasMore(Boolean(res.hasMore));
         setSearchNextOffset(res.nextOffset ?? offset + res.items.length);
       })
-      .catch(() => {})
+      .catch(() => {
+        if (searchRequestIdRef.current !== reqId) return;
+        setSearchIssue('Could not load more matches. Retry to refresh the search.');
+        setSearchHasMore(false);
+      })
       .finally(() => {
         if (searchRequestIdRef.current === reqId) {
           setLoadingMoreSearch(false);
@@ -935,8 +964,13 @@ function ListenerApp({
   }, []);
 
   useEffect(() => {
+    const dismissOverlay = () => playerExpandedRef.current
+      ? playerControls.current?.dismissSheet()
+      : readerControls.current?.dismiss();
     const goBack = () => {
-      if (nativeListener && readerControls.current?.dismiss()) return true;
+      const cancel = document.querySelector<HTMLButtonElement>('dialog[data-confirmation][open] [data-cancel]');
+      if (cancel) { cancel.click(); return true; }
+      if (nativeListener && dismissOverlay()) return true;
       cancelGrabAutoplay();
       if (selectedBookRef.current) {
         setSelectedBook(null);
@@ -953,8 +987,6 @@ function ListenerApp({
         activeCategoryRef.current
       ) {
         setActiveCategory(null);
-      } else if (activeTabRef.current === 'saved') {
-        setActiveTab('settings');
       } else if (activeTabRef.current !== 'home') {
         setActiveTab('home');
       } else {
@@ -963,8 +995,8 @@ function ListenerApp({
       return true;
     };
     const handlePopState = () => {
-      if (readerControls.current?.dismiss()) {
-        // Stay at the reader's history depth until its overlays are dismissed.
+      if (dismissOverlay()) {
+        // Keep the current screen in history until its overlays are dismissed.
         window.history.pushState({ audiostreamNav: true }, '');
         return;
       }
@@ -1111,10 +1143,7 @@ function ListenerApp({
         addedAt: now + i,
         source: 'series',
       }));
-      setQueue(nextQueue);
-      const savedState = await api.replaceQueue(nextQueue, false);
-      setQueue(savedState.items);
-      setQueueOverridden(savedState.overridden);
+      await changeQueue(nextQueue, false, () => api.replaceQueue(nextQueue, false));
     } catch {
       // Ignore transient series fetch failure
     }
@@ -1226,6 +1255,7 @@ function ListenerApp({
       return false;
     }
 
+    let startSignal: AbortSignal | undefined;
     try {
       if (!nativeListener) {
         const closing = closeWebPlayback();
@@ -1241,7 +1271,8 @@ function ListenerApp({
       const resolveStart = !nativeListener && webReaderEnabled && options?.resumeTime === undefined && !options?.acquisition;
       const imports = resolveStart && !pairedEbook(itemId)
         ? api.ebooks(AbortSignal.timeout(2500)).catch(() => null) : null;
-      const res = await api.startPlay(itemId, supportedMimeTypes, Boolean(options?.acquisition));
+      if (offlineSession) startSignal = AbortSignal.timeout(offlineFallbackDelayMs);
+      const res = await api.startPlay(itemId, supportedMimeTypes, Boolean(options?.acquisition), startSignal);
       if (isCurrent() && resolveStart) {
         const refreshed = await imports;
         const items = Array.isArray(refreshed?.items) ? refreshed.items : ebooks;
@@ -1267,11 +1298,10 @@ function ListenerApp({
       return true;
     } catch (err) {
       if (!isCurrent()) return;
-      if (user && (nativeListener || isOfflineOrNetworkError(err))) {
-        if (offlineSession) {
-          launchSession(offlineSession);
-          return true;
-        }
+      if (offlineSession && (nativeListener || isOfflineOrNetworkError(err) ||
+          (err instanceof ApiError ? err.status >= 500 : startSignal?.aborted))) {
+        launchSession(offlineSession);
+        return true;
       }
       console.error('Failed to start playback:', err);
       return false;
@@ -1307,10 +1337,68 @@ function ListenerApp({
     }
   }
 
-  function queueOfflineReplace(nextItems: PlayQueueItem[], overridden: boolean) {
-    const now = Date.now();
-    setQueueUpdatedAt(now);
-    if (!user) return;
+  function applyQueue(state: PlayQueueState, version: number) {
+    if (queueVersion.current !== version || queueWrite.current) return;
+    setQueue(state.items ?? []);
+    setQueueOverridden(Boolean(state.overridden));
+    setQueueUpdatedAt(state.updatedAt ?? 0);
+  }
+
+  // Serialize requests so a slow edit cannot undo a subsequent reorder or
+  // clear. A later edit includes any earlier changes that have yet to sync.
+  async function changeQueue(next: PlayQueueItem[], overridden: boolean, write: () => Promise<PlayQueueState>) {
+    const previous = queueWrite.current;
+    const version = ++queueVersion.current;
+    const before = { items: queueRef.current, overridden: queueOverriddenRef.current, updatedAt: queueUpdatedAt };
+    const timestamp = Math.max(Date.now(), queueUpdatedAt + 1);
+    setQueue(next);
+    setQueueOverridden(overridden);
+    setQueueUpdatedAt(timestamp);
+
+    async function persist(): Promise<QueueWriteResult> {
+      if (previous) await previous;
+      if (version !== queueVersion.current || wasExplicitlySignedOut() ||
+          (getLastKnownUser()?.id ?? user.id) !== user.id) return 'rejected';
+      if (needsSignIn || !navigator.onLine) {
+        queueOfflineReplace(next, overridden, timestamp);
+        return 'queued';
+      }
+      try {
+        const pending = readOfflineMutations(user.id).some(change => change.type === 'queue_replace');
+        const state = await (previous || pending ? api.replaceQueue(next, overridden) : write());
+        if (version !== queueVersion.current) return 'rejected';
+        setQueue(state.items);
+        setQueueOverridden(state.overridden);
+        setQueueUpdatedAt(state.updatedAt);
+        return 'saved';
+      } catch (error) {
+        if (version !== queueVersion.current) return 'rejected';
+        const retryable = error instanceof ApiError
+          ? error.status === 401 || error.status >= 500
+          : isOfflineOrNetworkError(error);
+        if (retryable) {
+          queueOfflineReplace(next, overridden, timestamp);
+          return 'queued';
+        }
+        setQueue(before.items);
+        setQueueOverridden(before.overridden);
+        setQueueUpdatedAt(before.updatedAt);
+        return 'rejected';
+      }
+    }
+    const request = persist();
+    queueWrite.current = request;
+    try {
+      return await request;
+    } finally {
+      if (queueWrite.current === request) {
+        queueWrite.current = null;
+        queueVersion.current++;
+      }
+    }
+  }
+
+  function queueOfflineReplace(nextItems: PlayQueueItem[], overridden: boolean, now: number) {
     const next = enqueueOfflineMutation(user.id, {
       id: `queue-${now}`,
       type: 'queue_replace',
@@ -1323,90 +1411,30 @@ function ListenerApp({
 
   async function handleAddToQueue(book: CatalogBook, edition: Edition) {
     const alreadyInQueue = queueRef.current.some((q) => q.book.id === book.id);
-    setQueueOverridden(true);
     const nextQueue = alreadyInQueue
       ? queueRef.current
       : [
           ...queueRef.current,
           { book, edition, addedAt: Date.now(), source: 'manual' as const },
         ];
-    if (!alreadyInQueue) {
-      setQueue(nextQueue);
-    }
+    const result = await changeQueue(nextQueue, true, () => api.addToQueue(book, edition, 'manual'));
+    if (result === 'rejected') return;
     setNotice('Added to Play Queue.');
     setTimeout(() => setNotice(null), 2000);
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      queueOfflineReplace(nextQueue, true);
-      return;
-    }
-    try {
-      const state = await api.addToQueue(book, edition, 'manual');
-      setQueue(state.items);
-      setQueueOverridden(state.overridden);
-      setQueueUpdatedAt(state.updatedAt);
-    } catch (err) {
-      if (isOfflineOrNetworkError(err)) {
-        queueOfflineReplace(nextQueue, true);
-      }
-    }
   }
 
-  async function handleReorderQueue(nextQueue: PlayQueueItem[]) {
-    setQueue(nextQueue);
-    setQueueOverridden(true);
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      queueOfflineReplace(nextQueue, true);
-      return;
-    }
-    try {
-      const state = await api.replaceQueue(nextQueue, true);
-      setQueue(state.items);
-      setQueueOverridden(state.overridden);
-      setQueueUpdatedAt(state.updatedAt);
-    } catch (err) {
-      if (isOfflineOrNetworkError(err)) {
-        queueOfflineReplace(nextQueue, true);
-      }
-    }
+  function handleReorderQueue(nextQueue: PlayQueueItem[]) {
+    return changeQueue(nextQueue, true, () => api.replaceQueue(nextQueue, true));
   }
 
-  async function handleRemoveFromQueue(bookId: string) {
-    const nextQueue = queueRef.current.filter((item) => item.book.id !== bookId);
-    setQueue(nextQueue);
-    setQueueOverridden(true);
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      queueOfflineReplace(nextQueue, true);
-      return;
-    }
-    try {
-      const state = await api.removeFromQueue(bookId, false);
-      setQueue(state.items);
-      setQueueOverridden(state.overridden);
-      setQueueUpdatedAt(state.updatedAt);
-    } catch (err) {
-      if (isOfflineOrNetworkError(err)) {
-        queueOfflineReplace(nextQueue, true);
-      }
-    }
+  function handleRemoveFromQueue(bookId: string, advance = false) {
+    const next = queueRef.current.filter((item) => item.book.id !== bookId);
+    if (next.length === queueRef.current.length) return;
+    return changeQueue(next, advance ? queueOverriddenRef.current : true, () => api.removeFromQueue(bookId, advance));
   }
 
-  async function handleClearQueue() {
-    setQueue([]);
-    setQueueOverridden(true);
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      queueOfflineReplace([], true);
-      return;
-    }
-    try {
-      const state = await api.clearQueue();
-      setQueue(state.items);
-      setQueueOverridden(state.overridden);
-      setQueueUpdatedAt(state.updatedAt);
-    } catch (err) {
-      if (isOfflineOrNetworkError(err)) {
-        queueOfflineReplace([], true);
-      }
-    }
+  function handleClearQueue() {
+    return changeQueue([], true, () => api.clearQueue());
   }
 
   function handleSelectQueueItem(item: PlayQueueItem, launcher: HTMLButtonElement) {
@@ -1418,15 +1446,15 @@ function ListenerApp({
     item: PlayQueueItem,
     options?: { expandPlayer?: boolean; libraryItemId?: string; explicitEdition?: boolean }
   ) {
-    setQueue((prev) => prev.filter((q) => q.book.id !== item.book.id));
-    void api.removeFromQueue(item.book.id, true).catch(() => {});
-
     const resolvedId = options?.libraryItemId ?? getEditionLibraryItemId(item.book, item.edition);
+    function advance() {
+      void handleRemoveFromQueue(item.book.id, true);
+    }
     if (resolvedId) {
       void playLibraryItem(resolvedId, item.book, {
         skipAutoSeries: true,
         expandPlayer: options?.expandPlayer,
-      });
+      }).then(opened => { if (opened) advance(); });
       return;
     }
 
@@ -1438,8 +1466,9 @@ function ListenerApp({
         void playLibraryItem(existingGrab.libraryItemId, item.book, {
           skipAutoSeries: true,
           expandPlayer: options?.expandPlayer,
-        });
+        }).then(opened => { if (opened) advance(); });
       } else {
+        advance();
         const intent = beginGrabIntent(item.book, options?.expandPlayer !== false);
         if (intent) setActiveGrab(existingGrab);
         attachGrabEventSource(existingGrab, item.book, {
@@ -1452,6 +1481,7 @@ function ListenerApp({
     }
 
     void handleGrabEdition(item.book.title, item.edition, item.book, {
+      onAccepted: advance,
       playOnReady: options?.expandPlayer !== false,
       background: options?.expandPlayer === false,
       explicitEdition: options?.explicitEdition,
@@ -1707,7 +1737,15 @@ function ListenerApp({
     }
   }
 
-  async function handleRemoveDownload(itemId: string) {
+  const [removingDownload, setRemovingDownload] = useState<string>();
+  const removing = downloads.find(item => item.libraryItemId === removingDownload);
+
+  function handleRemoveDownload(itemId: string) {
+    setRemovingDownload(itemId);
+  }
+
+  async function confirmRemoveDownload(itemId: string) {
+    setRemovingDownload(undefined);
     if (!user) return;
     try {
       const next = await removeDownloadedItem(user.id, itemId);
@@ -1768,7 +1806,7 @@ function ListenerApp({
           item.id === existing.id
             ? {
                 ...item,
-                book: savedBookForGrab(item.book),
+                book: { ...savedBookForGrab(item.book), id: item.id },
                 unstartedGrab: job,
                 bookmarkUpdatedAt:
                   item.bookmarkUpdatedAt ?? (item.isBookmarked ? item.updatedAt : undefined),
@@ -1961,6 +1999,7 @@ function ListenerApp({
     edition: Edition,
     book?: CatalogBook,
     options?: {
+      onAccepted?: () => void;
       playOnReady?: boolean;
       background?: boolean;
       explicitEdition?: boolean;
@@ -1993,6 +2032,7 @@ function ListenerApp({
       const { job, resolvedBook } = await api.startGrab(title, edition.asins, targetBook, source, true, allowFallback);
       const importingBook = resolvedBook ?? targetBook;
       if (resolvedBook) setBookDetail(current => current?.book.id === targetBook.id ? { ...current, book: resolvedBook } : current);
+      if (job.status !== 'failed') options?.onAccepted?.();
       dismissedGrabsRef.current.delete(targetBook.id);
       const waiting = Boolean(intent && grabIntent.current === intent);
       const showProgress = !background && (waiting || (!intent && selectedBookRef.current?.id === targetBook.id));
@@ -2399,9 +2439,13 @@ function ListenerApp({
   return (
     <div
       className="min-h-dvh bg-[var(--bg-app)] text-[var(--text-primary)] transition-colors duration-200"
-      style={{ paddingBottom: `calc(${session ? 148 : 88}px + env(safe-area-inset-bottom))` }}
+      style={{ paddingBottom: `calc(${reading && !session ? 12 : session ? 156 : 88}px + env(safe-area-inset-bottom))` }}
     >
-      <main inert={playerExpanded} className="max-w-5xl mx-auto px-4 pt-[calc(env(safe-area-inset-top)+1rem)] space-y-6">
+      {removing && <ConfirmDialog title="Remove download?" action="Remove file"
+        description={`Remove “${removing.book.title}” (${downloadSize(removing.totalBytes)}) from this device? You’ll need a connection to download it again.`}
+        onCancel={() => setRemovingDownload(undefined)}
+        onConfirm={() => void confirmRemoveDownload(removing.libraryItemId)} />}
+      <main inert={playerExpanded} style={reading ? { '--reader-bottom': session ? '156px' : '12px' } as React.CSSProperties : undefined} className="max-w-5xl mx-auto px-4 pt-[calc(env(safe-area-inset-top)+1rem)] space-y-6">
         {needsSignIn && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] p-3 text-sm">
             <span>You can keep listening to downloads.</span>
@@ -2437,7 +2481,7 @@ function ListenerApp({
           <>
             {activeTab === 'home' && (
           <>
-            <header className="flex items-center justify-between">
+            <header className="listener-header flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] flex items-center justify-center">
                   <Headphones className="w-5 h-5 text-[var(--accent)]" />
@@ -2450,10 +2494,10 @@ function ListenerApp({
               </div>
               <div className="flex items-center gap-2">
                 {!nativeListener && !needsSignIn && isAudiobookshelfAdmin(user.type) && (
-                  <a href="/setup"
+                  <a href="/setup" aria-label="Dashboard"
                     className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
                     <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
-                    Dashboard
+                    <span>Dashboard</span>
                   </a>
                 )}
                 <button
@@ -2495,10 +2539,11 @@ function ListenerApp({
                   { title: 'Listening History', items: home?.listeningHistory ?? [] },
                 ].map(({ title, items }) => items.length > 0 && (
                   <section key={title} aria-label={title}>
-                    <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
-                      {title}
-                    </h2>
-                    <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
+                    <ShelfStrip title={title} heading={
+                      <h2 className="text-lg font-bold text-[var(--text-primary)]">
+                        {title}
+                      </h2>
+                    }>
                       {items.map((item) => (
                         <LibraryCard
                           key={item.id}
@@ -2510,7 +2555,7 @@ function ListenerApp({
                           onSelectSeries={handleSelectSeries}
                         />
                       ))}
-                    </div>
+                    </ShelfStrip>
                   </section>
                 ))}
 
@@ -2557,6 +2602,8 @@ function ListenerApp({
             sort={browseSort}
             onSortChange={setBrowseSort}
             searchResults={searchResults}
+            searchIssue={searchIssue}
+            onRetrySearch={() => setSearchAttempt(attempt => attempt + 1)}
             searching={searching}
             searchHasMore={searchHasMore}
             searchNextOffset={searchNextOffset}
@@ -2580,10 +2627,6 @@ function ListenerApp({
 
         {activeTab === 'saved' && (
           <>
-            <button type="button" onClick={() => handleSelectTab('settings')}
-              className="min-h-11 text-sm font-semibold text-[var(--accent)]">
-              Back to Settings
-            </button>
             <SavedView
               ebooks={readerAvailable ? ebooks : []}
               onRead={(item) => void openEbook(item)}
@@ -2592,6 +2635,7 @@ function ListenerApp({
               items={savedItems}
               queue={queue}
               downloads={downloads}
+              isOnline={isOnline && !needsSignIn}
               onSelectBook={setSelectedBook}
               onPlayLibraryItem={(id, preferDownload) => void playLibraryItem(id, null, { preferDownload })}
               onToggleSave={(b) => void handleToggleSave(b)}
@@ -2617,6 +2661,9 @@ function ListenerApp({
               user={user}
               preferences={preferences}
               syncing={syncingPrefs}
+              lastSyncedAt={lastSyncedAt}
+              syncFailed={syncFailed}
+              needsSignIn={needsSignIn}
               downloads={downloads}
               storageUsage={storageUsage}
               isOnline={isOnline}
@@ -2625,7 +2672,6 @@ function ListenerApp({
               onSyncNow={() => void performReconnectSync()}
               onRemoveDownload={(id) => void handleRemoveDownload(id)}
               onLogout={onLogout}
-              onOpenSaved={() => handleSelectTab('saved')}
               playbackReport={session ? {
                 title: session.title,
                 recording: session.libraryItemId,
@@ -2749,6 +2795,8 @@ function ListenerApp({
         <AudioPlayer
           key={session.sessionId}
           ref={playerControls}
+          pendingSyncCount={pendingSyncCount}
+          isOnline={isOnline && !needsSignIn}
           listenerId={user.id}
           session={session}
           autoPlay={sessionAutoPlay}
@@ -2774,7 +2822,7 @@ function ListenerApp({
           }}
           onAudioStarted={() => settleAcquisitionPlayback(session.sessionId, true)}
           expandedNavigation={!nativeListener && playerExpanded ? (
-            <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} hasSession persistentPlayerTab expanded
+            <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} expanded
               onOpenNowPlaying={handleOpenNowPlaying} />
           ) : undefined}
           onRead={playingEbook ? () => void openEbook(playingEbook, true) : undefined}
@@ -2826,12 +2874,10 @@ function ListenerApp({
         />
       )}
 
-      {!playerExpanded && !readerFullscreen && (
+      {!playerExpanded && !readerFullscreen && !reading && (
         <BottomNav
           activeTab={activeTab}
           onSelectTab={handleSelectTab}
-          hasSession={Boolean(session)}
-          persistentPlayerTab={!nativeListener}
           onOpenNowPlaying={handleOpenNowPlaying}
         />
       )}
@@ -2858,13 +2904,13 @@ function CatalogShelf<Item>({
 }) {
   return (
     <section aria-label={title}>
-      <h2 className="text-lg font-bold text-[var(--text-primary)] mb-3">
-        {title}
-      </h2>
       {!items.length ? (
-        <p className="text-sm text-[var(--text-secondary)]">{emptyMessage}</p>
+        <>
+          <h2 className="mb-3 text-lg font-bold text-[var(--text-primary)]">{title}</h2>
+          <p className="text-sm text-[var(--text-secondary)]">{emptyMessage}</p>
+        </>
       ) : (
-        <div className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2">
+        <ShelfStrip title={title} heading={<h2 className="text-lg font-bold text-[var(--text-primary)]">{title}</h2>}>
           {items.map((item) => {
             const book = getBook(item);
             return (
@@ -2878,7 +2924,7 @@ function CatalogShelf<Item>({
               </div>
             );
           })}
-        </div>
+        </ShelfStrip>
       )}
     </section>
   );
@@ -2921,12 +2967,12 @@ function LibraryCard({
             <span className="listening-title line-clamp-2 text-xl leading-tight sm:text-4xl">{item.title}</span>
           </button>
           {hasKnownAuthor && onSelectAuthor && (
-            <button type="button" onClick={() => onSelectAuthor(item.authorName)} className="block max-w-full truncate py-1 text-left text-sm text-[var(--text-secondary)] hover:underline">
+            <button type="button" onClick={() => onSelectAuthor(item.authorName)} className="catalog-meta block max-w-full truncate py-1 text-left text-sm text-[var(--text-secondary)] hover:underline">
               {item.authorName}
             </button>
           )}
           {primarySeries && onSelectSeries && (
-            <button type="button" onClick={() => onSelectSeries(primarySeries.title)} className="block max-w-full truncate text-left text-xs text-[var(--text-secondary)] hover:underline">
+            <button type="button" onClick={() => onSelectSeries(primarySeries.title)} className="catalog-meta block max-w-full truncate text-left text-xs text-[var(--text-secondary)] hover:underline">
               {primarySeries.title}{primarySeries.seq ? ` #${primarySeries.seq}` : ''}
             </button>
           )}
@@ -2963,7 +3009,7 @@ function LibraryCard({
         <div className="relative aspect-square rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
           <img
             src={item.coverUrl}
-            alt={item.title}
+            alt=""
             loading="lazy"
             className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
           />
@@ -2992,7 +3038,7 @@ function LibraryCard({
             e.stopPropagation();
             onSelectAuthor(item.authorName);
           }}
-          className="block max-w-full text-xs text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline truncate text-left cursor-pointer"
+          className="catalog-meta block max-w-full text-xs text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline truncate text-left cursor-pointer"
         >
           {item.authorName}
         </button>
@@ -3008,7 +3054,7 @@ function LibraryCard({
             e.stopPropagation();
             onSelectSeries?.(primarySeries.title);
           }}
-          className="block max-w-full text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:underline truncate text-left mt-0.5 cursor-pointer"
+          className="catalog-meta block max-w-full text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] hover:underline truncate text-left mt-0.5 cursor-pointer"
         >
           {primarySeries.title}
           {primarySeries.seq ? ` #${primarySeries.seq}` : ''}

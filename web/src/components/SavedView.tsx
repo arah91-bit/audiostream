@@ -1,3 +1,4 @@
+import { ClearQueue } from './ConfirmDialog';
 import { ebookStatus } from '../ebookStatus';
 import type { EbookImport } from '@audiostream/shared';
 import { CatalogAttribution } from './CatalogAttribution';
@@ -21,6 +22,8 @@ import type {
   PlayQueueItem,
   SavedBook,
 } from '@audiostream/shared';
+import { nativeListener } from '../androidListener';
+import { checkDownload, nativeCopies, type DownloadCheck } from '../offline/downloadCheck';
 import { formatBytes } from '../offline/downloadManager';
 import { PlayQueueList } from './PlayQueueList';
 import { SwipeToRemove } from './SwipeToRemove';
@@ -32,6 +35,7 @@ interface SavedViewProps {
   onRead?: (item: EbookImport) => void;
   queue?: PlayQueueItem[];
   downloads?: OfflineDownloadRecord[];
+  isOnline?: boolean;
   onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
   onPlayLibraryItem: (itemId: string, preferDownload?: boolean) => void;
   onToggleSave: (book: CatalogBook) => void;
@@ -106,6 +110,7 @@ export function SavedView({
   onDownloadEbook,
   queue = [],
   downloads = [],
+  isOnline = true,
   onSelectBook,
   onPlayLibraryItem,
   onToggleSave,
@@ -120,6 +125,24 @@ export function SavedView({
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState('');
   const [shellReady, setShellReady] = useState(false);
+  const [onlyDownloads, setOnlyDownloads] = useState(false);
+  const [checks, setChecks] = useState(new Map<OfflineDownloadRecord, DownloadCheck>());
+
+  useEffect(() => {
+    if (!downloads.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function checkFiles() {
+      const native = await nativeCopies(signal).catch(() => null);
+      for (const record of downloads) {
+        if (signal.aborted) return;
+        const result = await checkDownload(record, native, signal);
+        if (!signal.aborted) setChecks(current => new Map(current).set(record, result));
+      }
+    }
+    void checkFiles();
+    return () => controller.abort();
+  }, [downloads, isOnline]);
 
   useEffect(() => {
     const worker = navigator.serviceWorker;
@@ -157,6 +180,24 @@ export function SavedView({
       <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
         Saved
       </h1>
+
+      <div role="group" aria-label="Filter saved books" className="flex flex-wrap gap-2">
+        {['All saved', 'Downloaded'].map((label, index) => {
+          const selected = onlyDownloads === (index === 1);
+          return (
+            <button key={label} type="button" aria-pressed={selected}
+              onClick={() => setOnlyDownloads(index === 1)}
+              className={`min-h-12 rounded-xl border px-4 text-sm font-semibold ${selected
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'}`}>
+              {selected && <CheckCircle2 aria-hidden="true" className="mr-1.5 inline size-4" />}
+              {label}{index === 1 && ` (${downloads.length})`}
+            </button>
+          );
+        })}
+      </div>
+
+      {!onlyDownloads && <>
 
       {ebooks.length > 0 && (
         <section className="space-y-2" aria-label="Ebooks">
@@ -201,7 +242,7 @@ export function SavedView({
                           item.book.defaultEdition.coverUrl ??
                           '/icon.svg'
                         }
-                        alt={item.book.title}
+                        alt=""
                         className="w-14 h-14 rounded-xl object-cover bg-[var(--bg-surface-elevated)] shrink-0"
                       />
                       <div className="min-w-0 flex-1">
@@ -233,7 +274,7 @@ export function SavedView({
                       type="button"
                       onClick={() => onDismissGrab(item, grab)}
                       aria-label={`Remove ${item.book.title} from Imports & Ready to Play`}
-                      className="w-9 h-9 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-red-400 cursor-pointer shrink-0"
+                      className="size-12 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-red-400 cursor-pointer shrink-0"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -318,16 +359,7 @@ export function SavedView({
             <ListMusic className="w-4 h-4" />
             Play Queue ({queue.length})
           </h2>
-          {queue.length > 0 && onClearQueue && (
-            <button
-              type="button"
-              onClick={onClearQueue}
-              aria-label="Clear queue"
-              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-red-400 cursor-pointer"
-            >
-              Clear
-            </button>
-          )}
+          <ClearQueue queue={queue} clear={onClearQueue} restore={onReorderQueue} />
         </div>
         {queue.length === 0 ? (
           <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 text-center space-y-1.5">
@@ -383,7 +415,7 @@ export function SavedView({
                       item.book.defaultEdition.coverUrl ??
                       '/icon.svg'
                     }
-                    alt={item.book.title}
+                    alt=""
                     className="w-14 h-14 rounded-xl object-cover bg-[var(--bg-surface-elevated)] shrink-0"
                   />
                   <div className="min-w-0 flex-1">
@@ -408,7 +440,7 @@ export function SavedView({
                   type="button"
                   onClick={() => onToggleSave(item.book)}
                   aria-label={`Remove ${item.book.title} from Saved`}
-                  className="w-9 h-9 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--accent)] hover:opacity-80 cursor-pointer shrink-0"
+                  className="size-12 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--accent)] hover:opacity-80 cursor-pointer shrink-0"
                 >
                   <Bookmark className="w-4 h-4 fill-current" />
                 </button>
@@ -417,6 +449,8 @@ export function SavedView({
           </div>
         )}
       </section>
+
+      </>}
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
@@ -435,66 +469,64 @@ export function SavedView({
           </div>
         ) : (
           <div className="space-y-2.5">
-            {downloads.map((dl) => (
-              <div
-                key={`dl-${dl.libraryItemId}`}
-                className="flex items-center gap-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3"
-              >
-                <button
-                  type="button"
-                  onClick={(event) => onSelectBook(dl.book, event.currentTarget)}
-                  className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
-                >
-                  <img
-                    src={
-                      dl.session.coverUrl ??
-                      dl.book.coverUrl ??
-                      dl.book.defaultEdition.coverUrl ??
-                      '/icon.svg'
-                    }
-                    alt={dl.book.title}
-                    className="w-14 h-14 rounded-xl object-cover bg-[var(--bg-surface-elevated)] shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                      {dl.book.title}
-                    </p>
-                    <p className="text-xs text-[var(--text-secondary)] truncate">
-                      {dl.book.authors.join(', ') || dl.session.authorName}
-                    </p>
-                    <p className={`text-[11px] font-medium mt-0.5 ${shellReady ? 'text-emerald-500' : 'text-[var(--text-secondary)]'}`}>
-                      {shellReady ? 'Offline ready' : 'Downloaded'} · {formatBytes(dl.totalBytes)}
-                    </p>
-                  </div>
-                </button>
-                {dl.ebooks?.length ? (
-                  <button type="button" className="text-xs font-semibold text-[var(--accent)]"
-                    onClick={() => onRead?.(dl.ebooks![0].item)}>Read</button>
-                ) : onDownloadEbook && (
-                  <button type="button" className="text-xs font-semibold text-[var(--accent)]"
-                    onClick={() => onDownloadEbook(dl)}>Add ebook</button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onPlayLibraryItem(dl.libraryItemId, true)}
-                  aria-label={`Play ${dl.book.title}${shellReady ? ' offline' : ''}`}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-contrast)] px-3 py-2 text-xs font-bold shadow cursor-pointer shrink-0 hover:opacity-90"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  Play
-                </button>
-                {onRemoveDownload && (
-                  <button
-                    type="button"
-                    onClick={() => onRemoveDownload(dl.libraryItemId)}
-                    aria-label={`Remove offline download ${dl.book.title}`}
-                    className="w-9 h-9 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] hover:text-red-400 cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-4 h-4" />
+            {downloads.map(dl => {
+              const check = checks.get(dl);
+              const ready = check?.audio === 'ready' && (nativeListener || shellReady);
+              const missing = check?.audio === 'missing';
+              const unsupported = check?.audio === 'unsupported';
+              const issue = missing || check?.missingText;
+              const title = dl.book.title;
+              const ebook = check?.readable;
+              return (
+                <div key={dl.libraryItemId} className="space-y-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3">
+                  <button type="button" onClick={event => onSelectBook(dl.book, event.currentTarget)}
+                    className="w-full flex items-start gap-3 min-w-0 text-left cursor-pointer">
+                    <img src={dl.session.coverUrl ?? dl.book.coverUrl ?? dl.book.defaultEdition.coverUrl ?? '/icon.svg'}
+                      alt="" className="size-14 rounded-xl object-cover bg-[var(--bg-surface-elevated)] shrink-0" />
+                    <span className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+                      <span className="block text-sm font-semibold text-[var(--text-primary)]">{title}</span>
+                      <span className="block text-sm text-[var(--text-secondary)]">{dl.book.authors.join(', ') || dl.session.authorName}</span>
+                    </span>
                   </button>
-                )}
-              </div>
-            ))}
+                  <div className="text-sm text-[var(--text-secondary)] space-y-1">
+                    <p className={ready ? 'font-medium text-[var(--text-primary)]' : undefined}>
+                      {ready ? 'Offline ready' : missing ? 'Incomplete audio' : 'Downloaded'} · {formatBytes(dl.totalBytes)}
+                      {ebook && ' · Ebook saved'}
+                    </p>
+                    {!check && <p>Checking files…</p>}
+                    {check?.audio === 'ready' && !ready && <p>Audio available here. Reopen online once to enable offline launch.</p>}
+                    {check?.audio === 'unverified' && <p>Playback unverified. Test this copy before going offline.</p>}
+                    {unsupported && <p>This browser needs the server to play this format. Try streaming or use the app.</p>}
+                    {check?.missingText && <p>A saved ebook is unavailable.</p>}
+                    {issue && <p>Remove this copy, then download it again from the book details.</p>}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" disabled={(missing || unsupported) && !isOnline}
+                      onClick={() => onPlayLibraryItem(dl.libraryItemId, !missing && !unsupported)}
+                      aria-label={missing || unsupported ? `Stream ${title}` : `Play ${title}${ready ? ' offline' : ''}`}
+                      className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-contrast)] px-4 text-sm font-bold cursor-pointer disabled:opacity-60">
+                      <Play aria-hidden="true" className="size-4 fill-current" />
+                      {missing || unsupported ? 'Stream' : 'Play'}
+                    </button>
+                    {ebook ? (
+                      <button type="button" className="min-h-12 rounded-xl border border-[var(--border-subtle)] px-3 text-sm font-semibold"
+                        onClick={() => onRead?.(ebook)}>Read</button>
+                    ) : onDownloadEbook && !issue && check && (
+                      <button type="button" className="min-h-12 rounded-xl border border-[var(--border-subtle)] px-3 text-sm font-semibold"
+                        onClick={() => onDownloadEbook(dl)}>Add ebook</button>
+                    )}
+                    {onRemoveDownload && (
+                      <button type="button" onClick={() => onRemoveDownload(dl.libraryItemId)}
+                        aria-label={`Remove offline download ${title}`}
+                        className="ml-auto inline-flex min-h-12 min-w-12 items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] px-2 text-sm text-[var(--text-secondary)] cursor-pointer">
+                        <Trash2 aria-hidden="true" className="size-4" />
+                        {issue && 'Remove'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>

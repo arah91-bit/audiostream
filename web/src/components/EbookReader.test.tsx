@@ -134,15 +134,15 @@ it('jumps to a chapter without covering its opening or leaving fullscreen', asyn
   const text = await screen.findByText(/gardeners/);
   await user.click(screen.getByRole('button', { name: 'Fullscreen' }));
   await user.click(text);
-  await user.click(screen.getByRole('button', { name: 'Contents' }));
+  await user.click(screen.getByRole('button', { name: /, Contents$/ }));
   await user.click(screen.getByRole('button', { name: '2. At sea' }));
   expect(screen.queryByRole('button', { name: 'Exit fullscreen' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Fullscreen' })).toBeNull();
   await user.click(text);
-  expect(screen.getByRole('button', { name: 'Contents' })).toHaveTextContent('At sea');
+  expect(screen.getByRole('button', { name: /, Contents$/ })).toHaveTextContent('At sea');
   reader.unmount();
   render(<EbookReader item={item} listenerId="reader-a" onHome={vi.fn()} />);
-  expect(await screen.findByRole('button', { name: 'Contents' })).toHaveTextContent('At sea');
+  expect(await screen.findByRole('button', { name: /, Contents$/ })).toHaveTextContent('At sea');
 });
 
 it('auto-scrolls at reading pace, pauses on a tap, and leaves the last lines clear at the end', async () => {

@@ -9,7 +9,7 @@ import { sealSession, SESSION_COOKIE_NAME } from '../lib/cookie.js';
 import { EbookImports } from '../services/ebook-imports.js';
 import { refinePassage } from '../services/passage-inference.js';
 import { recordingRevision } from '../services/passage-map.js';
-import type { ReconcilePlaybackProgress } from '../services/playback-progress.js';
+import { makePlaybackProgressReconciler, type ReconcilePlaybackProgress } from '../services/playback-progress.js';
 import { registerPassageRoutes } from './passages.js';
 
 vi.mock('../services/passage-inference.js', () => ({ refinePassage: vi.fn() }));
@@ -29,6 +29,7 @@ const refine = vi.mocked(refinePassage);
 const reconcile = vi.fn<ReconcilePlaybackProgress>();
 const progress = vi.fn<AbsClient['getItemProgress']>();
 let app: FastifyInstance;
+let abs: AbsClient;
 let db: ReturnType<typeof openDatabase>;
 let mode: 'fine' | 'coarse';
 const stored = () => db.prepare('SELECT kind, value, changed_at FROM passage_positions').get();
@@ -52,7 +53,7 @@ beforeEach(async () => {
   db = openDatabase(':memory:');
   db.prepare("INSERT INTO passage_maps VALUES ('audio', 'edition', ?, ?)").run(
     recordingRevision(manifest.session, []), JSON.stringify(points));
-  const abs = new AbsClient('http://abs.test', 'books');
+  abs = new AbsClient('http://abs.test', 'books');
   abs.getAudioManifest = vi.fn().mockResolvedValue(manifest);
   abs.getItemProgress = progress.mockReset().mockResolvedValue(null);
   abs.updateProgress = vi.fn();
@@ -81,7 +82,7 @@ it('projects reordered ranges in either direction and mirrors the corrected abso
   expect(await resolve('audio', { kind: 'text', value: 400, changedAt: 200 })).toMatchObject({
     accuracy: 'speech', time: 495, word: 400,
   });
-  expect(reconcile).toHaveBeenCalledWith(expect.anything(), 'audio', 200, { currentTime: 495 }, expect.any(Function));
+  expect(reconcile).toHaveBeenCalledWith(expect.anything(), 'audio', 200, { currentTime: 495 }, expect.any(Function), expect.any(Function));
 });
 
 it('does not let a different spoken range override a good index projection', async () => {
@@ -110,7 +111,31 @@ it('stores an intentional text checkpoint locally but mirrors only covered passa
   expect(stored()).toEqual({ kind: 'text', value: 800, changed_at: 100 });
   expect(reconcile).not.toHaveBeenCalled();
   await post('checkpoint', { mirror: true, position: { kind: 'text', value: 1200, changedAt: 200 } });
-  expect(reconcile).toHaveBeenCalledWith(expect.anything(), 'audio', 200, { currentTime: 100 }, expect.any(Function));
+  expect(reconcile).toHaveBeenCalledWith(expect.anything(), 'audio', 200, { currentTime: 100 }, expect.any(Function), expect.any(Function));
+});
+
+it('does not mirror a text position that lost a timestamp tie', async () => {
+  const position = { kind: 'text', value: 800, changedAt: 100 };
+  await post('checkpoint', { position });
+  const response = await post('checkpoint', { mirror: true, position: { ...position, value: 400 } });
+  expect(response.position).toEqual(position);
+  expect(reconcile).not.toHaveBeenCalled();
+});
+
+it('rechecks text after waiting for the audio position, before sending a mirror', async () => {
+  const newer = { kind: 'text', value: 800, changedAt: 200 };
+  reconcile.mockImplementationOnce(makePlaybackProgressReconciler(abs, db));
+  progress.mockImplementationOnce(async () => {
+    await post('checkpoint', { position: newer });
+    return null;
+  });
+  const response = await post('checkpoint', {
+    position: { kind: 'text', value: 400, changedAt: 100 }, mirror: true,
+  });
+  expect(response.position).toEqual(newer);
+  expect(abs.updateProgress).not.toHaveBeenCalled();
+  expect(response.retryMirror).toBeUndefined();
+  expect(db.prepare('SELECT * FROM pending_playback_changes').all()).toEqual([]);
 });
 
 it('cancels a stale mirror when newer reading activity moves into an unspoken section', async () => {
@@ -221,7 +246,7 @@ it('keeps text durable and requests another mirror when the audio service fails'
   expect(await post('checkpoint', { position, mirror: true })).toMatchObject({ position, retryMirror: true });
   expect(stored()).toEqual({ kind: 'text', value: 400, changed_at: 200 });
   await post('checkpoint', { position, mirror: true });
-  expect(reconcile).toHaveBeenLastCalledWith(expect.anything(), 'audio', 200, { currentTime: 500 }, expect.any(Function));
+  expect(reconcile).toHaveBeenLastCalledWith(expect.anything(), 'audio', 200, { currentTime: 500 }, expect.any(Function), expect.any(Function));
 });
 
 it('projects PDF page progress proportionally and preserves the original time', async () => {
