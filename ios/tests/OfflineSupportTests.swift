@@ -38,7 +38,7 @@ final class ServerClient {
 struct OfflineSupportTests {
     private static let chunk = 4 * 1024 * 1024
     private static let session: [String: Any] = [
-        "libraryItemId": "book", "chapters": [], "tracks": [["ino": "audio"]]
+        "libraryItemId": "book", "duration": 100.0, "chapters": [], "tracks": [["ino": "audio"]]
     ]
 
     static func main() async throws {
@@ -125,9 +125,17 @@ struct OfflineSupportTests {
             preconditionFailure("Published an interrupted download")
         } catch URLError.networkConnectionLost {}
         precondition(downloads.manifest("book") == nil)
-        precondition(downloads.localTrack("book", index: 0, pathExtension: "m4b") == nil)
+        precondition(downloads.localTrack(session, index: 0) == nil)
 
         let restored = Downloads(client: client, listener: "alice")
+        var streaming = session
+        streaming["sessionId"] = "live"
+        streaming["tracks"] = [["ino": "audio", "mimeType": "audio/mpeg"]]
+        var handoffs: [URL] = []
+        restored.onCompleted = { item in
+            precondition(item == "book")
+            handoffs.append(restored.localTrack(streaming, index: 0)!)
+        }
         var invalid = true
         client.sendDownload = { headers in
             precondition(headers == ["Range": "bytes=\(chunk)-\(2 * chunk - 1)", "If-Range": "\"audio\""])
@@ -139,12 +147,23 @@ struct OfflineSupportTests {
             preconditionFailure("Accepted an invalid resumed range")
         } catch is ListenerError {}
         precondition(restored.manifest("book") == nil)
+        precondition(handoffs.isEmpty)
         invalid = false
         var handoff = session
         handoff["passageTime"] = 0
         _ = try await restored.save(handoff)
         precondition(restored.manifest("book")?["passageTime"] == nil)
-        let completed = restored.localTrack("book", index: 0, pathExtension: "m4b")!
+        restored.onCompleted = nil
+        let completed = restored.localTrack(session, index: 0)!
+        precondition(handoffs == [completed])
+        streaming["tracks"] = [["ino": "replacement"]]
+        precondition(restored.localTrack(streaming, index: 0) == nil)
+        streaming["playbackMethod"] = "hls"
+        streaming["tracks"] = [["ino": "transcode-session"]]
+        precondition(restored.matchingTracks(streaming)?.first?["ino"] as? String == "audio")
+        precondition(restored.localTrack(streaming, index: 0) == completed)
+        streaming["duration"] = 101.0
+        precondition(restored.matchingTracks(streaming) == nil)
         let written = try Data(contentsOf: completed)
         precondition(written == prefix + suffix)
         precondition(Downloads(client: client, listener: "bob").list().isEmpty)
@@ -180,7 +199,7 @@ struct OfflineSupportTests {
         }
         client.finishDownload = nil
         _ = try await restored.save(fallbackSession)
-        let completed = restored.localTrack("weak-validator", index: 0, pathExtension: "m4b")!
+        let completed = restored.localTrack(fallbackSession, index: 0)!
         let written = try Data(contentsOf: completed)
         precondition(written == replacement)
     }

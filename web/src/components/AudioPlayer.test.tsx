@@ -51,6 +51,35 @@ function makePreferences(overrides?: Partial<UserPreferences>): UserPreferences 
 }
 
 describe('AudioPlayer Now Playing sheet', () => {
+  it.each([true, false])('keeps the position when the server stream is replaced by the download (playing = %s)', (playing) => {
+    const session = makeSession();
+    const props = { session, listenerId: 'alice', autoPlay: playing, onClose: vi.fn() };
+    const worker = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { controller: {} } });
+    try {
+      const { container, rerender } = render(<AudioPlayer {...props} />);
+      const audio = container.querySelector('audio')!;
+      fireEvent.loadedMetadata(audio);
+      if (playing) fireEvent.play(audio);
+      audio.currentTime = 1325;
+      fireEvent.timeUpdate(audio);
+      const live = audio.src;
+      const resume = vi.spyOn(audio, 'play').mockResolvedValue(undefined);
+
+      // The original response can no longer supply audio after a server outage.
+      rerender(<AudioPlayer {...props} isDownloaded />);
+      expect(audio.src).not.toBe(live);
+      expect(new URL(audio.src).pathname).toBe('/api/player/stream/item-1/ino-1');
+      audio.currentTime = 0;
+      fireEvent.loadedMetadata(audio);
+      expect(audio.currentTime).toBe(1325);
+      expect(resume).toHaveBeenCalledTimes(playing ? 1 : 0);
+    } finally {
+      if (worker) Object.defineProperty(navigator, 'serviceWorker', worker);
+      else Reflect.deleteProperty(navigator, 'serviceWorker');
+    }
+  });
+
   it.each([
     ['unmetered Wi-Fi', { type: 'wifi' }, 15],
     ['metered cellular', { type: 'cellular' }, 30],

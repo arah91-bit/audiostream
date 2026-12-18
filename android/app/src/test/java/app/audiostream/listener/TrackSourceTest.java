@@ -4,16 +4,63 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 public class TrackSourceTest {
     private static final int BLOCK_SIZE = 256 * 1024;
+    @Rule public final TemporaryFolder files = new TemporaryFolder();
+
+    @Test public void interruptedRangeCanFinishFromANewlyCompletedDownload() throws Exception {
+        File audio = files.newFile();
+        byte[] bytes = new byte[4 * BLOCK_SIZE];
+        bytes[3 * BLOCK_SIZE] = 70;
+        Files.write(audio.toPath(), bytes);
+        AtomicReference<File> completed = new AtomicReference<>();
+        try (TrackSource track = new TrackSource(range -> {
+            if (range.startsWith("bytes=" + 3 * BLOCK_SIZE + "-")) {
+                completed.set(audio);
+                throw new IOException("Server disconnected during the range request");
+            }
+            return rangeResponse(range, 4);
+        }, completed::get)) {
+            byte[] sample = new byte[1];
+            assertEquals(1, track.readAt(0, sample, 0, 1));
+            assertEquals(1, track.readAt(3 * BLOCK_SIZE, sample, 0, 1));
+            assertEquals(70, sample[0]);
+        }
+    }
+
+    @Test public void streamKeepsPlayingWhenTheDownloadFinishesAndTheServerDisconnects() throws Exception {
+        AtomicReference<File> completed = new AtomicReference<>();
+        try (TrackSource track = new TrackSource(range -> {
+            if (completed.get() != null) throw new IOException("Server disconnected");
+            return rangeResponse(range, 4);
+        }, completed::get)) {
+            byte[] sample = new byte[1];
+            assertEquals(1, track.readAt(0, sample, 0, 1));
+            assertEquals(1, sample[0]);
+            File audio = files.newFile();
+            byte[] bytes = new byte[4 * BLOCK_SIZE];
+            bytes[3 * BLOCK_SIZE + 7] = 56;
+            Files.write(audio.toPath(), bytes);
+            completed.set(audio);
+            // Seek beyond the decoder's prefetched block.
+            assertEquals(1, track.readAt(3 * BLOCK_SIZE + 7, sample, 0, 1));
+            assertEquals(56, sample[0]);
+        }
+    }
 
     @Test public void repeatedReadsAcrossTwoBlocksReuseRanges() throws Exception {
         List<String> requests = new CopyOnWriteArrayList<>();

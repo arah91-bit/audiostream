@@ -236,7 +236,7 @@ public final class PlaybackService extends Service {
         int request = opening;
         requests.execute(() -> {
             try {
-                JSONObject downloaded = passage == null || passage.local() ? selected.localSession(item) : null;
+                JSONObject downloaded = selected.localSession(item);
                 JSONObject next = connected && acquisitionSession != null ? acquisitionSession : downloaded;
                 String winner = null;
                 if (passage != null) {
@@ -262,6 +262,9 @@ public final class PlaybackService extends Service {
                 }
                 if (next == null) throw new IOException("Download this audiobook to play offline.");
                 boolean offline = passage == null ? next == downloaded : passage.local();
+                // Keep the server's resume position and journal reconciliation even when
+                // a matching local recording supplies the audio.
+                boolean useDownload = offline || selected.canPlayDownload(item, next, downloaded);
                 JSONObject opened = next;
                 String reconciled = winner;
                 clock.post(() -> {
@@ -271,12 +274,12 @@ public final class PlaybackService extends Service {
                         return;
                     }
                     session = opened;
-                    local = offline;
+                    local = useDownload;
                     this.title = opened.optString("title", title);
                     updateMetadata();
                     String coverPath = opened.optString("coverUrl", "");
                     artworkRequest = artworkRequests.submit(() -> {
-                        Bitmap cover = selected.artwork(item, coverPath, connected && !offline);
+                        Bitmap cover = selected.artwork(item, coverPath, connected && !useDownload);
                         if (cover == null) return;
                         clock.post(() -> {
                             if (request != opening || error != null) return;
@@ -412,7 +415,7 @@ public final class PlaybackService extends Service {
             current.setAudioAttributes(AUDIO);
             current.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
             if (local) current.setDataSource(account.track(item, trackIndex).getAbsolutePath());
-            else current.setDataSource(new TrackSource(account, track.getString("streamUrl")));
+            else current.setDataSource(account.stream(item, session, trackIndex));
             long relative = Math.max(0, Math.round((position - trackOffset) * 1000));
             current.setOnPreparedListener(prepared -> {
                 if (player != prepared) return;

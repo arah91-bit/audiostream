@@ -22,6 +22,21 @@ function audioCacheName(userId: string): string {
   return `${offlineStorage.AUDIO_CACHE_PREFIX}${userId}`;
 }
 
+// Fallback for tabs where Cache Storage is available but no worker controls
+// the page. Keep the same listener and completed-record checks as sw.js.
+export async function readDownloadedTrack(userId: string, itemId: string, path: string) {
+  const download = () => getLastKnownUser()?.id === userId
+    ? readOfflineSnapshot(userId).downloads.find(d => d.libraryItemId === itemId && d.trackUrls.includes(path))
+    : undefined;
+  const record = download();
+  if (!record) return;
+  const name = record.mediaCacheVersion === 2 ? audioCacheName(userId) : 'audiostream-audio-v1';
+  const cached = await (await caches.open(name)).match(path);
+  if (!cached?.ok) return;
+  const blob = await cached.blob();
+  if (blob.size > 0 && download()?.downloadedAt === record.downloadedAt) return blob;
+}
+
 function requireActiveListener(userId: string): void {
   if (getLastKnownUser()?.id !== userId) {
     throw new Error('The active listener changed during the download');

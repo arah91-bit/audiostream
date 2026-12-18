@@ -332,7 +332,9 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     const audio = container.querySelector('audio')!;
     expect(audio).toHaveAttribute('src', '/api/player/stream/item-99/ino-99');
     expect(playAudio).toHaveBeenCalled();
-    playAudio.mockRestore();
+    fireEvent.loadedMetadata(audio);
+    fireEvent.play(audio);
+    playAudio.mockClear();
 
     await user.click(within(player).getByRole('button', { name: /^chapters$/i }));
     const chapters = within(screen.getByRole('dialog', { name: 'Chapters' }));
@@ -340,6 +342,8 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     expect(audio).toHaveAttribute('src', '/api/player/stream/item-99/ino-100');
     fireEvent.loadedMetadata(audio);
     expect(audio.currentTime).toBe(30);
+    expect(playAudio).toHaveBeenCalledOnce();
+    playAudio.mockRestore();
     expect(await mockCache.match('/api/player/stream/item-99/ino-100')).toBeInstanceOf(Response);
 
     await user.click(within(player).getByRole('button', { name: 'Minimize' }));
@@ -360,7 +364,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     });
   });
 
-  it('downloads from Now Playing, plays downloaded audio offline, and flushes queued edits + progress on reconnect', async () => {
+  it.each(['direct', 'hls'])('downloads from Now Playing during %s playback and syncs queued edits on reconnect', async (method) => {
     const user = userEvent.setup();
     makeMockCacheStorage();
     setNavigatorOnline(true);
@@ -424,6 +428,10 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
           return Response.json(makeHomeFeed());
         }
         if (url === '/api/player/item-1/play' && init?.method === 'POST') {
+          if (method === 'hls') return Response.json({ session: {
+            ...liveSession, playbackMethod: 'hls',
+            tracks: [{ ...liveSession.tracks[0], ino: 'transcode', streamUrl: '/api/player/hls/live/token/output.m3u8' }],
+          } });
           return Response.json({ session: liveSession });
         }
         if (url === '/api/ebooks') {
@@ -484,6 +492,8 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     const { unmount } = render(<App />);
 
+    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('probably');
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
     // Start playing Mistborn while online (tapping Continue Listening card opens detail sheet)
     await waitFor(() =>
       expect(screen.getByText('Mistborn: The Final Empire')).toBeInTheDocument()
@@ -495,6 +505,20 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     await user.click(
       within(mistbornDialog).getByRole('button', { name: /^Play$/i })
     );
+
+    // A page can have Cache Storage before a service worker takes control.
+    const release = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = (blob: Blob) => 'blob:audio-' + blob.size;
+      static revokeObjectURL = release;
+    });
+    let audio = document.querySelector('audio')!;
+    if (method === 'hls') await waitFor(() => expect(audio.src).toContain('/api/player/hls/'));
+    fireEvent.loadedMetadata(audio);
+    fireEvent.play(audio);
+    audio.currentTime = 945;
+    fireEvent.timeUpdate(audio);
+    const resume = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
 
     // Download directly from Now Playing
     const npDownloadBtn = await screen.findByRole('button', {
@@ -508,13 +532,25 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       ).toBeInTheDocument();
     });
 
-    // Go offline, unmount and remount app to verify offline shell + snapshot + offline playback fallback
-    unmount();
+    await waitFor(() => expect(document.querySelector('audio')?.src).toBe('blob:audio-1024'));
+    audio = document.querySelector('audio')!;
+    audio.currentTime = 0;
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(945);
+    expect(resume).toHaveBeenCalledOnce();
+    const pause = vi.spyOn(audio, 'pause');
     setNavigatorOnline(false);
     fetchMock.mockImplementation(async () => {
       throw new TypeError('Failed to fetch');
     });
+    await act(async () => { window.dispatchEvent(new Event('offline')); });
+    expect(document.querySelector('audio')).toBe(audio);
+    expect(pause).not.toHaveBeenCalled();
+    expect(audio.currentTime).toBe(945);
 
+    // Remount to verify offline shell + snapshot + offline playback fallback.
+    unmount();
+    expect(release).toHaveBeenCalledWith('blob:audio-1024');
     render(<App />);
 
     // App shell & Continue Listening snapshot remain usable offline

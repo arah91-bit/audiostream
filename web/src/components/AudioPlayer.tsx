@@ -38,7 +38,8 @@ import {
   getFallbackAmbientAccent,
   type AmbientAccent,
 } from '../ambientColor';
-import { writeOfflinePlaybackPosition, type DeferredPlaybackClose } from '../offline/offlineStore';
+import { readDownloadedTrack } from '../offline/downloadManager';
+import { getLastKnownUser, readOfflineSnapshot, writeOfflinePlaybackPosition, type DeferredPlaybackClose } from '../offline/offlineStore';
 import { api, formatTimestamp } from '../api';
 import { nativeListener, iosListener, readAndroidPlayback, subscribeAndroidPlayback, type AndroidPlayback } from '../androidListener';
 import { PlayQueueList } from './PlayQueueList';
@@ -163,10 +164,22 @@ function trackIndexAt(tracks: AudioTrack[], time: number) {
   return index >= 0 ? index : Math.max(0, tracks.length - 1);
 }
 
+// A server-transcoded playlist uses one track for the entire recording.
+// Only replace it when this browser can decode the original files directly.
+function playableDownload(session: PlaybackSession, listenerId?: string) {
+  if (nativeListener || session.playbackMethod !== 'hls' || !listenerId || getLastKnownUser()?.id !== listenerId) return;
+  const saved = readOfflineSnapshot(listenerId).downloads.find(d => d.libraryItemId === session.libraryItemId);
+  if (!saved || saved.session.duration !== session.duration || !saved.session.tracks.length) return;
+  const audio = document.createElement('audio');
+  if (saved.session.tracks.every(track => saved.trackUrls.includes(track.streamUrl) && audio.canPlayType(track.mimeType))) {
+    return saved.session.tracks;
+  }
+}
+
 export function AudioPlayer({
   ref,
   listenerId,
-  session,
+  session: opened,
   onClose,
   autoPlay = true,
   canAutoplay,
@@ -199,6 +212,9 @@ export function AudioPlayer({
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const native = nativeListener;
+  const [localTracks, setLocalTracks] = useState(() => isDownloaded ? playableDownload(opened, listenerId) : undefined);
+  const session = localTracks ? { ...opened, tracks: localTracks, playbackMethod: undefined } : opened;
+  const switchingPlaylist = useRef(false);
   const nativeFinished = useRef(false);
   const iosStarted = useRef(false);
   const updateNative = useRef<(state: AndroidPlayback) => void>(() => {});
@@ -262,6 +278,7 @@ export function AudioPlayer({
 
   const listeningStartedAt = useRef<number | null>(null);
   const unreportedListeningMs = useRef(0);
+  const playAfterLoad = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
   const lastReportedPosition = useRef(session.currentTime);
   const latestChangeAt = useRef(0);
@@ -562,6 +579,7 @@ export function AudioPlayer({
       }
     }
     isPlaying.current = false;
+    playAfterLoad.current = false;
     audioRef.current?.pause();
     return closing.current;
   }
@@ -577,6 +595,9 @@ export function AudioPlayer({
       const localTime = Math.max(0, clamped - track.startOffset);
       if (track.ino !== activeTrack?.ino || (session.playbackMethod === 'hls' && audioRef.current.readyState === 0)) {
         stopListening();
+        if (track.ino !== activeTrack?.ino) {
+          playAfterLoad.current ||= isPlaying.current || !audioRef.current.paused;
+        }
         pendingSeekRef.current = localTime;
       } else if (audioRef.current.currentTime !== localTime) {
         stopListening();
@@ -623,21 +644,98 @@ export function AudioPlayer({
     }
     const audio = audioRef.current;
     if (!audio) return;
-    if (audio.paused) {
+    if (playAfterLoad.current) {
+      playAfterLoad.current = false;
+      audio.pause();
+      setPlaying(false);
+    } else if (audio.paused) {
       await resume();
     } else {
       audio.pause();
     }
   }
 
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !isDownloaded || localTracks) return;
+    const tracks = playableDownload(opened, listenerId);
+    if (!tracks) return;
+    const time = pendingSeekRef.current ?? audio.currentTime;
+    const index = trackIndexAt(tracks, time);
+    stopListening();
+    switchingPlaylist.current = true;
+    playAfterLoad.current = isPlaying.current || !audio.paused;
+    pendingSeekRef.current = Math.max(0, time - tracks[index].startOffset);
+    setPlaybackError(null);
+    setGlobalTime(time);
+    setActiveTrackIndex(index);
+    setLocalTracks(tracks);
+  }, [isDownloaded, localTracks, opened, listenerId]);
+
+  // A request started before the download finished still reads the server.
+  // Switch the existing session to cached bytes at the same track offset.
+  useEffect(() => {
+    const audio = audioRef.current;
+    const path = activeTrack?.streamUrl;
+    if (!audio || !path || session.playbackMethod === 'hls') return;
+    const previous = audio.getAttribute('src');
+    const streaming = previous === path;
+    const attach = (url: string) => {
+      if (audio.getAttribute('src') === url) return;
+      const replacing = streaming || previous === path + '?downloaded';
+      if (replacing) pendingSeekRef.current ??= audio.currentTime;
+      const resumePlayback = replacing && (isPlaying.current || !audio.paused);
+      audio.src = url;
+      if (resumePlayback) {
+        void audio.play().catch(error => {
+          if (error?.name !== 'AbortError') setNeedsTapToPlay(true);
+        });
+      }
+    };
+
+    if (!isDownloaded || !path.startsWith('/api/player/stream/')) {
+      attach(path);
+      return;
+    }
+    if (navigator.serviceWorker?.controller) {
+      // A fresh URL bypasses the previous media request. The worker looks up
+      // completed downloads by pathname and serves ranges from the cache.
+      attach(path + '?downloaded');
+      return;
+    }
+    if (!listenerId || !URL.createObjectURL) {
+      attach(path);
+      return;
+    }
+    if (!streaming) audio.removeAttribute('src');
+    let cancelled = false;
+    let localUrl: string | undefined;
+    void readDownloadedTrack(listenerId, session.libraryItemId, path).then(blob => {
+      if (cancelled) return;
+      if (blob) localUrl = URL.createObjectURL(blob);
+      attach(localUrl ?? path);
+    }).catch(() => { if (!cancelled) attach(path); });
+    return () => {
+      cancelled = true;
+      if (localUrl) URL.revokeObjectURL(localUrl);
+    };
+  }, [activeTrack?.streamUrl, isDownloaded, listenerId, session.libraryItemId, session.playbackMethod]);
+
   // Initialize playback when session changes
   useEffect(() => {
+    // The previous effect cleaned up HLS. Keep the existing listening clock,
+    // pending seek and progress journal when only the audio source changed.
+    if (switchingPlaylist.current) {
+      switchingPlaylist.current = false;
+      return;
+    }
     setGlobalTime(session.currentTime);
     const initialTrackIndex = trackIndexAt(session.tracks, session.currentTime);
     setActiveTrackIndex(initialTrackIndex);
     lastReportedPosition.current = session.currentTime;
     observedPosition.current = { time: session.currentTime, timestamp: 0 };
     latestChangeAt.current = 0;
+    playAfterLoad.current = false;
     pendingUpload.current = null;
     lastUpload.current = null;
     closing.current = null;
@@ -675,8 +773,8 @@ export function AudioPlayer({
       if (autoPlay && (canAutoplay?.() ?? true)) {
         audio.play()
           .then(() => { if (!cancelled) setNeedsTapToPlay(false); })
-          .catch(() => {
-            if (!cancelled) {
+          .catch(error => {
+            if (!cancelled && error?.name !== 'AbortError') {
               onAutoplayBlocked?.();
               setNeedsTapToPlay(true);
             }
@@ -689,7 +787,8 @@ export function AudioPlayer({
       }
     };
     if (session.playbackMethod !== 'hls') {
-      startPlayback();
+      if (!audio.hasAttribute('src')) playAfterLoad.current = autoPlay && (canAutoplay?.() ?? true);
+      else startPlayback();
       return () => { cancelled = true; };
     }
 
@@ -752,7 +851,7 @@ export function AudioPlayer({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.sessionId]);
+  }, [session.sessionId, session.playbackMethod]);
 
   // Apply playback speed
   useEffect(() => {
@@ -1011,7 +1110,6 @@ export function AudioPlayer({
       {!native && <audio
         key={session.playbackMethod === 'hls' ? session.sessionId : 'direct'}
         ref={audioRef}
-        src={session.playbackMethod === 'hls' ? undefined : activeTrack?.streamUrl}
         preload="metadata"
         onLoadedMetadata={() => {
           if (pendingSeekRef.current !== null && audioRef.current) {
@@ -1020,6 +1118,10 @@ export function AudioPlayer({
           }
           if (audioRef.current) {
             audioRef.current.playbackRate = speed;
+          }
+          if (playAfterLoad.current) {
+            playAfterLoad.current = false;
+            void resume();
           }
         }}
         onTimeUpdate={() => {
@@ -1094,7 +1196,7 @@ export function AudioPlayer({
             pendingSeekRef.current = 0;
             setActiveTrackIndex(activeTrackIndex + 1);
             setGlobalTime(next.startOffset);
-            setTimeout(() => void audioRef.current?.play(), 50);
+            playAfterLoad.current = true;
           } else {
             setPlaying(false);
             observePosition(session.duration);

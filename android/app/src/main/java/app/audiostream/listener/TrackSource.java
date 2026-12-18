@@ -2,8 +2,10 @@ package app.audiostream.listener;
 
 import android.media.MediaDataSource;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -12,6 +14,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -25,6 +28,8 @@ final class TrackSource extends MediaDataSource {
     }
 
     private final RangeRequest request;
+    private final Supplier<File> download;
+    private RandomAccessFile local;
     private final Map<Long, byte[]> blocks = new LinkedHashMap<>(CACHED_BLOCKS + 1, 1, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<Long, byte[]> eldest) {
             return size() > CACHED_BLOCKS;
@@ -40,12 +45,13 @@ final class TrackSource extends MediaDataSource {
     private long size = -1;
     private volatile boolean closed;
 
-    TrackSource(ListenerLibrary account, String path) {
-        this(range -> account.client.open("GET", path, null, account.listener, range, account.generation));
+    TrackSource(RangeRequest request) {
+        this(request, () -> null);
     }
 
-    TrackSource(RangeRequest request) {
+    TrackSource(RangeRequest request, Supplier<File> download) {
         this.request = request;
+        this.download = download;
     }
 
     @Override public synchronized long getSize() throws IOException {
@@ -109,6 +115,19 @@ final class TrackSource extends MediaDataSource {
     }
 
     private Range load(long blockStart, long expectedSize) throws IOException {
+        Range saved = readDownload(blockStart, expectedSize);
+        if (saved != null) return saved;
+        try {
+            return requestRange(blockStart, expectedSize);
+        } catch (IOException failure) {
+            // A download can finish while a range is already in flight.
+            saved = readDownload(blockStart, expectedSize);
+            if (saved != null) return saved;
+            throw failure;
+        }
+    }
+
+    private Range requestRange(long blockStart, long expectedSize) throws IOException {
         HttpURLConnection connection = request.open("bytes=" + blockStart + "-" + (blockStart + BLOCK_SIZE - 1));
         try (InputStream input = connection.getInputStream()) {
             String range = connection.getHeaderField("Content-Range");
@@ -138,12 +157,40 @@ final class TrackSource extends MediaDataSource {
         }
     }
 
+    // A download may finish after MediaPlayer opens the stream. Adopt it at
+    // the next missing range without resetting the decoder or its position.
+    private Range readDownload(long start, long expectedSize) throws IOException {
+        synchronized (readAhead) {
+            if (closed) throw new IOException("Track closed");
+            try {
+                if (local == null) {
+                    File file = download.get();
+                    if (file == null) return null;
+                    local = new RandomAccessFile(file, "r");
+                }
+                long total = local.length();
+                if (start >= total || (expectedSize != -1 && total != expectedSize)) return null;
+                byte[] bytes = new byte[(int) Math.min(BLOCK_SIZE, total - start)];
+                local.seek(start);
+                local.readFully(bytes);
+                return new Range(bytes, total);
+            } catch (IOException unavailable) {
+                // A removed or unreadable download can still stream.
+                return null;
+            }
+        }
+    }
+
     @Override public void close() {
         synchronized (readAhead) {
             closed = true;
             Future<byte[]> pending = pendingBlock;
             if (pending != null) pending.cancel(true);
             readAhead.shutdownNow();
+            if (local != null) {
+                try { local.close(); } catch (IOException ignored) {}
+                local = null;
+            }
         }
     }
 

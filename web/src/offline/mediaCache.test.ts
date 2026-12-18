@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AuthUser, CatalogBook, OfflineDownloadRecord } from '@audiostream/shared';
-import { downloadLibraryItem, getOfflinePlaybackSession, removeDownloadedItem } from './downloadManager';
+import { downloadLibraryItem, getOfflinePlaybackSession, readDownloadedTrack, removeDownloadedItem } from './downloadManager';
 import { readOfflineSnapshot, setLastKnownUser, writeOfflineSnapshot } from './offlineStore';
 import { createIndexedDb } from '../test/indexedDb';
 import { offlineStorage, type OfflineWorkerManifest } from './storageContract';
@@ -182,10 +182,12 @@ it('uses only the active listener’s cached media and preserves another downloa
   await setLastKnownUser(alice);
   await downloadLibraryItem(alice.id, book, 'item-1');
   expect(await (await worker.fetch(trackUrl)).text()).toBe('alice-audio');
+  expect(await (await readDownloadedTrack(alice.id, 'item-1', trackUrl))?.text()).toBe('alice-audio');
   expect(await (await worker.fetch(coverUrl)).text()).toBe('alice-cover');
 
   listener = bob;
   await setLastKnownUser(bob);
+  expect(await readDownloadedTrack(alice.id, 'item-1', trackUrl)).toBeUndefined();
   expect((await worker.fetch(trackUrl)).status).toBe(503);
   expect((await worker.fetch(coverUrl)).status).toBe(503);
   await downloadLibraryItem(bob.id, book, 'item-1');
@@ -196,7 +198,7 @@ it('uses only the active listener’s cached media and preserves another downloa
   expect((await worker.fetch(trackUrl)).status).toBe(503);
   expect((await worker.fetch(coverUrl)).status).toBe(503);
   await setLastKnownUser(alice);
-  const range = await worker.fetch(trackUrl, { range: 'bytes=0-4' });
+  const range = await worker.fetch(trackUrl + '?downloaded', { range: 'bytes=0-4' });
   expect(range.status).toBe(206);
   expect(await range.text()).toBe('alice');
   expect(await (await worker.fetch(coverUrl)).text()).toBe('alice-cover');

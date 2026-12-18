@@ -67,6 +67,15 @@ final class Player {
             }
         }
         observeAudioSession()
+        downloads.onCompleted = { [weak self] id in
+            guard let self, self.itemID == id, self.source != nil, !self.finished,
+                  let session = self.session, let tracks = self.downloads.matchingTracks(session) else { return }
+            // Replace the live asset at its current offset without reopening the session.
+            self.readPosition()
+            self.tracks = tracks
+            self.trackIndex = nil
+            self.seek(self.position)
+        }
         journal.onReconciled = { [weak self] item, time, _ in
             guard let self, self.itemID == item, self.position == self.lastJournalPosition else { return }
             self.lastJournalPosition = time
@@ -114,7 +123,7 @@ final class Player {
         itemID = id
         session = manifest
         session?.removeValue(forKey: "passageTime")
-        self.tracks = tracks
+        self.tracks = downloads.matchingTracks(manifest) ?? tracks
         self.duration = duration
         let serverPosition = manifest["currentTime"] as? Double ?? 0
         let offline = (manifest["sessionId"] as? String)?.hasPrefix("offline-") == true
@@ -215,7 +224,7 @@ final class Player {
     }
 
     private func seek(_ time: Double) {
-        guard let itemID, !tracks.isEmpty else { return }
+        guard let session, !tracks.isEmpty else { return }
         let target = min(duration, max(0, time))
         let index = tracks.lastIndex(where: { ($0["startOffset"] as? Double ?? 0) <= target }) ?? 0
         let track = tracks[index]
@@ -232,9 +241,10 @@ final class Player {
         if trackIndex != index, let path {
             player.pause()
             source?.cancel()
+            source = nil
             let pathExtension = Downloads.fileExtension(track)
-            let url = downloads.localTrack(itemID, index: index, pathExtension: pathExtension)
-            let offline = (session?["sessionId"] as? String)?.hasPrefix("offline-") == true
+            let url = downloads.localTrack(session, index: index)
+            let offline = (session["sessionId"] as? String)?.hasPrefix("offline-") == true
             if offline && url == nil {
                 failure = "The downloaded audio could not be opened."
                 wantsPlay = false

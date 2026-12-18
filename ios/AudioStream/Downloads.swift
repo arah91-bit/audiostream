@@ -19,6 +19,7 @@ final class Downloads {
     private let directory: URL
     private let files = FileManager.default
     private var active: [String: Int] = [:]
+    var onCompleted: ((String) -> Void)?
 
     init(client: ServerClient, listener: String) {
         self.client = client
@@ -30,9 +31,26 @@ final class Downloads {
 
     private func folder(_ id: String) -> URL { directory.appendingPathComponent(Pairing.digest(id), isDirectory: true) }
 
-    func localTrack(_ id: String, index: Int, pathExtension: String) -> URL? {
-        let file = trackURL(id, index: index, pathExtension: pathExtension)
-        return manifest(id) != nil && files.fileExists(atPath: file.path) ? file : nil
+    func matchingTracks(_ session: [String: Any]) -> [[String: Any]]? {
+        guard let id = session["libraryItemId"] as? String, let saved = manifest(id),
+              let duration = session["duration"] as? Double, saved["duration"] as? Double == duration,
+              saved["audioRevision"] as? String == session["audioRevision"] as? String,
+              let local = saved["tracks"] as? [[String: Any]], !local.isEmpty else { return nil }
+        // An HLS playlist covers the whole book and uses the transcode session ID as its inode.
+        if session["playbackMethod"] as? String == "hls" { return local }
+        guard let tracks = session["tracks"] as? [[String: Any]], tracks.count == local.count else { return nil }
+        for (file, track) in zip(local, tracks) {
+            guard file["ino"] as? String == track["ino"] as? String,
+                  file["startOffset"] as? Double == track["startOffset"] as? Double else { return nil }
+        }
+        return local
+    }
+
+    func localTrack(_ session: [String: Any], index: Int) -> URL? {
+        guard let id = session["libraryItemId"] as? String, let local = matchingTracks(session),
+              local.indices.contains(index) else { return nil }
+        let file = trackURL(id, index: index, pathExtension: Self.fileExtension(local[index]))
+        return files.fileExists(atPath: file.path) ? file : nil
     }
 
     func artwork(_ id: String, path: String, connected: Bool) async -> Data? {
@@ -167,6 +185,7 @@ final class Downloads {
         ]
         try JSONSerialization.data(withJSONObject: record)
             .write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
+        onCompleted?(id)
         return record
     }
 

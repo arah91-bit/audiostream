@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.util.AtomicFile;
 
+import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -16,6 +18,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.function.IntToLongFunction;
 
 final class ListenerLibrary {
     private static final int MAXIMUM_COVER_BYTES = 8 * 1024 * 1024;
@@ -48,6 +51,40 @@ final class ListenerLibrary {
 
     File track(String item, int index) {
         return new File(itemDir(item), index + ".audio");
+    }
+
+    static boolean matchesDownload(String item, JSONObject session, JSONObject saved, IntToLongFunction trackSize) {
+        if (saved == null || !item.equals(session.optString("libraryItemId"))
+                || !item.equals(saved.optString("libraryItemId"))
+                || session.optDouble("duration") != saved.optDouble("duration")
+                || !session.optString("audioRevision").equals(saved.optString("audioRevision"))) return false;
+        JSONArray tracks = session.optJSONArray("tracks"), local = saved.optJSONArray("tracks");
+        if (tracks == null || local == null || tracks.length() == 0 || tracks.length() != local.length()) return false;
+        for (int i = 0; i < tracks.length(); i++) {
+            JSONObject expected = tracks.optJSONObject(i), stored = local.optJSONObject(i);
+            long bytes = trackSize.applyAsLong(i);
+            if (expected == null || stored == null || bytes <= 0 || bytes != stored.optLong("sizeBytes", bytes)
+                    || bytes != expected.optLong("sizeBytes", bytes) || expected.optString("ino").isEmpty()
+                    || !expected.optString("ino").equals(stored.optString("ino"))
+                    || expected.optDouble("duration") != stored.optDouble("duration")
+                    || expected.optDouble("startOffset") != stored.optDouble("startOffset")) return false;
+        }
+        return true;
+    }
+
+    boolean canPlayDownload(String item, JSONObject session, JSONObject saved) {
+        return matchesDownload(item, session, saved, index -> track(item, index).length());
+    }
+
+    TrackSource stream(String item, JSONObject session, int index) throws JSONException {
+        String path = session.getJSONArray("tracks").getJSONObject(index).getString("streamUrl");
+        return new TrackSource(range -> client.open("GET", path, null, listener, range, generation), () -> {
+            try {
+                return canPlayDownload(item, session, localSession(item)) ? track(item, index) : null;
+            } catch (Exception invalidDownload) {
+                return null;
+            }
+        });
     }
 
     JSONObject localSession(String item) throws Exception {
