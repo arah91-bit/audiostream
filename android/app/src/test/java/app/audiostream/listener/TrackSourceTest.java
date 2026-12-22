@@ -3,6 +3,7 @@ package app.audiostream.listener;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -23,6 +24,69 @@ import org.junit.rules.TemporaryFolder;
 public class TrackSourceTest {
     private static final int BLOCK_SIZE = 256 * 1024;
     @Rule public final TemporaryFolder files = new TemporaryFolder();
+
+    @Test public void decoderCanStartWhileTheRestOfTheFirstRangeIsStillInFlight() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        var decoder = Executors.newSingleThreadExecutor();
+        try (TrackSource track = new TrackSource(range -> slowStream(release))) {
+            byte[] sample = new byte[1024];
+            var first = decoder.submit(() -> track.readAt(0, sample, 0, sample.length));
+            try {
+                assertEquals(1024, (int) first.get(1, TimeUnit.SECONDS));
+                assertEquals(42, sample[0]);
+                assertEquals(BLOCK_SIZE, track.getSize());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(1, track.readAt(BLOCK_SIZE - 1, sample, 0, sample.length));
+            assertEquals(73, sample[0]);
+        } finally {
+            release.countDown();
+            decoder.shutdownNow();
+        }
+    }
+
+    @Test public void closingDuringStartupReleasesTheWaitingDecoder() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        var decoder = Executors.newSingleThreadExecutor();
+        TrackSource track = new TrackSource(range -> slowStream(release));
+        try {
+            assertEquals(BLOCK_SIZE, track.getSize());
+            var waiting = decoder.submit(() -> assertThrows(IOException.class,
+                    () -> track.readAt(BLOCK_SIZE - 1, new byte[1], 0, 1)));
+            track.close();
+            waiting.get(1, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            track.close();
+            decoder.shutdownNow();
+        }
+    }
+
+    @Test public void truncatedFirstRangeDoesNotExposeUnreceivedAudio() {
+        try (TrackSource track = new TrackSource(range -> response(0, 1, new ByteArrayInputStream(new byte[1024])))) {
+            assertThrows(IOException.class, () -> track.readAt(1024, new byte[1], 0, 1));
+        }
+    }
+
+    private static HttpURLConnection slowStream(CountDownLatch release) {
+        byte[] audio = new byte[BLOCK_SIZE];
+        audio[0] = 42;
+        audio[BLOCK_SIZE - 1] = 73;
+        return response(0, 1, new ByteArrayInputStream(audio) {
+            @Override public int read(byte[] b, int offset, int length) {
+                if (pos >= 16384) {
+                    try {
+                        release.await();
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        return -1;
+                    }
+                }
+                return super.read(b, offset, Math.min(16384, length));
+            }
+        });
+    }
 
     @Test public void completedDownloadUnblocksDecoderWaitingOnStalledReadAhead() throws Exception {
         File audio = files.newFile();
@@ -135,16 +199,18 @@ public class TrackSourceTest {
 
     private static HttpURLConnection rangeResponse(String range, int blockCount) {
         int start = Integer.parseInt(range.substring("bytes=".length(), range.indexOf('-')));
+        byte[] bytes = new byte[BLOCK_SIZE];
+        bytes[0] = (byte) (start / BLOCK_SIZE + 1);
+        return response(start, blockCount, new ByteArrayInputStream(bytes));
+    }
+
+    private static HttpURLConnection response(int start, int blockCount, InputStream input) {
         return new HttpURLConnection(null) {
             @Override public int getResponseCode() { return 206; }
             @Override public String getHeaderField(String name) {
                 return "bytes " + start + "-" + (start + BLOCK_SIZE - 1) + "/" + (blockCount * BLOCK_SIZE);
             }
-            @Override public InputStream getInputStream() {
-                byte[] bytes = new byte[BLOCK_SIZE];
-                bytes[0] = (byte) (start / BLOCK_SIZE + 1);
-                return new ByteArrayInputStream(bytes);
-            }
+            @Override public InputStream getInputStream() { return input; }
             @Override public void connect() {}
             @Override public void disconnect() {}
             @Override public boolean usingProxy() { return false; }

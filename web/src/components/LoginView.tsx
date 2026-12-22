@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { Headphones } from 'lucide-react';
+import { PageTitle } from './Brand';
+import { useEffect, useState, type FormEvent } from 'react';
 import type { AuthUser } from '@audiostream/shared';
 import { api } from '../api';
 
@@ -11,15 +11,28 @@ interface Props {
 export function LoginView({ onSuccess, onCancel }: Props) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [standalone, setStandalone] = useState<boolean>();
+  const [recovering, setRecovering] = useState(false);
+  const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.authMode(controller.signal)
+      .then(mode => setStandalone(mode.standalone))
+      .catch(() => {}); // Older servers still accept a normal sign-in.
+    return () => controller.abort();
+  }, []);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
-      const res = await api.login(username, password);
+      const res = recovering
+        ? await api.recover(username.trim(), code.trim(), password)
+        : await api.login(username, password);
       onSuccess(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
@@ -29,57 +42,59 @@ export function LoginView({ onSuccess, onCancel }: Props) {
   }
 
   return (
-    <main className="min-h-dvh flex items-center justify-center px-6 py-12 bg-gradient-to-b from-[#090b10] via-[#0e131f] to-[#090b10]">
-      <div className="w-full max-w-sm rounded-3xl bg-zinc-900/80 border border-white/10 p-8 shadow-2xl backdrop-blur">
-        <div className="flex flex-col items-center text-center mb-8">
-          <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-4">
-            <Headphones className="w-7 h-7 text-amber-400" />
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">
-            AudioStream
-          </h1>
-          <p className="text-sm text-zinc-400 mt-1">
-            Sign in with your Audiobookshelf account
+    <main className="sign-in min-h-dvh flex items-center justify-center px-4 py-10">
+      <div className="w-full max-w-sm rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 sm:p-8 shadow-xl">
+        <div className="flex flex-col items-center text-center gap-2 mb-6">
+          <PageTitle>AudioStream</PageTitle>
+          <p className="text-sm text-[var(--text-secondary)]">
+            {recovering ? 'Ask your server owner for a one-time code to set your password.'
+              : standalone === false ? 'Sign in with your Audiobookshelf account' : 'Sign in to your library'}
           </p>
         </div>
 
         <form aria-describedby={error ? 'login-error' : undefined} onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="login-username" className="block text-xs font-medium text-zinc-400 mb-1.5">
+            <label htmlFor="listener-username" className="block mb-1.5">
               Username
             </label>
             <input
-              id="login-username"
-              name="username"
+              id="listener-username"
               type="text"
               autoComplete="username"
+              placeholder="Username"
               required
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full rounded-xl bg-zinc-950/80 border border-white/10 px-4 py-3 text-sm text-white placeholder-zinc-400 focus:outline-none focus:border-amber-500/60"
-              placeholder="Username"
             />
           </div>
 
+          {recovering && (
+            <label className="block">
+              One-time code
+              <input type="password" autoComplete="one-time-code" required value={code}
+                onChange={event => setCode(event.target.value)}
+                className="mt-1.5" />
+            </label>
+          )}
           <div>
-            <label htmlFor="login-password" className="block text-xs font-medium text-zinc-400 mb-1.5">
-              Password
+            <label htmlFor="listener-password" className="block mb-1.5">
+              {recovering ? 'New password (at least 12 characters)' : 'Password'}
             </label>
             <input
-              id="login-password"
-              name="password"
+              id="listener-password"
               type="password"
-              autoComplete="current-password"
+              autoComplete={recovering ? 'new-password' : 'current-password'}
+              placeholder="Password"
+              minLength={recovering ? 12 : undefined}
+              maxLength={recovering ? 1024 : undefined}
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-xl bg-zinc-950/80 border border-white/10 px-4 py-3 text-sm text-white placeholder-zinc-400 focus:outline-none focus:border-amber-500/60"
-              placeholder="Password"
             />
           </div>
 
           {error && (
-            <div role="alert" id="login-error" className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+            <div role="alert" id="login-error" className="rounded-xl status-error px-3.5 py-2.5 text-xs">
               {error}
             </div>
           )}
@@ -87,12 +102,23 @@ export function LoginView({ onSuccess, onCancel }: Props) {
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-semibold py-3 text-sm transition cursor-pointer"
+            className="w-full rounded-xl brand-action disabled:opacity-50 py-3 text-sm transition cursor-pointer"
           >
-            {loading ? 'Signing in…' : 'Sign In'}
+            {loading ? 'Signing in…' : recovering ? 'Set password and sign in' : 'Sign In'}
           </button>
+          {standalone && (
+            <button type="button" disabled={loading} className="w-full text-sm text-[var(--accent)] font-semibold"
+              onClick={() => {
+                setRecovering(!recovering);
+                setError(null);
+                setPassword('');
+                setCode('');
+              }}>
+              {recovering ? 'Back to sign in' : 'Set or reset password with a code'}
+            </button>
+          )}
           {onCancel && (
-            <button type="button" onClick={onCancel} className="w-full text-sm text-zinc-300">
+            <button type="button" onClick={onCancel} className="w-full text-sm text-[var(--text-secondary)]">
               Continue offline
             </button>
           )}

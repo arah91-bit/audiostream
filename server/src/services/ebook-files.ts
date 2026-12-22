@@ -4,7 +4,7 @@ import { loadBuffer } from 'cheerio';
 import { PDFDocument } from 'pdf-lib';
 import { fromBufferPromise, type Entry } from 'yauzl';
 import { crc32 } from 'node:zlib';
-import type { EbookChapter, EbookEpubSection, EbookFormat } from '@audiostream/shared';
+import type { EbookChapter, EbookFormat } from '@audiostream/shared';
 
 export const ebookLimit = 64 * 1024 * 1024;
 
@@ -44,47 +44,6 @@ export interface EbookFile {
   creator?: string;
 }
 
-function archiveTarget(base: string, href: string) {
-  const supplied = href.trim();
-  if (!supplied || /^(?:[\w+.-]+:|[\/\\])/.test(supplied)) return null;
-  const hash = supplied.indexOf('#');
-  try {
-    const rawPath = decodeURIComponent(hash < 0 ? supplied : supplied.slice(0, hash));
-    const path = rawPath ? posix.normalize(posix.join(posix.dirname(base), rawPath)) : base;
-    const fragment = hash < 0 ? '' : decodeURIComponent(supplied.slice(hash + 1));
-    return path.startsWith('../') || path.startsWith('/') || path.includes('\\') ? null : { path, fragment };
-  } catch { return null; }
-}
-
-const imageTypes: Record<string, string> = {
-  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif',
-};
-
-export async function readEpubImage(bytes: Buffer, path: string) {
-  const type = imageTypes[posix.extname(path).toLowerCase()];
-  if (!type) return null;
-  const archive = await fromBufferPromise(bytes, { lazyEntries: true, autoClose: false });
-  try {
-    if (archive.entryCount > 10_000) return null;
-    for await (const entry of archive.eachEntry()) {
-      if (entry.fileName !== path || entry.uncompressedSize > 5 * 1024 * 1024) continue;
-      const stream = await archive.openReadStreamPromise(entry);
-      const chunks: Buffer[] = [];
-      for await (const chunk of stream) chunks.push(chunk);
-      const data = Buffer.concat(chunks);
-      if (crc32(data) !== entry.crc32) return null;
-      const valid = type === 'image/jpeg' ? data[0] === 0xff && data[1] === 0xd8 :
-        type === 'image/png' ? data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) :
-        type === 'image/webp' ? data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP' :
-        /^GIF8[79]a/.test(data.toString('ascii', 0, 6));
-      return valid ? { data, type } : null;
-    }
-    return null;
-  } finally {
-    archive.close();
-  }
-}
-
 async function readEpub(bytes: Buffer): Promise<Pick<EbookFile, 'chapters' | 'language' | 'publicationTitle' | 'creator'>> {
   const archive = await fromBufferPromise(bytes, { lazyEntries: true, autoClose: false });
   const entries = new Map<string, Entry>();
@@ -117,30 +76,6 @@ async function readEpub(bytes: Buffer): Promise<Pick<EbookFile, 'chapters' | 'la
     const manifest = new Map(pkg('manifest > item').toArray().map((item) => [
       pkg(item).attr('id'), pkg(item).attr('href'),
     ]));
-    const labels = new Map<string, string>();
-    const addLabel = (navigationFile: string, href: string | undefined, label: string) => {
-      const target = href ? archiveTarget(navigationFile, href) : null;
-      if (target && label.trim() && !labels.has(target.path)) labels.set(target.path, label.trim().slice(0, 200));
-    };
-    const nav = pkg('manifest > item').toArray().find((item) => pkg(item).attr('properties')?.split(/\s+/).includes('nav'));
-    const navPath = nav && archiveTarget(opf, pkg(nav).attr('href') ?? '')?.path;
-    const ncxHref = manifest.get(pkg('spine').attr('toc'));
-    const ncxPath = ncxHref ? archiveTarget(opf, ncxHref)?.path : null;
-    if (navPath) {
-      try {
-        const html = loadBuffer(await read(navPath));
-        html('nav').filter((_i, element) => html(element).attr('epub:type')?.split(/\s+/).includes('toc') ?? false)
-          .find('a[href]').each((_i, element) => { addLabel(navPath, html(element).attr('href'), html(element).text()); });
-      } catch { /* Use spine headings if the publication's navigation document is unavailable. */ }
-    }
-    if (ncxPath && !labels.size) {
-      try {
-        const xml = loadBuffer(await read(ncxPath), { xml: true });
-        xml('navPoint').each((_i, element) => {
-          addLabel(ncxPath, xml(element).children('content').attr('src'), xml(element).children('navLabel').text());
-        });
-      } catch { /* Use spine headings if the publication's navigation document is unavailable. */ }
-    }
     const spine = pkg('spine > itemref').toArray();
     if (spine.length > 2000) throw new Error('Too many EPUB chapters');
     const chapters: EbookChapter[] = [];
@@ -154,44 +89,9 @@ async function readEpub(bytes: Buffer): Promise<Pick<EbookFile, 'chapters' | 'la
         chapter('title').first().text().trim() || `Section ${chapters.length + 1}`;
       chapter('br').replaceWith('\n');
       chapter('p,li,blockquote,div,section,h1,h2,h3,h4,pre').before('\n').after('\n');
-      const epub: EbookEpubSection = { path: name, label: labels.get(name) ?? title, anchors: [], links: [], images: [] };
-      type Marker = { fragment: string } | { target: { path: string; fragment: string }; label: string } | { image: string; alt: string };
-      const markers: Marker[] = [];
-      const marker = (data: Marker) => `\uE000${markers.push(data) - 1}\uE001`;
-      chapter('body [id], body a[href], body img[src]').each((_index, element) => {
-        if (markers.length > 4000) return;
-        const entry = chapter(element);
-        const fragment = entry.attr('id')?.trim();
-        if (fragment) entry.before(marker({ fragment }));
-        const href = entry.attr('href');
-        const target = href ? archiveTarget(name, href) : null;
-        if (target && entries.has(target.path)) entry.before(marker({ target, label: entry.text().trim().slice(0, 120) }));
-        const src = entry.attr('src');
-        const image = src ? archiveTarget(name, src) : null;
-        if (image && entries.has(image.path) && Object.hasOwn(imageTypes, posix.extname(image.path).toLowerCase())) {
-          entry.before(marker({ image: image.path, alt: entry.attr('alt')?.trim().slice(0, 250) ?? '' }));
-        }
-      });
-      const paragraphs: string[] = [];
-      const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
-      for (const row of chapter('body').text().split(/\n+/)) {
-        const pattern = /\uE000(\d+)\uE001/g;
-        let clean = '', end = 0;
-        for (const match of row.matchAll(pattern)) {
-          clean += row.slice(end, match.index);
-          end = match.index + match[0].length;
-          const data = markers[Number(match[1])];
-          if (!data) continue;
-          const prefix = normalize(clean);
-          const position = { paragraph: paragraphs.length, word: prefix ? prefix.split(' ').length - Number(!/\s$/.test(clean)) : 0 };
-          if ('fragment' in data) epub.anchors.push({ fragment: data.fragment, position });
-          else if ('target' in data) epub.links.push({ position, ...data.target, label: data.label });
-          else epub.images.push({ paragraph: paragraphs.length, path: data.image, alt: data.alt });
-        }
-        clean = normalize(clean + row.slice(end));
-        if (clean) paragraphs.push(clean);
-      }
-      if (paragraphs.length) chapters.push({ title, paragraphs, epub });
+      const paragraphs = chapter('body').text().split(/\n+/)
+        .map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+      if (paragraphs.length) chapters.push({ title, paragraphs });
     }
     if (!chapters.length) throw new Error('EPUB has no readable text');
     const publicationTitle = pkg('metadata > dc\\:title, metadata > title').first().text().trim();

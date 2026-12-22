@@ -7,3 +7,6 @@ data
 *.db-*
 .git
 .env
+audiobookshelf
+**/build
+**/.gradle

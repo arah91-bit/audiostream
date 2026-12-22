@@ -1,32 +1,27 @@
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
 
-export interface MultipartImportConfig {
-  absUrl: string;
-  absToken: string;
-  stagingLibraryId: string;
-  targetLibraryId: string;
-  stagingDirectory: string;
-  targetDirectory: string;
-  absTargetDirectory: string;
-  spokarrUrl: string;
-  spokarrAdminUser: string;
-  spokarrAdminPass: string;
-}
-
-export interface AudioImportConfig {
-  stagingDirectory: string;
-  targetDirectory: string;
-  absTargetDirectory: string;
-}
-
-export interface PersonalImportConfig extends AudioImportConfig {
-  completedDirectory: string;
+export interface PersonalImportConfig {
   remoteDirectory: string;
+  completedDirectory: string;
+}
+
+function ebookMapping(prefix: string): PersonalImportConfig | undefined {
+  const remoteDirectory = env(prefix + '_REMOTE_DIRECTORY').replace(/\/+$/, '');
+  const completedDirectory = env(prefix + '_COMPLETED_DIRECTORY').replace(/\/+$/, '');
+  if (!remoteDirectory && !completedDirectory) return;
+  if (!remoteDirectory.startsWith('/') || !completedDirectory.startsWith('/')) {
+    throw new Error('Ebook downloader mappings require two absolute directory paths');
+  }
+  return { remoteDirectory, completedDirectory };
 }
 
 export interface AppConfig {
+  mode?: 'auto' | 'standalone' | 'migration';
+  mediaDir?: string;
+  independentSpokarr?: boolean;
+  personalTorrentImport?: PersonalImportConfig;
+  sabnzbdImport?: PersonalImportConfig;
   port: number;
   nodeEnv: string;
   listenerUrl?: string;
@@ -40,69 +35,21 @@ export interface AppConfig {
   sessionSecret: string;
   pushbulletApiKey: string;
   dbPath: string;
-  multipart?: MultipartImportConfig;
-  librivoxImport?: AudioImportConfig;
-  torboxImport?: AudioImportConfig;
-  personalTorrentImport?: PersonalImportConfig;
-  sabnzbdImport?: PersonalImportConfig;
 }
 
 function env(name: string, fallback = ''): string {
   return (process.env[name] ?? fallback).trim();
 }
 
-function multipartImportConfig(): MultipartImportConfig | undefined {
-  const settings = {
-    absUrl: env('MULTIPART_ABS_URL'),
-    absToken: env('MULTIPART_ABS_API_KEY'),
-    stagingLibraryId: env('MULTIPART_STAGING_LIBRARY_ID'),
-    targetLibraryId: env('MULTIPART_TARGET_LIBRARY_ID'),
-    stagingDirectory: env('MULTIPART_WORK_DIRECTORY'),
-    targetDirectory: env('MULTIPART_TARGET_DIRECTORY'),
-    absTargetDirectory: env('MULTIPART_ABS_TARGET_DIRECTORY'),
-    spokarrUrl: env('MULTIPART_SPOKARR_URL'),
-    spokarrAdminUser: env('MULTIPART_SPOKARR_USER'),
-    spokarrAdminPass: env('MULTIPART_SPOKARR_PASSWORD'),
-  };
-  const values = Object.values(settings);
-  if (values.every((value) => !value)) return undefined;
-  if (values.some((value) => !value)) throw new Error('Set all MULTIPART_ import settings to enable staging.');
-  if (settings.stagingLibraryId === settings.targetLibraryId) {
-    throw new Error('Multipart staging and target libraries must be distinct.');
-  }
-  if (![settings.stagingDirectory, settings.targetDirectory, settings.absTargetDirectory].every(isAbsolute)) {
-    throw new Error('Multipart import directories must use absolute paths.');
-  }
-  return settings;
-}
-
-export type LibrivoxImportConfig = AudioImportConfig;
-
-function audioImportConfig(provider: 'LIBRIVOX' | 'TORBOX' | 'PERSONAL_TORRENT' | 'PERSONAL_NZB'): AudioImportConfig | undefined {
-  const settings = {
-    stagingDirectory: env(`${provider}_WORK_DIRECTORY`),
-    targetDirectory: env(`${provider}_TARGET_DIRECTORY`),
-    absTargetDirectory: env(`${provider}_ABS_TARGET_DIRECTORY`),
-  };
-  const paths = Object.values(settings);
-  if (paths.every((value) => !value)) return undefined;
-  if (!paths.every(isAbsolute)) throw new Error(`Set all ${provider}_ import directories to absolute paths.`);
-  return settings;
-}
-
-export function personalImportConfig(provider: 'PERSONAL_TORRENT' | 'PERSONAL_NZB'): PersonalImportConfig | undefined {
-  const audio = audioImportConfig(provider);
-  const completedDirectory = env(`${provider}_COMPLETED_DIRECTORY`);
-  const remoteDirectory = env(`${provider}_REMOTE_DIRECTORY`);
-  if (!audio && !completedDirectory && !remoteDirectory) return undefined;
-  if (!audio || !isAbsolute(completedDirectory) || !isAbsolute(remoteDirectory)) {
-    throw new Error(`Set all ${provider}_ import directories to absolute paths.`);
-  }
-  return { ...audio, completedDirectory, remoteDirectory };
-}
-
 export function loadConfig(): AppConfig {
+  const mode = env('AUDIOSTREAM_MODE') || 'auto';
+  if (!['auto', 'standalone', 'migration'].includes(mode)) throw new Error('Unknown AUDIOSTREAM_MODE');
   return {
+    mode: mode as AppConfig['mode'],
+    mediaDir: env('AUDIOSTREAM_MEDIA_DIR') || '/media/audiobooks',
+    independentSpokarr: env('AUDIOSTREAM_INDEPENDENT_SPOKARR') === 'true',
+    personalTorrentImport: ebookMapping('PERSONAL_TORRENT'),
+    sabnzbdImport: ebookMapping('PERSONAL_NZB'),
     port: Number(env('PORT', '5058')) || 5058,
     nodeEnv: env('NODE_ENV', 'development'),
     absUrl: '',
@@ -113,11 +60,6 @@ export function loadConfig(): AppConfig {
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     pushbulletApiKey: '',
     dbPath: env('DB_PATH', './data/audiostream.db'),
-    multipart: multipartImportConfig(),
-    librivoxImport: audioImportConfig('LIBRIVOX'),
-    torboxImport: audioImportConfig('TORBOX'),
-    personalTorrentImport: personalImportConfig('PERSONAL_TORRENT'),
-    sabnzbdImport: personalImportConfig('PERSONAL_NZB'),
   };
 }
 

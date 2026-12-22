@@ -8,7 +8,7 @@ The published **v0.3.1** image predates the reader. For a new installation, use 
 
 ```sh
 git clone https://github.com/arah91-bit/audiostream.git
-cd audiostream
+cd audiostream/audiobookshelf
 docker compose -f compose.yaml -f compose.local.yaml up -d --build
 curl --fail --retry 10 --retry-connrefused --retry-delay 2 http://localhost:5058/api/health
 ```

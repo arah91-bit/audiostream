@@ -7,6 +7,7 @@ export function registerOwnerConfigurationRoutes(
   app: FastifyInstance,
   configuration: InstallationConfiguration,
   preHandler: preHandlerHookHandler,
+  standalone = false, allowSource = true,
 ): void {
   app.get('/api/owner/configuration', { preHandler }, async () => configuration.view());
   app.get('/api/owner/configuration/pairing-qr', { preHandler }, async (_request, reply) => {
@@ -15,7 +16,7 @@ export function registerOwnerConfigurationRoutes(
     const image = await QRCode.toBuffer(listenerUrl, { type: 'png' });
     return reply.type('image/png').send(image);
   });
-  app.post<{ Body: { absUrl?: string; absApiKey?: string } }>(
+  if (!standalone) app.post<{ Body: { absUrl?: string; absApiKey?: string } }>(
     '/api/owner/configuration/audiobookshelf/libraries',
     { preHandler, bodyLimit: 16_384 },
     async (request, reply) => {
@@ -32,6 +33,10 @@ export function registerOwnerConfigurationRoutes(
   );
   app.patch('/api/owner/configuration', { preHandler, bodyLimit: 128_000 }, async (request, reply) => {
     try {
+      const keys = Object.keys(request.body ?? {});
+      if (keys.some(key => (standalone && key.startsWith('abs')) || (!allowSource && key.startsWith('spokarr')))) {
+        return reply.code(400).send({ error: 'Integration unavailable in this installation.' });
+      }
       await configuration.update(request.body);
       return configuration.view();
     } catch (error) {

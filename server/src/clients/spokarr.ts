@@ -1,8 +1,5 @@
-import { continueAudibleGenre } from './audible-genre.js';
 export interface SpokarrBook {
   asin: string;
-  manual?: boolean;
-  drama?: boolean;
   title: string;
   subtitle?: string | null;
   authors?: string[];
@@ -10,8 +7,6 @@ export interface SpokarrBook {
   minutes?: number | null;
   abridged?: boolean;
   release?: string | null;
-  bitrateKbps?: number | null;
-  audioFormat?: string | null;
   series?: { title: string; seq?: string | null }[];
   cover?: string | null;
   coverSmall?: string | null;
@@ -53,29 +48,7 @@ export interface SpokarrRequest {
   eta?: string;
   absId?: string | null;
   book?: SpokarrBook;
-  release?: { title: string; size?: number; protocol?: string } | null;
   message?: { code?: string; params?: Record<string, unknown> } | null;
-}
-
-export interface ManualBook {
-  title: string;
-  author: string;
-  narrator: string;
-  requireNarrator: true;
-  language: string;
-  year: string;
-  kind: 'drama' | 'audiobook';
-  abridged: boolean;
-}
-
-export interface ManualRelease {
-  guid: string;
-  title: string;
-  ok: boolean;
-  size?: number;
-  protocol?: string;
-  plus: string[];
-  minus: string[];
 }
 
 export class SpokarrHttpError extends Error {
@@ -90,8 +63,8 @@ export class SpokarrHttpError extends Error {
 
 class SpokarrSession {
   private sessionCookie: string | null = null;
-  private retryLoginAt = 0;
   private loginPromise: Promise<void> | null = null;
+  private loginRetryAt = 0;
 
   constructor(
     private readonly baseUrl: string,
@@ -107,7 +80,9 @@ class SpokarrSession {
   private async ensureSession(signal: AbortSignal): Promise<void> {
     if (this.sessionCookie) return;
     if (this.loginPromise) return this.loginPromise;
-    if (Date.now() < this.retryLoginAt) throw new SpokarrHttpError(429, 'Spokarr service login is rate limited.');
+    if (Date.now() < this.loginRetryAt) {
+      throw new SpokarrHttpError(429, 'Spokarr service login is temporarily rate limited');
+    }
 
     this.loginPromise = (async () => {
       if (!this.baseUrl || !this.adminUser || !this.adminPass) {
@@ -124,13 +99,12 @@ class SpokarrSession {
         }),
       });
       void res.body?.cancel().catch(() => {});
+      if (res.status === 429) {
+        const retryAfter = res.headers.get('retry-after')?.trim() ?? '';
+        const delay = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+        this.loginRetryAt = Date.now() + (Number.isFinite(delay) && delay > 0 ? delay : 60_000);
+      }
       if (!res.ok) {
-        if (res.status === 429) {
-          const value = res.headers.get('retry-after');
-          const seconds = value && /^\d+$/.test(value) ? Number(value) : NaN;
-          const deadline = Number.isFinite(seconds) ? Date.now() + seconds * 1000 : Date.parse(value ?? '');
-          this.retryLoginAt = deadline > Date.now() ? deadline : Date.now() + 10 * 60_000;
-        }
         throw new SpokarrHttpError(res.status, `Spokarr service login failed (${res.status})`);
       }
       const setCookie = res.headers.getSetCookie?.() ?? [];
@@ -193,6 +167,7 @@ class SpokarrSession {
 
 export class SpokarrClient {
   private session: SpokarrSession;
+  private candidate?: SpokarrSession;
 
   constructor(
     baseUrl: string,
@@ -205,27 +180,29 @@ export class SpokarrClient {
 
   setConnection(baseUrl: string, adminUser: string, adminPass: string): void {
     if (!this.session.matches(baseUrl, adminUser, adminPass)) {
-      this.session = new SpokarrSession(baseUrl, adminUser, adminPass, this.timeoutMs);
+      this.session = this.candidate?.matches(baseUrl, adminUser, adminPass)
+        ? this.candidate
+        : new SpokarrSession(baseUrl, adminUser, adminPass, this.timeoutMs);
+      this.candidate = undefined;
     }
   }
 
-  manualRequests() {
-    const session = this.session;
-    return {
-      search: (book: ManualBook) => session.request<ManualRelease[]>('/api/requests/manual/search', {
-        method: 'POST', body: JSON.stringify(book),
-      }),
-      submit: (book: ManualBook, guid: string) => session.request<SpokarrRequest>('/api/requests/manual', {
-        method: 'POST', body: JSON.stringify({ ...book, guid }),
-      }),
-      list: () => session.getRequests(),
-    };
+  async checkConnection(baseUrl: string, adminUser: string, adminPass: string): Promise<void> {
+    let session = this.session;
+    if (!session.matches(baseUrl, adminUser, adminPass)) {
+      if (!this.candidate?.matches(baseUrl, adminUser, adminPass)) {
+        this.candidate = new SpokarrSession(baseUrl, adminUser, adminPass, this.timeoutMs);
+      }
+      session = this.candidate;
+    }
+    const requests = await session.request<unknown>('/api/requests', {}, AbortSignal.timeout(5000));
+    if (!Array.isArray(requests)) throw new Error('Unexpected Spokarr response');
   }
 
   async search(
     query: string,
     limit = 50,
-    options?: { genre?: string; continueGenre?: boolean }
+    options?: { genre?: string; timeoutMs?: number }
   ): Promise<SpokarrBook[]> {
     const params = new URLSearchParams({
       limit: String(limit),
@@ -236,15 +213,11 @@ export class SpokarrClient {
     if (options?.genre) {
       params.set('genre', options.genre);
     }
-    const session = this.session;
-    const books = await session.request<SpokarrBook[]>(`/api/search?${params.toString()}`);
-    if (!options?.genre || !options.continueGenre || query || !books.length) return books;
-    try {
-      const { region } = await session.request<{ region: string }>('/api/config');
-      return await continueAudibleGenre(books, options.genre, region, AbortSignal.timeout(this.timeoutMs));
-    } catch {
-      return books;
-    }
+    return this.session.request<SpokarrBook[]>(
+      `/api/search?${params.toString()}`,
+      {},
+      options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined
+    );
   }
 
   async discover(): Promise<SpokarrDiscoverRow[]> {

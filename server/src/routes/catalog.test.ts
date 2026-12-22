@@ -1,5 +1,4 @@
-import { afterEach, onTestFinished, describe, expect, it, vi } from 'vitest';
-import type { SearchCatalogResponse } from '@audiostream/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
 import { AbsClient, type AbsUserProgress } from '../clients/abs.js';
@@ -67,177 +66,34 @@ describe('author and series catalog routes (app.inject)', () => {
     }
   });
 
-  it('retries the catalog after a transient search error on the same query', async () => {
+  it('does not accept unauthenticated debug telemetry', async () => {
+    const app = await buildApp({ config: makeTestConfig(), db: openDatabase(':memory:') });
+    apps.push(app);
+    const response = await app.inject({ method: 'POST', url: '/api/debug/telemetry', payload: { q: 'private' } });
+    expect(response.statusCode).toBe(404);
+  });
+
+  it('retries failed search sources without losing healthy cached results', async () => {
     const config = makeTestConfig();
-    const search = vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValue([
-      {asin:'B000000001',title:'Recovered book',authors:['Author']},
+    const searchLibrary = vi.fn(async () => [
+      { id: 'a1', media: { metadata: { title: 'Dune', authorName: 'Frank Herbert' } } },
     ]);
-    const app = await buildApp({config, db:openDatabase(':memory:'),
-      abs:{searchLibrary:async () => []} as unknown as AbsClient, spokarr:{search} as unknown as SpokarrClient});
+    const search = vi.fn(async () => [{ asin: 'B123456789', title: 'Dune Messiah', authors: ['Frank Herbert'] }])
+      .mockRejectedValueOnce(new Error('offline'));
+    const app = await buildApp({
+      config, db: openDatabase(':memory:'),
+      abs: { searchLibrary } as unknown as AbsClient,
+      spokarr: { search } as unknown as SpokarrClient,
+    });
     apps.push(app);
-    const request = () => app.inject({url:'/api/search?q=Recovered', headers:{cookie:authCookie(config)}});
-    expect((await request()).json().items).toHaveLength(0);
+    const request = () => app.inject({ method: 'GET', url: '/api/search?q=Dune', headers: { cookie: authCookie(config) } });
     expect((await request()).json().items).toHaveLength(1);
-  });
-
-  it('groups catalog title and author variants while keeping uncertain performances selectable', async () => {
-    const config = makeTestConfig();
-    const abs = {
-      searchLibrary: vi.fn(async () => [{
-        id: 'abs-river',
-        media: { metadata: {
-          title: 'The River’s Edge: A Memoir',
-          authors: [{ name: 'Author, Jane M.' }],
-          narrators: ['Alex Read'],
-        } },
-      }]),
-    } as unknown as AbsClient;
-    const spokarr = {
-      search: vi.fn(async () => [{
-        asin: 'B000RIVER1',
-        title: "The River's Edge",
-        subtitle: 'A Memoir',
-        authors: ['Jane M Author'],
-        narrators: ['Pat Reader'],
-      }]),
-    } as unknown as SpokarrClient;
-    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
-    apps.push(app);
-    const response = await app.inject({
-      url: '/api/search?q=River',
-      headers: { cookie: authCookie(config) },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json().items).toEqual([expect.objectContaining({
-      id: 'abs::abs-river',
-      libraryItemId: 'abs-river',
-      defaultEdition: expect.objectContaining({ libraryItemId: 'abs-river', narrators: ['Alex Read'] }),
-      editions: expect.arrayContaining([
-        expect.objectContaining({ libraryItemId: 'abs-river', narrators: ['Alex Read'] }),
-        expect.objectContaining({ libraryItemId: null, narrators: ['Pat Reader'] }),
-      ]),
-    })]);
-  });
-
-  it('keeps languages, volumes, and omnibus collections on separate search cards', async () => {
-    const config = makeTestConfig();
-    const abs = {
-      searchLibrary: vi.fn(async () => [{
-        id: 'abs-river',
-        media: { metadata: {
-          title: 'The River’s Edge', authorName: 'Jane Author', language: 'English',
-        } },
-      }]),
-    } as unknown as AbsClient;
-    const common = { title: "The River's Edge", authors: ['Jane Author'] };
-    const spokarr = {
-      search: vi.fn(async () => [
-        { ...common, asin: 'B000RIVER1', language: 'en-US' },
-        { ...common, asin: 'B000RIVER2', language: 'Spanish' },
-        { ...common, asin: 'B000RIVER3', language: 'English', subtitle: 'Volume 2' },
-        { ...common, asin: 'B000RIVER4', language: 'English', subtitle: 'Omnibus' },
-      ]),
-    } as unknown as SpokarrClient;
-    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
-    apps.push(app);
-    const response = await app.inject({
-      url: '/api/search?q=River',
-      headers: { cookie: authCookie(config) },
-    });
-
-    expect(response.statusCode).toBe(200);
-    const { items } = response.json<SearchCatalogResponse>();
-    expect(items.map((book) => book.editions.flatMap((edition) => edition.asins)))
-      .toEqual(expect.arrayContaining([
-        ['B000RIVER1'], ['B000RIVER2'], ['B000RIVER3'], ['B000RIVER4'],
-      ]));
-    expect(items).toHaveLength(4);
-    expect(new Set(items.map((book) => book.id)).size).toBe(4);
-    expect(items.find((book) => book.inLibrary)?.editions.flatMap((edition) => edition.asins))
-      .toEqual(['B000RIVER1']);
-  });
-
-  it('returns the library Play target before a remote catalog responds and preserves it afterward', async () => {
-    const config = makeTestConfig();
-    const abs = {
-      searchLibrary: vi.fn(async () => [{
-        id: 'abs-river',
-        media: { metadata: { title: 'River', authorName: 'Jane Author' } },
-      }]),
-    } as unknown as AbsClient;
-    let finishCatalog!: (books: SpokarrBook[]) => void;
-    const catalog = new Promise<SpokarrBook[]>((resolve) => { finishCatalog = resolve; });
-    const spokarr = { search: vi.fn(() => catalog) } as unknown as SpokarrClient;
-    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
-    apps.push(app);
-
-    const headers = { cookie: authCookie(config) };
-    const combined = app.inject({ url: '/api/search?q=River', headers });
-    const request = app.inject({ url: '/api/search?q=River&scope=library', headers });
-    let preview;
-    try {
-      preview = await Promise.race([
-        request,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 300)),
-      ]);
-    } finally {
-      finishCatalog([{ asin: 'B000RIVER1', title: 'River (Dramatized Adaptation)', authors: ['Jane Author'] }]);
-    }
-
-    const full = await combined;
-    expect(preview?.statusCode).toBe(200);
-    const expectedTarget = {
-      id: 'abs::abs-river',
-      libraryItemId: 'abs-river',
-      defaultEdition: { id: 'edition::abs::abs-river', libraryItemId: 'abs-river' },
-    };
-    expect(preview?.json<SearchCatalogResponse>().items).toEqual([expect.objectContaining({
-      ...expectedTarget,
-      defaultEdition: expect.objectContaining(expectedTarget.defaultEdition),
-    })]);
-    expect(full.json<SearchCatalogResponse>().items).toEqual([expect.objectContaining({
-      ...expectedTarget,
-      defaultEdition: expect.objectContaining(expectedTarget.defaultEdition),
-      editions: expect.arrayContaining([expect.objectContaining({ primaryAsin: 'B000RIVER1', libraryItemId: null })]),
-    })]);
-  });
-
-  it('keeps a catalog edition separate when its narrator contradicts the library metadata', async () => {
-    const config = makeTestConfig();
-    const abs = {
-      searchLibrary: vi.fn(async () => [{
-        id: 'abs-river',
-        media: { metadata: {
-          title: 'River', authorName: 'Jane Author', asin: 'B000RIVER1', narrators: ['Alex Read'],
-        } },
-      }]),
-    } as unknown as AbsClient;
-    const spokarr = {
-      search: vi.fn(async () => [{
-        asin: 'B000RIVER1', title: 'River', authors: ['Jane Author'], narrators: ['Pat Reader'],
-        status: { state: 'available', absId: 'abs-river' },
-      }]),
-    } as unknown as SpokarrClient;
-    const app = await buildApp({ config, db: openDatabase(':memory:'), abs, spokarr });
-    apps.push(app);
-    const response = await app.inject({
-      url: '/api/search?q=River',
-      headers: { cookie: authCookie(config) },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json().items).toEqual([expect.objectContaining({
-      editions: [
-        expect.objectContaining({ libraryItemId: 'abs-river', narrators: ['Alex Read'] }),
-        expect.objectContaining({ libraryItemId: null, narrators: ['Pat Reader'] }),
-      ],
-    })]);
+    expect((await request()).json().items).toHaveLength(2);
+    expect(searchLibrary).toHaveBeenCalledTimes(1);
+    expect(search).toHaveBeenCalledTimes(2);
   });
 
   it('GET /api/authors/:name requires auth and aggregates owned + unowned books with inLibrary and completion status', async () => {
-    const catalog = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({products: []}));
-    onTestFinished(() => catalog.mockRestore());
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
 
@@ -345,66 +201,6 @@ describe('author and series catalog routes (app.inject)', () => {
     expect(wor.progress).toBeNull();
   });
 
-  it('combines configured series catalogs and switches to a single provider', async () => {
-    const config = makeTestConfig();
-    const title = 'Example Cycle';
-    const publicCatalog = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
-      const url = new URL(String(input));
-      if (url.hostname === 'audnexus.test') return Response.json([{
-        asin: 'B000000002', title: 'Second adventure', authors: [{name:'An Author'}],
-        narrators: [{name:'A Reader'}], region:'us', runtimeLengthMin:100,
-        seriesPrimary:{name:title,position:'2'},
-      }]);
-      throw new Error('Unselected catalog was requested');
-    });
-    onTestFinished(() => publicCatalog.mockRestore());
-    const search = vi.fn(async () => [{asin:'B000000001',title:'First adventure',
-      authors:['An Author'],series:[{title,seq:'1'}]},
-      {asin:'B000000002',title:'The Second adventure',authors:['An Author'],series:[{title,seq:'2'}]}]);
-    const app = await buildApp({config, db:openDatabase(':memory:'),
-      abs:{sessionIsAdmin:async () => true} as unknown as AbsClient,
-      spokarr:{search} as unknown as SpokarrClient});
-    apps.push(app);
-    const headers = {cookie: SESSION_COOKIE_NAME + '=' + sealSession({
-      absToken:'owner-token', user:{id:'owner',username:'owner',type:'admin'},
-    }, config.sessionSecret)};
-    const set = (payload:Record<string,string>) => app.inject({method:'PATCH',url:'/api/owner/configuration',headers,payload});
-    const read = async () => (await app.inject({url:'/api/series/Example%20Cycle',headers})).json().items;
-    expect((await set({seriesMetadataSources:'spokarr,audnexus',audnexusEnabled:'true',audnexusUrl:'http://audnexus.test'})).statusCode).toBe(200);
-    expect((await read()).map((b: {title:string}) => b.title)).toEqual(['First adventure','The Second adventure']);
-    expect((await set({seriesMetadataSources:'audnexus'})).statusCode).toBe(200);
-    expect((await read()).map((b: {title:string}) => b.title)).toEqual(['Second adventure']);
-    expect(search).toHaveBeenCalledTimes(1);
-    expect(publicCatalog.mock.calls.every(([url]) => new URL(String(url)).hostname === 'audnexus.test')).toBe(true);
-  });
-
-  it('loads the numbered series members when Spokarr is unavailable and the library is empty', async () => {
-    const config = makeTestConfig();
-    const series = 'The Primal Hunter';
-    const links = ['16', '2', '1'].map(sequence => ({
-      asin: 'B' + sequence.padStart(9, '0'), sequence, relationship_type: 'series', relationship_to_product: 'child',
-    }));
-    const fetchCatalog = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
-      const url = new URL(String(input));
-      if (url.searchParams.has('keywords')) return Response.json({ products: [
-        { series: [{ title: series, asin: 'B09MZKWFTB' }] },
-      ] });
-      if (url.pathname.endsWith('/B09MZKWFTB')) return Response.json({ product: { relationships: links } });
-      if (!url.searchParams.has('asins')) throw new Error('Unexpected catalog call');
-      return Response.json({ products: links.map(link => ({ asin: link.asin, title: series + ' ' + link.sequence,
-        content_delivery_type: 'MultiPartBook', authors: [{name: 'Zogarth'}] })) });
-    });
-    try {
-      const app = await buildApp({ config, db: openDatabase(':memory:'),
-        abs: {searchLibrary: async () => [], getMeProgress: async () => new Map()} as unknown as AbsClient,
-        spokarr: { search: async () => { throw new Error('Upstream unavailable'); } } as unknown as SpokarrClient });
-      apps.push(app);
-      const res = await app.inject({ url: '/api/series/The%20Primal%20Hunter', headers: { cookie: authCookie(config) } });
-      expect(res.statusCode).toBe(200);
-      expect(res.json().items.map((book: {series: {seq:string}[]}) => book.series[0].seq)).toEqual(['1', '2', '16']);
-    } finally { fetchCatalog.mockRestore(); }
-  });
-
   it.each([
     { url: '/api/series/Cosmere%20Standalones', directHit: false },
     { url: '/api/series/Cosmere%20Standalones', directHit: true },
@@ -463,8 +259,6 @@ describe('author and series catalog routes (app.inject)', () => {
   });
 
   it('GET /api/series/:title orders books by sequence number (#1, #2, #3, ...) and annotates inLibrary and completion status', async () => {
-    const publicCatalog = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ products: [] }));
-    onTestFinished(() => publicCatalog.mockRestore());
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
 
@@ -711,6 +505,19 @@ describe('author and series catalog routes (app.inject)', () => {
     ]);
     expect(genreBody.items[0].inLibrary).toBe(true);
 
+    const aliasResponse = await app.inject({
+      method: 'GET',
+      url: '/api/genres/Sci-Fi',
+      headers: { cookie: authCookie(config) },
+    });
+    expect(aliasResponse.statusCode).toBe(200);
+    expect(aliasResponse.json().items).toContainEqual(expect.objectContaining({
+      title: 'We Are Legion (We Are Bob)', inLibrary: false,
+    }));
+    expect(spokarr.search).toHaveBeenCalledWith('', 250, {
+      genre: 'Science Fiction', timeoutMs: 60_000,
+    });
+
     // Genre fallback when ?genre= returns empty -> filters search results by genre segment
     const parentGenreRes = await app.inject({
       method: 'GET',
@@ -721,141 +528,5 @@ describe('author and series catalog routes (app.inject)', () => {
     expect(
       parentGenreRes.json().items.map((b: { title: string }) => b.title)
     ).toEqual(['Project Hail Mary', 'We Are Legion (We Are Bob)']);
-  });
-
-  it('GET /api/items/:itemId includes chapters and tracks from Audiobookshelf expanded item metadata', async () => {
-    const config = makeTestConfig();
-    const db = openDatabase(':memory:');
-    const abs = new AbsClient(config.absUrl, config.absLibraryId);
-
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url === 'http://abs.test/api/items/item-77?expanded=1') {
-        return new Response(
-          JSON.stringify({
-            id: 'item-77',
-            media: {
-              duration: 3600,
-              metadata: {
-                title: 'Fourth Wing',
-                authorName: 'Rebecca Yarros',
-              },
-              chapters: [
-                { id: 0, start: 0, end: 1800, title: 'Part 1: Chapter 1' },
-                { id: 1, start: 1800, end: 3600, title: 'Part 2: Chapter 2' },
-              ],
-              tracks: [
-                {
-                  index: 0,
-                  ino: 'ino-p1',
-                  startOffset: 0,
-                  duration: 1800,
-                  mimeType: 'audio/mp4',
-                },
-                {
-                  index: 1,
-                  ino: 'ino-p2',
-                  startOffset: 1800,
-                  duration: 1800,
-                  mimeType: 'audio/mp4',
-                },
-              ],
-            },
-          }),
-          { status: 200 }
-        );
-      }
-      if (url === 'http://abs.test/api/me/progress') {
-        return new Response(JSON.stringify({ libraryItemsInProgress: [] }), {
-          status: 200,
-        });
-      }
-      return new Response(JSON.stringify({}), { status: 404 });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    try {
-      const app = await buildApp({ config, db, abs });
-      apps.push(app);
-
-      const res = await app.inject({
-        method: 'GET',
-        url: '/api/items/item-77',
-        headers: { cookie: authCookie(config) },
-      });
-
-      expect(res.statusCode).toBe(200);
-      const { item } = res.json();
-      expect(item.chapters).toEqual([
-        { id: 0, start: 0, end: 1800, title: 'Part 1: Chapter 1' },
-        { id: 1, start: 1800, end: 3600, title: 'Part 2: Chapter 2' },
-      ]);
-      expect(item.tracks).toHaveLength(2);
-      expect(item.tracks[1]).toMatchObject({
-        index: 1,
-        ino: 'ino-p2',
-        startOffset: 1800,
-        duration: 1800,
-      });
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('GET /api/series/:title uses natural numeric ordering for Book 2 before Book 10 across sequences and titles', async () => {
-    const config = makeTestConfig();
-    const db = openDatabase(':memory:');
-
-    const abs = {
-      searchLibrary: vi.fn(async () => []),
-      getMeProgress: vi.fn(async () => new Map()),
-    } as unknown as AbsClient;
-
-    const spokarrBooks: SpokarrBook[] = [
-      {
-        asin: 'B010',
-        title: 'Dresden Files Book 10',
-        authors: ['Jim Butcher'],
-        series: [{ title: 'Dresden Files', seq: '10' }],
-      },
-      {
-        asin: 'B002',
-        title: 'Dresden Files Book 2',
-        authors: ['Jim Butcher'],
-        series: [{ title: 'Dresden Files', seq: '2' }],
-      },
-      {
-        asin: 'B010U',
-        title: 'Side Story Book 10',
-        authors: ['Jim Butcher'],
-        series: [{ title: 'Dresden Files', seq: null }],
-      },
-      {
-        asin: 'B002U',
-        title: 'Side Story Book 2',
-        authors: ['Jim Butcher'],
-        series: [{ title: 'Dresden Files', seq: null }],
-      },
-    ];
-
-    const spokarr = {
-      search: vi.fn(async () => spokarrBooks),
-    } as unknown as SpokarrClient;
-
-    const app = await buildApp({ config, db, abs, spokarr });
-    apps.push(app);
-
-    const res = await app.inject({
-      method: 'GET',
-      url: '/api/series/Dresden%20Files',
-      headers: { cookie: authCookie(config) },
-    });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().items.map((b: { title: string }) => b.title)).toEqual([
-      'Dresden Files Book 2',
-      'Dresden Files Book 10',
-      'Side Story Book 2',
-      'Side Story Book 10',
-    ]);
   });
 });

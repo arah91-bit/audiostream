@@ -45,7 +45,7 @@ The emulator reported that text-to-speech was not ready. The spoken TalkBack ann
 
 ## Repeatable regression tests
 
-Run these commands from the repository root with Node.js 22, FFmpeg, FFprobe, and GNU Coreutils 9.4 or newer installed.
+Run these commands from the `audiobookshelf/` directory with Node.js 22, FFmpeg, FFprobe, and GNU Coreutils 9.4 or newer installed.
 
 ```sh
 npm ci
@@ -56,9 +56,9 @@ npm test
 
 Build and typecheck passed on Node.js 22.23.5, along with 164 server tests and 109 web tests.
 
-- **Discovery and owner corrections.** Server fixtures verify library-only search, isolated providers, print-only filtering, recording grouping, and owner Combine and Separate corrections across restart while preserving Saved and progress. [Owner grouping tests](../../server/src/routes/grouping-corrections.test.ts)
-- **Acquisition.** Server fixtures verify Spokarr lookup without an ASIN, edition and quality choices, ordered import, local torrent and NZB routing, and cached and uncached public TorBox copies. They exercise fallback to a compatible copy after failures, route recovery on restart, and zero personal release traffic to TorBox. [Public TorBox tests](../../server/src/routes/public-torbox.test.ts) · [Personal torrent tests](../../server/src/routes/personal-torrent.test.ts) · [Personal NZB tests](../../server/src/routes/personal-nzb.test.ts)
-- **Requests and playback.** Fixtures cover request deduplication, alert retry, listener authorization, dismiss and library fulfillment, native player bridges, progress reconciliation, and ready notice acknowledgement. [Request recovery tests](../../server/src/routes/job-recovery.test.ts) · [Web listener tests](../../web/src/App.test.tsx)
-- **Native builds.** [Pull request checks](../../.github/workflows/pull-request.yml) run Android unit tests and assemble a debug APK alongside the web and server checks. Manually dispatch the [iPhone workflow](../../.github/workflows/ios.yml) to run its simulator journey against the controlled HTTP fixture and collect the test result bundle.
+- **Discovery and owner corrections.** Server fixtures verify library-only search, isolated providers, print-only filtering, recording grouping, and owner Combine and Separate corrections across restart while preserving Saved and progress. [Owner grouping tests](../../audiobookshelf/server/src/routes/grouping-corrections.test.ts)
+- **Acquisition.** Server fixtures verify Spokarr lookup without an ASIN, edition and quality choices, ordered import, local torrent and NZB routing, and cached and uncached public TorBox copies. They exercise fallback to a compatible copy after failures, route recovery on restart, and zero personal release traffic to TorBox. [Public TorBox tests](../../audiobookshelf/server/src/routes/public-torbox.test.ts) · [Personal torrent tests](../../audiobookshelf/server/src/routes/personal-torrent.test.ts) · [Personal NZB tests](../../audiobookshelf/server/src/routes/personal-nzb.test.ts)
+- **Requests and playback.** Fixtures cover request deduplication, alert retry, listener authorization, dismiss and library fulfillment, native player bridges, progress reconciliation, and ready notice acknowledgement. [Request recovery tests](../../audiobookshelf/server/src/routes/job-recovery.test.ts) · [Web listener tests](../../audiobookshelf/web/src/App.test.tsx)
+- **Native builds.** [Pull request checks](../../.github/workflows/pull-request.yml) run Android unit tests and assemble a debug APK alongside the web and server checks. Manually dispatch the [iPhone workflow](../../.github/workflows/ios-audiobookshelf.yml) to run its simulator journey against the controlled HTTP fixture and collect the test result bundle.
 
-The v0.2.0 image passed the [fresh Compose installation check](../../scripts/smoke-compose.sh), including setup assets, listener authentication guards, the version endpoint, and SQLite initialization.
+The v0.2.0 image passed the [fresh Compose installation check](../../audiobookshelf/scripts/smoke-compose.sh), including setup assets, listener authentication guards, the version endpoint, and SQLite initialization.

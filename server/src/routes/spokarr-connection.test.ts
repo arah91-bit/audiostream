@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
+import { SpokarrClient } from '../clients/spokarr.js';
 
 const url = '/api/owner/configuration';
 const servers: ReturnType<typeof createServer>[] = [];
@@ -31,13 +32,14 @@ function sendJson(response: ServerResponse, body: unknown, status = 200) {
   response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 }
 
-async function spokarrFixture() {
+async function spokarrFixture(loginLimit = Infinity) {
   const state = {
     username: 'service-account',
     password: 'first-service-password',
     online: true,
     submitted: [] as string[],
     progress: 35,
+    logins: 0,
   };
   const requestFor = (asin: string) => ({ id: `request-${asin}`, asin, status: 'downloading', progress: state.progress });
   const address = await serve(async (request, response) => {
@@ -45,6 +47,10 @@ async function spokarrFixture() {
       response.writeHead(503).end();
     } else if (request.url === '/api/auth/login' && request.method === 'POST') {
       const credentials = await json(request);
+      if (++state.logins > loginLimit) {
+        response.writeHead(429).end();
+        return;
+      }
       if (credentials.username !== state.username || credentials.password !== state.password) {
         sendJson(response, credentials, 401);
         return;
@@ -58,6 +64,10 @@ async function spokarrFixture() {
       sendJson(response, requestFor(asin));
     } else if (request.url === '/api/requests') {
       sendJson(response, state.submitted.map(requestFor));
+    } else if (request.url === '/api/discover') {
+      sendJson(response, [{ id: 'fiction', title: 'Fiction', items: [{ asin: 'B000000001', title: 'Catalog audiobook' }] }]);
+    } else if (request.url?.startsWith('/api/search?')) {
+      sendJson(response, [{ asin: 'B000000001', title: 'Catalog audiobook' }]);
     } else if (request.url?.startsWith('/api/book/')) {
       const asin = request.url.split('/').at(-1)!;
       sendJson(response, { asin, title: 'Catalog audiobook', request: requestFor(asin) });
@@ -93,6 +103,7 @@ let headers: { authorization: string };
 beforeEach(async () => {
   directory = mkdtempSync(join(tmpdir(), 'audiostream-spokarr-'));
   const dbPath = join(directory, 'audiostream.db');
+  vi.stubEnv('AUDIOSTREAM_MODE', 'migration');
   vi.stubEnv('DB_PATH', dbPath);
   vi.stubEnv('SPOKARR_URL', '');
   vi.stubEnv('SPOKARR_ADMIN_USER', '');
@@ -219,3 +230,36 @@ it('keeps playing LibraryItems during a Spokarr outage and resumes listener acqu
     expect((await app.inject({ url, headers })).json().connections.spokarr.status).toBe('connected');
   }, { timeout: 8000 });
 }, 20_000);
+
+it('serves Browse and Search with the verified Spokarr session when logins are rate limited', async () => {
+  const { address: spokarrUrl, state } = await spokarrFixture(1);
+  const absUrl = await audiobookshelfFixture();
+  app = await buildApp();
+  const saved = await app.inject({
+    method: 'PATCH', url, headers, payload: {
+      absUrl, absLibraryId: 'books', absApiKey: 'owner-api-key',
+      spokarrUrl, spokarrAdminUser: state.username, spokarrAdminPass: state.password,
+    },
+  });
+  expect(saved.statusCode).toBe(200);
+  const login = await app.inject({
+    method: 'POST', url: '/api/auth/login', payload: { username: 'alice', password: 'listener-password' },
+  });
+  expect(login.statusCode).toBe(200);
+  const { name, value } = login.cookies[0]!;
+  const listener = { cookie: `${name}=${value}` };
+  const browse = await app.inject({ url: '/api/browse', headers: listener });
+  const search = await app.inject({ url: '/api/search?q=Catalog', headers: listener });
+  expect(browse.json().sections[0]?.items[0]?.title).toBe('Catalog audiobook');
+  expect(search.json().items[0]?.title).toBe('Catalog audiobook');
+  expect(state.logins).toBe(1);
+});
+
+it('backs off after a rate-limited Spokarr login across catalog requests and health checks', async () => {
+  const { address, state } = await spokarrFixture(0);
+  const client = new SpokarrClient(address, state.username, state.password);
+  await expect(client.discover()).rejects.toMatchObject({ status: 429 });
+  await expect(client.search('Catalog', 10)).rejects.toMatchObject({ status: 429 });
+  await expect(client.checkConnection(address, state.username, state.password)).rejects.toMatchObject({ status: 429 });
+  expect(state.logins).toBe(1);
+});

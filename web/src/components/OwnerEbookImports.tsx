@@ -114,7 +114,7 @@ export function OwnerEbookImports({ alertsConfigured }: { alertsConfigured: bool
                 className={`${inputClass} min-w-0 flex-1 basis-64`}
                 onChange={(event) => { setUrl(event.target.value); setError(''); setMessage(''); }} />
               <button type="submit" disabled={importing || !url.trim()}
-                className="min-h-11 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60">
+                className="min-h-11 rounded-lg brand-action px-4 text-sm font-semibold disabled:opacity-60">
                 {importing ? 'Downloading and checking…' : 'Import ebook'}
               </button>
             </div>

@@ -6,19 +6,9 @@ import type { AbsClient } from '../clients/abs.js';
 import type { SpokarrClient } from '../clients/spokarr.js';
 import type { AppConfig } from '../config.js';
 import { openDatabase } from '../db/sqlite.js';
+import { QueueStore } from '../db/queue-store.js';
 import { SavedStore } from '../db/saved-store.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
-
-function fixtureManifest(_token: string, id: string) {
-  return {
-    id, asin: 'B003ZWFO7E',
-    session: {
-      duration: 3600,
-      tracks: [{ index: 1, ino: 'track-1', startOffset: 0, duration: 3600 }],
-      chapters: [{ id: 1, start: 0, end: 3600, title: 'Chapter 1' }],
-    },
-  };
-}
 
 function makeTestConfig(): AppConfig {
   return {
@@ -86,6 +76,33 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       const app = apps.pop();
       await app?.close();
     }
+  });
+
+  it('saves scheduled releases and appends them once when due unless unsaved', async () => {
+    const config = makeTestConfig();
+    const db = openDatabase(':memory:');
+    const app = await buildApp({ config, db });
+    apps.push(app);
+    const book = makeBook();
+    const edition = { ...book.defaultEdition, releaseDate: '2099-12-15' };
+    const releaseAt = Date.parse('2099-12-15');
+    const queue = new QueueStore(db);
+    const saved = new SavedStore(db);
+    for (const user of ['alice', 'bob']) {
+      const res = await app.inject({ method: 'POST', url: '/api/saved',
+        headers: { cookie: authCookie(config, user) },
+        payload: { book: { ...book, defaultEdition: edition, editions: [edition] },
+          queueOnRelease: { asin: edition.primaryAsin, releaseAt } } });
+      expect(res.json().item).toMatchObject({ isBookmarked: true, queueOnReleaseAt: releaseAt });
+    }
+    saved.unbookmark('bob', book.id);
+    saved.enqueueReleased(queue, releaseAt - 1);
+    expect(queue.getState('alice').items).toHaveLength(0);
+    saved.enqueueReleased(queue, releaseAt);
+    saved.enqueueReleased(queue, releaseAt + 1);
+    expect(queue.getState('alice').items.map(item => item.edition)).toEqual([edition]);
+    expect(queue.getState('bob').items).toHaveLength(0);
+    expect(saved.get('alice', book.id)?.queueOnReleaseAt).toBeUndefined();
   });
 
   it('rejects unauthenticated requests and supports per-user bookmark CRUD', async () => {
@@ -172,7 +189,6 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
         pollCount += 1;
         if (pollCount === 1) {
           return {
-            asin: 'B003ZWFO7E',
             request: {
               id: 101,
               asin: 'B003ZWFO7E',
@@ -184,7 +200,6 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
           };
         }
         return {
-          asin: 'B003ZWFO7E',
           request: {
             id: 101,
             asin: 'B003ZWFO7E',
@@ -199,7 +214,6 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     } as unknown as SpokarrClient;
 
     const absStub = {
-      getAudioManifest: vi.fn(async (token, id) => fixtureManifest(token, id)),
       startPlayback: vi.fn(
         async (_token: string, itemId: string): Promise<PlaybackSession> => ({
           sessionId: 'sess-77',
@@ -255,48 +269,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       expect(items[0].unstartedGrab?.libraryItemId).toBe('abs-item-77');
     });
 
-    const noticeUrl = `/api/saved/${encodeURIComponent(book.id)}/imports/${job.id}/ready-notice`;
-    const claim = (cookie: string) => app.inject({
-      method: 'POST', url: noticeUrl, headers: { cookie },
-    }).then((res) => res.json());
-    expect(await claim(authCookie(config, 'bob-id'))).toEqual({ claimed: false });
-    const claims = await Promise.all([claim(aliceCookie), claim(aliceCookie)]);
-    expect(claims.filter(({ claimed }) => claimed)).toHaveLength(1);
-    const afterClaim = await app.inject({
-      method: 'GET', url: '/api/saved', headers: { cookie: aliceCookie },
-    });
-    expect(afterClaim.json().items[0].unstartedGrab.status).toBe('ready');
-
-    const bobCookie = authCookie(config, 'bob-id');
-    const bobHeaders = { cookie: bobCookie };
-    const secondGrab = await app.inject({
-      method: 'POST', url: '/api/jobs/grab', headers: bobHeaders,
-      payload: { title: book.title, asins: book.defaultEdition.asins, book },
-    });
-    expect(secondGrab.json().job.id).toBe(job.id);
-    await vi.waitFor(async () => {
-      const saved = await app.inject({ method: 'GET', url: '/api/saved', headers: bobHeaders });
-      expect(saved.json().items[0]?.unstartedGrab?.status).toBe('ready');
-    });
-    const deferredPlay = await app.inject({
-      method: 'POST', url: '/api/player/abs-item-77/play', headers: bobHeaders,
-      payload: { deferReadyAcknowledgement: true },
-    });
-    expect(deferredPlay.statusCode).toBe(200);
-
-    const beforeAudio = await app.inject({ method: 'GET', url: '/api/saved', headers: bobHeaders });
-    expect(beforeAudio.json().items[0]?.unstartedGrab.status).toBe('ready');
-    const started = await app.inject({
-      method: 'POST', url: noticeUrl, headers: bobHeaders, payload: { started: true },
-    });
-    expect(started.json()).toEqual({ claimed: true });
-    expect(await claim(bobCookie)).toEqual({ claimed: false });
-    const staleSync = await app.inject({
-      method: 'POST', url: '/api/sync', headers: bobHeaders,
-      payload: { saved: { items: [{ ...beforeAudio.json().items[0], updatedAt: Date.now() + 1000 }] } },
-    });
-    expect(staleSync.json().saved).toEqual([]);
-
+    const offlineSnapshot = new SavedStore(db).list('alice-id');
     // Starting playback on abs-item-77 clears the unstarted grab
     const playRes = await app.inject({
       method: 'POST',
@@ -311,6 +284,15 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       headers: { cookie: aliceCookie },
     });
     expect(afterPlay.json().items).toEqual([]);
+
+    const reconnect = await app.inject({
+      method: 'POST',
+      url: '/api/sync',
+      headers: { cookie: aliceCookie },
+      payload: { saved: { items: offlineSnapshot } },
+    });
+    expect(reconnect.statusCode).toBe(200);
+    expect(reconnect.json().saved).toEqual([]);
   });
 
   it('preserves bookmark when unstartedGrab is cleared by playback, and preserves unstartedGrab when unbookmarked', async () => {
@@ -326,7 +308,6 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
         absId: 'abs-item-88',
       })),
       getBook: vi.fn(async () => ({
-        asin: 'B003ZWFO7E',
         request: {
           id: 202,
           asin: 'B003ZWFO7E',
@@ -340,7 +321,6 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     } as unknown as SpokarrClient;
 
     const absStub = {
-      getAudioManifest: vi.fn(async (token, id) => fixtureManifest(token, id)),
       startPlayback: vi.fn(
         async (_token: string, itemId: string): Promise<PlaybackSession> => ({
           sessionId: 'sess-88',
@@ -488,40 +468,6 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
     expect(store.updateGrab('alice', book, job)).toBe(false);
   });
 
-  it('honors tombstones for offline snapshots under legacy catalog IDs', async () => {
-    const config = makeTestConfig();
-    const db = openDatabase(':memory:');
-    const app = await buildApp({ config, db });
-    apps.push(app);
-
-    const store = new SavedStore(db);
-    const book = makeBook({ id: 'brandonsanderson::', title: '王者之路' });
-    const job: GrabJob = {
-      id: 'grab-B003ZWFO7E',
-      title: book.title,
-      asins: book.defaultEdition.asins,
-      status: 'ready',
-      progress: 100,
-      message: null,
-      libraryItemId: 'abs-item-88',
-    };
-    store.unbookmark('alice', book.id, 200);
-    // Existing databases may have an orphaned dismissal after deleting the saved row.
-    db.prepare('INSERT INTO dismissed_grabs VALUES (?, ?, ?)').run('alice', book.id, job.id);
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/sync',
-      headers: { cookie: authCookie(config, 'alice') },
-      payload: { saved: { items: [{
-        id: book.id, book, isBookmarked: true, unstartedGrab: job, savedAt: 100, updatedAt: 100,
-      }] } },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json().saved).toEqual([]);
-  });
-
   it('reconciles stale processing unstartedGrab in GET /api/saved and POST /api/sync after BFF restart without regressing ready state', async () => {
     const config = makeTestConfig();
     const db = openDatabase(':memory:');
@@ -599,7 +545,7 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
       config,
       db,
       spokarr: spokarrStub,
-      abs: { getAudioManifest: vi.fn(async (token, id) => ({ ...fixtureManifest(token, id), asin: 'B003C26RG4' })) } as unknown as AbsClient,
+      abs: {} as AbsClient,
     });
     apps.push(app);
 
@@ -666,81 +612,6 @@ describe('saved routes & unstarted grab lifecycle (SQLite + app.inject)', () => 
         status: 'ready',
         libraryItemId: 'ed745720-17bc-442c-af0d-c8b3243dce8c',
       },
-    });
-  });
-
-  it('pins and unpins SavedBooks in SQLite and orders pinned favorites first in GET /api/saved', async () => {
-    const config = makeTestConfig();
-    const db = openDatabase(':memory:');
-    const app = await buildApp({ config, db });
-    apps.push(app);
-
-    const aliceCookie = authCookie(config, 'alice-id', 'alice');
-    const bookOne = makeBook({ id: 'book-1', title: 'First Book' });
-    const bookTwo = makeBook({ id: 'book-2', title: 'Second Book' });
-
-    const unauth = await app.inject({
-      method: 'PATCH',
-      url: `/api/saved/${encodeURIComponent(bookOne.id)}/pin`,
-      payload: { pinned: true },
-    });
-    expect(unauth.statusCode).toBe(401);
-
-    await app.inject({
-      method: 'POST',
-      url: '/api/saved',
-      headers: { cookie: aliceCookie },
-      payload: { book: bookOne },
-    });
-    await app.inject({
-      method: 'POST',
-      url: '/api/saved',
-      headers: { cookie: aliceCookie },
-      payload: { book: bookTwo },
-    });
-
-    const missingRes = await app.inject({
-      method: 'PATCH',
-      url: '/api/saved/unknown-book/pin',
-      headers: { cookie: aliceCookie },
-      payload: { pinned: true },
-    });
-    expect(missingRes.statusCode).toBe(404);
-
-    const pinRes = await app.inject({
-      method: 'PATCH',
-      url: `/api/saved/${encodeURIComponent(bookOne.id)}/pin`,
-      headers: { cookie: aliceCookie },
-      payload: { pinned: true },
-    });
-    expect(pinRes.statusCode).toBe(200);
-    expect(pinRes.json().item).toMatchObject({
-      id: bookOne.id,
-      isPinned: true,
-    });
-    expect(typeof pinRes.json().item.pinnedAt).toBe('number');
-
-    const listedPinned = await app.inject({
-      method: 'GET',
-      url: '/api/saved',
-      headers: { cookie: aliceCookie },
-    });
-    expect(listedPinned.json().items.map((i: { id: string }) => i.id)).toEqual([
-      bookOne.id,
-      bookTwo.id,
-    ]);
-
-    const unpinRes = await app.inject({
-      method: 'PATCH',
-      url: `/api/saved/${encodeURIComponent(bookOne.id)}/pin`,
-      headers: { cookie: aliceCookie },
-      payload: { pinned: false },
-    });
-    expect(unpinRes.statusCode).toBe(200);
-    expect(unpinRes.json().item).toMatchObject({
-      id: bookOne.id,
-      isPinned: false,
-      pinnedAt: null,
     });
   });
 });

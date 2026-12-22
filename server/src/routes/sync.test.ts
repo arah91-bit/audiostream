@@ -76,24 +76,6 @@ function makeBook(id: string, title: string): CatalogBook {
   };
 }
 
-function seedLegacyCatalogCollections(config: AppConfig) {
-  const snow = { ...makeBook('::', '雪国'), authors: ['川端康成'] };
-  const gate = { ...makeBook('::', '羅生門'), authors: ['芥川龍之介'] };
-  const edition = { ...gate.defaultEdition, primaryAsin: 'GATE000002', asins: ['GATE000002'] };
-  const db = openDatabase(config.dbPath);
-  try {
-    db.prepare(
-      'INSERT INTO saved_books (user_id, book_id, book_json, is_bookmarked, saved_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run('user-1', '::', JSON.stringify(snow), 1, 100, 200);
-    db.prepare(
-      'INSERT INTO play_queue (user_id, book_id, position, book_json, edition_json, source, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run('user-1', '::', 0, JSON.stringify(gate), JSON.stringify(edition), 'series', 300);
-  } finally {
-    db.close();
-  }
-  return edition;
-}
-
 describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inject)', () => {
   const apps: FastifyInstance[] = [];
 
@@ -101,94 +83,6 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
     while (apps.length > 0) {
       await apps.pop()?.close();
     }
-  });
-
-  it('loads legacy Saved and Play Queue entries under the identity of each stored work', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'audiostream-legacy-catalog-'));
-    const config = { ...makeTestConfig(), dbPath: join(directory, 'state.sqlite') };
-
-    try {
-      const edition = seedLegacyCatalogCollections(config);
-      const app = await buildApp({ config });
-      apps.push(app);
-      const headers = { cookie: authCookie(config) };
-      const saved = (await app.inject({ url: '/api/saved', headers })).json().items;
-      const queue = (await app.inject({ url: '/api/queue', headers })).json().items;
-      expect(saved).toMatchObject([
-        { id: '川端康成::雪国', book: { id: '川端康成::雪国', title: '雪国' }, isBookmarked: true, savedAt: 100 },
-      ]);
-      expect(queue).toMatchObject([
-        { book: { id: '芥川龍之介::羅生門', title: '羅生門' }, edition, addedAt: 300, source: 'series' },
-      ]);
-    } finally {
-      await apps.pop()?.close();
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it('applies ID-only actions from older clients to their matching migrated collection entry', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'audiostream-legacy-catalog-'));
-    const config = { ...makeTestConfig(), dbPath: join(directory, 'state.sqlite') };
-
-    try {
-      seedLegacyCatalogCollections(config);
-      const app = await buildApp({ config });
-      apps.push(app);
-      const headers = { cookie: authCookie(config) };
-      const response = await app.inject({
-        method: 'POST',
-        url: '/api/sync',
-        headers,
-        payload: { saved: { items: [], deleted: [{ bookId: '::', deletedAt: 400 }] } },
-      });
-      expect(response.json().saved).toEqual([]);
-      expect(response.json().queue.items).toMatchObject([{ book: { id: '芥川龍之介::羅生門' } }]);
-
-      const removed = await app.inject({ method: 'DELETE', url: '/api/queue/%3A%3A', headers });
-      expect(removed.json().items).toEqual([]);
-    } finally {
-      await apps.pop()?.close();
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it('reconciles old offline snapshots with current editions of the same work', async () => {
-    const config = makeTestConfig();
-    const app = await buildApp({ config });
-    apps.push(app);
-    const headers = { cookie: authCookie(config) };
-    const current = { ...makeBook('川端康成::雪国', '雪国'), authors: ['川端康成'] };
-    const legacy = { ...current, id: '::' };
-    const alternateEdition = { ...legacy.defaultEdition, primaryAsin: 'SNOW000002', asins: ['SNOW000002'] };
-
-    const bookmark = await app.inject({ method: 'POST', url: '/api/saved', headers, payload: { book: current } });
-    const now = bookmark.json().item.updatedAt;
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/sync',
-      headers,
-      payload: {
-        queue: {
-          items: [
-            { book: legacy, edition: alternateEdition, addedAt: now, source: 'manual' },
-            { book: current, edition: current.defaultEdition, addedAt: now + 1, source: 'manual' },
-          ],
-          overridden: true,
-          updatedAt: now + 1,
-        },
-        saved: { items: [{
-          id: legacy.id,
-          book: legacy,
-          isBookmarked: true,
-          unstartedGrab: null,
-          savedAt: now,
-          updatedAt: now + 1,
-        }] },
-      },
-    });
-
-    expect(response.json().saved).toMatchObject([{ id: current.id, book: current }]);
-    expect(response.json().queue.items).toMatchObject([{ book: current, edition: alternateEdition }]);
   });
 
   it('rejects unauthenticated requests', async () => {
@@ -203,40 +97,6 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
       payload: {},
     });
     expect(res.statusCode).toBe(401);
-  });
-
-  it('keeps the original Saved ID when an older client swaps books for the same GrabJob', async () => {
-    const config = makeTestConfig();
-    const db = openDatabase(':memory:');
-    const app = await buildApp({ config, db });
-    apps.push(app);
-    const saved = new SavedStore(db);
-    const original = makeBook('author::work', 'Work');
-    const alternate = makeBook('grab::B000000001', 'Work');
-    alternate.defaultEdition = { ...alternate.defaultEdition, primaryAsin: 'B000000001', asins: ['B000000001'] };
-    original.editions = [original.defaultEdition, alternate.defaultEdition];
-    const job: GrabJob = {
-      id: 'grab-job', title: 'Work', asins: alternate.defaultEdition.asins,
-      status: 'downloading', progress: 20, message: null, libraryItemId: null,
-    };
-    saved.startGrab('user-1', original, job);
-    const item = saved.get('user-1', original.id)!;
-    const legacy = { ...item, book: alternate, isBookmarked: true, updatedAt: item.updatedAt + 1 };
-    const sync = () => app.inject({
-      method: 'POST', url: '/api/sync', headers: { cookie: authCookie(config) },
-      payload: { preferences: { defaultSpeed: 1.5, updatedAt: 200 }, saved: { items: [legacy] } },
-    });
-    const response = await sync();
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      preferences: { defaultSpeed: 1.5 },
-      saved: [{ id: original.id, book: { id: original.id }, isBookmarked: true, unstartedGrab: job }],
-    });
-    saved.dismissGrab('user-1', original.id, job.id);
-    legacy.updatedAt++;
-    expect((await sync()).json().saved).toMatchObject([
-      { id: original.id, book: { id: original.id }, unstartedGrab: null },
-    ]);
   });
 
   it('rejects malformed sync snapshots before changing any collection', async () => {
@@ -258,9 +118,6 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
       { preferences, queue: { ...replacement, items: [{ ...current.items[0], book: invalid }] } },
       { preferences, queue: replacement, saved: { items: [{
         id: book.id, book: invalid, savedAt: 50, updatedAt: 100, isBookmarked: true, unstartedGrab: null,
-      }] } },
-      { preferences, queue: replacement, saved: { items: [{
-        id: 'other', book, savedAt: 50, updatedAt: 100, isBookmarked: true, unstartedGrab: null,
       }] } },
       { preferences, queue: replacement, saved: { items: [], deleted: {} } },
     ]) {
@@ -481,8 +338,7 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
 
   it('reconciles explicit bookmark actions independently of newer GrabJob updates', async () => {
     const config = makeTestConfig();
-    const db = openDatabase(':memory:');
-    const app = await buildApp({ config, db });
+    const app = await buildApp({ config });
     apps.push(app);
     const book = makeBook('grab', 'Grab Book');
     const bookmark: SavedBook = {
@@ -516,11 +372,7 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
     await sync({ items: [bookmark] });
     expect(await sync({
       items: [{ ...bookmark, isBookmarked: false, unstartedGrab: job, updatedAt: 400 }],
-    })).toEqual([expect.objectContaining({ isBookmarked: true, unstartedGrab: null })]);
-    expect((await app.inject({
-      url: '/api/jobs/' + job.id, headers: { cookie: authCookie(config) },
-    })).statusCode).toBe(404);
-    new SavedStore(db).startGrab('user-1', book, job);
+    })).toEqual([expect.objectContaining({ isBookmarked: true, unstartedGrab: job })]);
 
     expect(await sync({ items: [], deleted: [{ bookId: book.id, deletedAt: 200 }] }))
       .toEqual([expect.objectContaining({ isBookmarked: false, unstartedGrab: job })]);
@@ -531,56 +383,6 @@ describe('POST /api/sync latest-timestamp-wins reconciliation (SQLite + app.inje
 
     expect(await sync({ items: [{ ...bookmark, updatedAt: 300 }] }))
       .toEqual([expect.objectContaining({ isBookmarked: true, unstartedGrab: job })]);
-  });
-
-  it('reconciles SavedBook pin state by latest updatedAt in POST /api/sync', async () => {
-    const config = makeTestConfig();
-    const db = openDatabase(':memory:');
-    const savedStore = new SavedStore(db);
-
-    const bookA = makeBook('a', 'Book A');
-    savedStore.reconcileUpsert('user-1', {
-      id: 'a',
-      book: bookA,
-      isBookmarked: true,
-      isPinned: false,
-      pinnedAt: null,
-      unstartedGrab: null,
-      savedAt: 1000,
-      updatedAt: 1500,
-    });
-
-    const app = await buildApp({ config, db });
-    apps.push(app);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/sync',
-      headers: { cookie: authCookie(config) },
-      payload: {
-        saved: {
-          items: [
-            {
-              id: 'a',
-              book: bookA,
-              isBookmarked: true,
-              isPinned: true,
-              pinnedAt: 2500,
-              unstartedGrab: null,
-              savedAt: 1000,
-              updatedAt: 2500,
-            },
-          ],
-        },
-      },
-    });
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json().saved[0]).toMatchObject({
-      id: 'a',
-      isPinned: true,
-      pinnedAt: 2500,
-    });
   });
 
   it('supports direct progress sync via POST /api/items/:itemId/progress for offline-started playback', async () => {

@@ -52,7 +52,7 @@ export function OwnerSetup() {
   }
 
   return (
-    <main className="owner-dashboard mx-auto max-w-6xl px-5 pb-12 pt-8 sm:px-10 sm:pt-14">
+    <main className="owner-dashboard mx-auto max-w-3xl px-5 pb-12 pt-8 sm:px-10 sm:pt-14">
       <header className="mb-10 flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-5">
         <InstallationVersion />
         <a className="text-sm text-[var(--text-secondary)] underline underline-offset-4" href="/">
@@ -68,8 +68,7 @@ export function OwnerSetup() {
       {session === 'anonymous' && (
         <form className="mt-5 space-y-5" onSubmit={claim}>
           <div className="space-y-3 text-[var(--text-secondary)]">
-            <p>For a new installation, open the AudioStream container in Docker Desktop. In Files, open /app/data/first-run-code.txt and copy the code. It lasts 10 minutes. Restart the container to renew an unused first-run code.</p>
-            <p>For terminal setup or owner recovery, generate a fresh code on the Docker host.</p>
+            <p>Run this command on the Docker host to generate a one-time owner code that lasts 10 minutes.</p>
             <pre className="whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-sm text-[var(--text-primary)]"><code>{issueCodeCommand}</code></pre>
           </div>
           <div className="flex flex-col gap-2">
@@ -88,7 +87,7 @@ export function OwnerSetup() {
           <button
             type="submit"
             disabled={submitting || !code.trim()}
-            className="min-h-11 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
+            className="min-h-11 rounded-lg brand-action px-4 text-sm font-semibold disabled:opacity-60"
           >
             {submitting ? 'Verifying code…' : 'Open dashboard'}
           </button>

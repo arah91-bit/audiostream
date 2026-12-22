@@ -1,11 +1,7 @@
-import { RecordingMismatch } from '../lib/acquisition-error.js';
-import path from 'node:path';
 import type { PersonalImportConfig } from '../config.js';
-import { checkLocalImportMounts, localAudioFiles, safeRelativePath, type LocalAudioMapping } from '../services/local-audio-files.js';
-import { audioExtension } from '../services/staged-audio-publisher.js';
-import type { PersonalDownloader } from '../services/personal-grab.js';
+import type { PersonalDownloader } from '../services/ebook-indexers.js';
 import { ConfigurationError, type InstallationConnection } from '../lib/installation-configuration.js';
-import { localServiceBase, optionalLocalSetting, optionalLocalUrl, PersonalProwlarr } from './personal-prowlarr.js';
+import { localServiceBase, optionalLocalSetting, optionalLocalUrl } from './personal-prowlarr.js';
 
 export const personalTorrentSettings = [
   optionalLocalUrl('qBittorrentUrl'),
@@ -24,26 +20,6 @@ export const personalTorrentConnection: InstallationConnection = {
     }
   },
 };
-
-export function personalTorrentImportConnection(config?: PersonalImportConfig): InstallationConnection {
-  return {
-    name: 'personalTorrentImport', optional: true, checkIntervalMs: 30_000,
-    fields: config ? [...personalTorrentConnection.fields, 'personalProwlarrUrl', 'personalProwlarrApiKey',
-      'absUrl', 'absLibraryId', 'absApiKey'] : ['personalTorrentImportMounts'],
-    async check(settings) {
-      try {
-        if (config) {
-          await checkLocalImportMounts(config);
-          if ((await new PersonalProwlarr(settings).indexerIds('torrent')).length > 0) return;
-        }
-      } catch {
-        // Never include download paths or upstream bodies in readiness errors.
-      }
-      throw new ConfigurationError('config.json', 'qBittorrentUrl',
-        'Personal torrent import needs enabled torrent indexers and accessible completed, work and library mounts.');
-    },
-  };
-}
 
 export class LocalQBittorrent {
   private readonly base: URL;
@@ -102,13 +78,13 @@ interface Torrent {
   save_path: string;
   content_path: string;
 }
-interface TorrentFile { name: string; progress: number; size: number; index: number }
+
 
 const torrentHash = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 const completedState = /^(?:uploading|stalledUP|forcedUP|queuedUP|pausedUP|stoppedUP)$/;
 
-export function createQBittorrentAdapter(settings: Readonly<Record<string, string>>, mapping: LocalAudioMapping,
-  signal: AbortSignal, kind: 'audio' | 'ebook' = 'audio'): PersonalDownloader {
+export function createQBittorrentAdapter(settings: Readonly<Record<string, string>>, mapping: PersonalImportConfig,
+  signal: AbortSignal): PersonalDownloader {
   const client = new LocalQBittorrent(settings, signal);
   async function info(query: URLSearchParams): Promise<Torrent[]> {
     const torrents = await (await client.call(`torrents/info?${query}`)).json();
@@ -140,11 +116,11 @@ export function createQBittorrentAdapter(settings: Readonly<Record<string, strin
         form.set('urls', payload);
       } else {
         if (payload[0] !== 100 || payload.at(-1) !== 101) throw new Error('The personal torrent payload is invalid.');
-        form.set('torrents', new Blob([payload], { type: 'application/x-bittorrent' }), 'recording.torrent');
+        form.set('torrents', new Blob([payload], { type: 'application/x-bittorrent' }), 'ebook.torrent');
       }
       const response = await client.call('torrents/add', form);
       const result = (await response.text()).trim();
-      if (result === 'Fails.') throw new RecordingMismatch('qBittorrent declined the release or already has it under another download.');
+      if (result === 'Fails.') throw new Error('qBittorrent declined the release or already has it under another download.');
       if (result !== 'Ok.' && result !== '') throw new Error('Local qBittorrent did not accept the torrent.');
     },
     async inspect(id) {
@@ -159,39 +135,18 @@ export function createQBittorrentAdapter(settings: Readonly<Record<string, strin
       if (!Array.isArray(manifest) || manifest.some((file) => typeof file?.name !== 'string')) {
         throw new Error('Local qBittorrent returned an invalid file list.');
       }
-      const audio = (manifest as TorrentFile[]).filter(({ name }) => audioExtension(name));
-      const progress = audio.length && audio.every((file) =>
-        Number.isFinite(file.progress) && Number.isSafeInteger(file.size) && file.size > 0)
-        ? Math.floor(100 * audio.reduce((total, { progress, size }) => total + Math.max(0, Math.min(1, progress)) * size, 0) /
-          audio.reduce((total, { size }) => total + size, 0))
-        : 0;
       if (torrent.progress !== 1 || !completedState.test(torrent.state)) {
         const fraction = Number(torrent.progress);
-        return { progress: kind === 'ebook' && Number.isFinite(fraction)
-          ? Math.max(0, Math.min(99, Math.floor(fraction * 100))) : Math.min(progress, 99) };
+        return { progress: Number.isFinite(fraction) ? Math.max(0, Math.min(99, Math.floor(fraction * 100))) : 0 };
       }
-      if (audio.some((file) => file.progress !== 1)) throw new Error('The local torrent has incomplete audio files.');
-
       const save = torrent.save_path?.replace(/\/$/, '');
       const content = torrent.content_path;
-      if (typeof save !== 'string' || typeof content !== 'string' || !save.startsWith('/') || !content.startsWith('/') ||
-          !safeRelativePath(save.slice(1)) || !safeRelativePath(content.slice(1)) ||
-          !content.startsWith(save + '/') || audio.some(({ name }) => !safeRelativePath(name))) {
-        throw new Error('Local qBittorrent returned an unsafe download path.');
+      if (save !== mapping.remoteDirectory || typeof content !== 'string' || !content.startsWith(save + '/') ||
+          !manifest.length || manifest.some(file => file.progress !== 1 || file.name.split('/').includes('..') ||
+            !(save + '/' + file.name === content || (save + '/' + file.name).startsWith(content + '/')))) {
+        throw new Error('Ebook torrent content is incomplete or outside the selected download.');
       }
-      if (kind === 'ebook') {
-        if (save !== mapping.remoteDirectory || !manifest.length || manifest.some(file =>
-          !safeRelativePath(file.name) || file.progress !== 1 ||
-          !(save + '/' + file.name === content || (save + '/' + file.name).startsWith(content + '/')))) {
-          throw new Error('Ebook torrent content is incomplete or outside the selected download.');
-        }
-        return { progress: 100, storage: content };
-      }
-      const remoteFiles = audio.map(({ name, size }) => ({ remotePath: path.posix.join(save, name), bytes: size }));
-      if (remoteFiles.some(({ remotePath }) => remotePath !== content && !remotePath.startsWith(content + '/'))) {
-        throw new Error('An audio file is outside the selected torrent.');
-      }
-      return { progress: 100, files: await localAudioFiles(mapping, remoteFiles) };
+      return { progress: 100, storage: content };
     },
   };
 }

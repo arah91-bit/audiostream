@@ -1,3 +1,4 @@
+import { BrandMark } from './Brand';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 
@@ -16,7 +17,8 @@ export function InstallationVersion() {
   }, []);
 
   return (
-    <p className="text-sm text-zinc-400">
+    <p className="flex items-center gap-2 text-sm font-semibold">
+      <BrandMark />
       {version ? `AudioStream v${version}` : unavailable ? 'Version unavailable' : 'Loading version…'}
     </p>
   );

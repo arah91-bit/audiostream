@@ -1,8 +1,10 @@
-import { readEbook } from '../offline/ebookDownload';
 import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { Bookmark, BookOpen, ChevronLeft, ChevronRight, Headphones, House, List, Maximize, Minimize, ChevronsDown, Pause, Search, X, Type, Undo2 } from 'lucide-react';
-import { passageSections, type EbookChapter, type EbookImport } from '@audiostream/shared';
+import { pointAt, projectPoint, type ResumePoint, passageSections, type EbookChapter, type EbookImport } from '@audiostream/shared';
+import { cueAtTime, cueAtWord, type PassageAlignment } from '@audiostream/shared';
+import { readEbook } from '../offline/ebookDownload';
 import { api } from '../api';
+import { useReadingTime } from './ListenerStats';
 import { ReaderAppearance } from './ReaderAppearance';
 import ReaderSpeed from './ReaderSpeed';
 import { useReaderControls } from './useReaderControls';
@@ -44,60 +46,26 @@ function findPassages(sections: Section[], query: string) {
   return results;
 }
 
-function VolumePicker({ item, volumes, onSelect }: {
-  item: EbookImport;
-  volumes: EbookImport[];
-  onSelect: (item: EbookImport) => void;
-}) {
-  const current = item.volume!;
-  const available = new Map<number, EbookImport>();
-  for (const entry of volumes) {
-    const v = entry.volume;
-    if (v?.parentId === current.parentId && entry.book.libraryItemId === item.book.libraryItemId &&
-        v.total === current.total && v.number >= 1 && v.number <= v.total && entry.status === 'ready' && entry.asset) {
-      available.set(v.number, entry);
-    }
-  }
-  available.set(current.number, item);
-  const options = [];
-  let next = 1;
-  for (const number of [...available.keys()].sort((a, b) => a - b)) {
-    if (number > next) options.push(missing(next, number - 1));
-    const entry = available.get(number)!;
-    options.push(<option key={number} value={number}>Volume {number} · {entry.book.title}</option>);
-    next = number + 1;
-  }
-  if (next <= current.total) options.push(missing(next, current.total));
-  function missing(start: number, end: number) {
-    return <option key={start} disabled value={start}>
-      {start === end ? 'Volume ' + start : 'Volumes ' + start + '–' + end} unavailable
-    </option>;
-  }
-  const partial = available.size < current.total;
-  return (
-    <div className="reader-volume">
-      <h1 className="sr-only">{item.book.title}</h1>
-      <select aria-label="Volume" aria-describedby={partial ? 'reader-availability' : undefined}
-        value={current.number} title={item.book.title} onChange={event => {
-          const selected = available.get(Number(event.target.value));
-          if (selected && selected !== item) onSelect(selected);
-        }}>
-        {options}
-      </select>
-      {partial && <small id="reader-availability">{available.size} of {current.total} available</small>}
-    </div>
-  );
-}
-
-export function EbookReader({ ref, item, downloadId, listenerId, initialWord, syncing, onPosition, onHome, onListen, onFullscreenChange,
-  volumes, onSelectVolume }: {
+export function EbookReader({ ref, trackReading, item, downloadId, listenerId, initialWord, initialAudio, initialPageWord, onMove, syncing, onPosition, onHome, onListen, onFullscreenChange, alignment, readAlong, followOnOpen }: {
+  followOnOpen?: boolean;
   ref?: Ref<{ dismiss: () => boolean }>;
   item: EbookImport;
-  volumes?: EbookImport[];
-  onSelectVolume?: (item: EbookImport) => void;
-  listenerId: string;
   downloadId?: string;
+  listenerId: string;
+  trackReading?: boolean;
   initialWord?: number;
+  initialPageWord?: number;
+  initialAudio?: ResumePoint;
+  alignment?: PassageAlignment;
+  readAlong?: {
+    itemId?: string;
+    audioRevision?: string;
+    seconds: number;
+    playing: boolean;
+    play: (id: string, audioRevision: string, start: number, signal: AbortSignal) => Promise<boolean>;
+    pause: () => void;
+  };
+  onMove?: (point: ResumePoint) => void;
   syncing?: boolean;
   onPosition?: (word: number) => void;
   onHome: () => void;
@@ -119,6 +87,7 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
   const [chapters, setChapters] = useState<EbookChapter[]>([]);
   const [failed, setFailed] = useState(false);
   const [position, setPosition] = useState(() => {
+    if (initialAudio) return null;
     if (initialWord !== undefined) return initialWord;
     const saved = loadReaderValue(resumeKey);
     return typeof saved === 'number' && Number.isSafeInteger(saved) && saved >= 0 ? saved : null;
@@ -129,7 +98,14 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
   const [running, setRunning] = useState(false);
   const [page, setPage] = useState({ number: 1, total: 0 });
   const pdfRef = useRef<{ goTo: (page: number) => void }>(null);
-  const onPage = useCallback((number: number, total: number) => setPage({ number, total }), []);
+  const lastPage = useRef<number | undefined>(undefined);
+  const onPage = useCallback((number: number, total: number) => {
+    if (lastPage.current !== undefined && lastPage.current !== number) {
+      onMove?.(pointAt(number - 1, total, Date.now(), []));
+    }
+    lastPage.current = number;
+    setPage({ number, total });
+  }, [onMove]);
   const pdf = format === 'pdf';
   const pageKey = JSON.stringify(['ebook-position', ...identity]);
   // Older readers used either the chapter key or the word key for PDF pages.
@@ -166,23 +142,65 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
   }, [pdf, id, retry, downloadId, listenerId, item]);
 
   const loadPdf = useCallback(async () => {
-    const response = await readEbook(listenerId, downloadId!, item);
-    return new Uint8Array(await response.arrayBuffer());
+    if (!downloadId) throw new Error('Missing PDF download');
+    return (await readEbook(listenerId, downloadId, item)).arrayBuffer();
   }, [downloadId, listenerId, item]);
 
   const sections = useMemo(() => passageSections(chapters), [chapters]);
   const words = useMemo(() => sections.flatMap((chapter) => chapter.paragraphs.flatMap((part) => part.words)), [sections]);
   const start = sections[Math.min(legacyChapter, sections.length - 1)]?.start ?? 0;
-  const word = Math.max(0, Math.min(words.length - 1, position ?? start));
+  const ranges = useMemo(() => sections.map(({ title, start }, i) => ({
+    title, start, end: sections[i + 1]?.start ?? words.length,
+  })), [sections, words.length]);
+  const aligned = alignment && alignment.words === words.length && item.asset?.revision === alignment.revision
+    ? alignment : undefined;
+  const projected = useMemo(() => {
+    if (!initialAudio) return;
+    if (aligned && initialAudio.total === aligned.duration) {
+      const cue = cueAtTime(aligned, initialAudio.offset);
+      if (cue) return cue.word;
+    }
+    return projectPoint(initialAudio, words.length, ranges);
+  }, [aligned, initialAudio, words.length, ranges]);
+  const word = Math.max(0, Math.min(words.length - 1, position ?? (projected == null ? start : Math.floor(projected))));
   const cursor = useRef(word);
   cursor.current = word;
   const chapter = sectionIndex(sections, word);
   const current = sections[chapter];
   const ready = !syncing && (pdf ? page.total > 0 : Boolean(current));
-  const flip = !pdf && !speedRead && preferences.flow === 'flip';
+  const [following, setFollowing] = useState(Boolean(followOnOpen));
+  const [selection, setSelection] = useState<number>();
+  useEffect(() => {
+    if (!aligned || !readAlong) return;
+    function selected() {
+      const range = document.getSelection();
+      if (!range?.rangeCount || range.isCollapsed) { setSelection(undefined); return; }
+      const { startContainer, startOffset } = range.getRangeAt(0);
+      const run = startContainer.parentElement?.closest<HTMLElement>('[data-start]');
+      if (!run || !viewport.current?.contains(run)) return setSelection(undefined);
+      const before = (startContainer.textContent ?? '').slice(0, startOffset);
+      setSelection(Number(run.dataset.start) + (before.match(/\s+/g)?.length ?? 0));
+    }
+    document.addEventListener('selectionchange', selected);
+    return () => document.removeEventListener('selectionchange', selected);
+  }, [aligned, !!readAlong]);
+  const [audioError, setAudioError] = useState(false);
+  const request = useRef<AbortController | undefined>(undefined);
+  const matching = readAlong && aligned && readAlong.itemId === aligned.itemId &&
+    readAlong.audioRevision === aligned.audioRevision;
+  useEffect(() => {
+    if (ready && following && (!aligned || (readAlong?.itemId === aligned.itemId && !matching))) {
+      setFollowing(false);
+      setAudioError(true);
+    }
+  }, [ready, following, aligned, matching, readAlong?.itemId]);
+  const cue = following && matching ? cueAtTime(aligned, readAlong.seconds) : undefined;
+  useReadingTime(listenerId, !!trackReading && ready && !panel && !following, running || scrolling);
+  const flip = !pdf && !speedRead && !following && preferences.flow === 'flip';
   // CSS column pagination becomes expensive on large books. Page one chapter
   // at a time, but keep a single continuous surface in vertical mode.
-  const visibleSections = useMemo(() => flip && current ? [current] : sections, [flip, current, sections]);
+  const visibleSections = useMemo(() => (flip || following) && current ? [current] : sections,
+    [flip, following, current, sections]);
   const [atEnd, setAtEnd] = useState(false);
   const finalPage = atEnd && !flip && !pdf && !speedRead;
   const displayChapter = finalPage ? sections.length - 1 : chapter;
@@ -205,9 +223,50 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
     setPosition(next);
     saveReaderValue(resumeKey, next);
     onPosition?.(next);
-  }, [words.length, resumeKey, onPosition]);
+    onMove?.(pointAt(next, words.length, Date.now(), ranges));
+  }, [words.length, resumeKey, onPosition, onMove, ranges]);
 
-  useTextPosition(viewport, visibleSections, word, layoutVersion, preferences, ready && !pdf && !speedRead, place, setAtEnd);
+  useTextPosition(viewport, visibleSections, word, layoutVersion, preferences, ready && !pdf && !speedRead && !following, place, setAtEnd);
+
+  // The player journals playback. Automatic scrolling must not overwrite it.
+  useLayoutEffect(() => {
+    if (!cue) return;
+    setPosition(cue.word);
+    saveReaderValue(resumeKey, cue.word);
+    const view = viewport.current;
+    const mark = view?.querySelector('mark');
+    if (view && mark) {
+      const frame = view.getBoundingClientRect();
+      const line = mark.getBoundingClientRect();
+      if (line.top < frame.top + 15 || line.bottom > frame.bottom - 15) {
+        view.scrollTop += line.top - frame.top - frame.height / 3;
+      }
+    }
+  }, [cue, current, resumeKey]);
+  useEffect(() => () => request.current?.abort(), []);
+
+  function stopFollowing() {
+    request.current?.abort();
+    if (following && matching) readAlong.pause();
+    setFollowing(false);
+  }
+  const passage = aligned && (cueAtWord(aligned, word) ?? aligned.cues.find(c => c.word >= word));
+  const selectedCue = aligned && selection !== undefined ? cueAtWord(aligned, selection) : undefined;
+  async function playAlong(chosen = passage, exact = false) {
+    if (!readAlong || !aligned || !chosen) return;
+    pause();
+    setAtEnd(false);
+    setAudioError(false);
+    setFollowing(true);
+    const controller = new AbortController();
+    request.current = controller;
+    const start = !exact && matching && cueAtTime(aligned, readAlong.seconds) === chosen ? readAlong.seconds : chosen.start;
+    const started = await readAlong.play(aligned.itemId, aligned.audioRevision, start, controller.signal);
+    if (!started && !controller.signal.aborted) {
+      setFollowing(false);
+      setAudioError(true);
+    }
+  }
 
   useLayoutEffect(() => {
     if (!panel) {
@@ -223,6 +282,7 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
   useImperativeHandle(ref, () => ({
     dismiss() {
       if (panel) setPanel(null);
+      else if (following) stopFollowing();
       else if (running) setRunning(false);
       else if (speedRead) setSpeedRead(false);
       else if (scrolling) pause();
@@ -253,6 +313,7 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
   }
 
   function openPanel(next: Panel) {
+    if (following) stopFollowing();
     pause();
     setPanel(next);
   }
@@ -282,6 +343,7 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
   }
 
   function turn(step: number) {
+    if (following) stopFollowing();
     const view = viewport.current;
     if (!view) return;
     resumeReading();
@@ -314,9 +376,7 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
       {visible && (
         <header className="reader-toolbar">
           {!fullscreen && <button type="button" aria-label="Home" onClick={onHome}><House /><span>Home</span></button>}
-          {item.volume && volumes && onSelectVolume
-            ? <VolumePicker item={item} volumes={volumes} onSelect={onSelectVolume} />
-            : <h1 title={item.book.title}>{item.book.title}</h1>}
+          <h1 title={item.book.title}>{item.book.title}</h1>
           {!fullscreen && onListen && <button type="button" aria-label="Listen" onClick={onListen} disabled={syncing}><Headphones /><span>Listen</span></button>}
           <button type="button" ref={expand} className="reader-expand" onClick={fullscreen ? exitFullscreen : enterFullscreen}>
             {fullscreen ? <><Minimize /> Exit fullscreen</> : <><Maximize /> Fullscreen</>}
@@ -362,8 +422,8 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
           }}>
           {syncing ? <p role="status" className="reader-status">Finding your passage…</p> : pdf ? (
             <Suspense fallback={<p role="status" className="reader-status">Opening PDF…</p>}>
-              <PdfPages ref={pdfRef} loadData={downloadId ? loadPdf : undefined}
-                initialFraction={initialWord} onPosition={onPosition} url={`/api/ebooks/file?id=${encodeURIComponent(id)}`} resumeKey={pdfKey}
+              <PdfPages ref={pdfRef} initialOffset={initialWord} initialAudio={initialAudio}
+                initialPageWord={initialPageWord} onMove={onMove} loadData={downloadId ? loadPdf : undefined} url={`/api/ebooks/file?id=${encodeURIComponent(id)}`} resumeKey={pdfKey}
                 viewport={viewport} zoom={preferences.zoom} onPage={onPage} speedRead={speedRead}
                 onSpeedAvailability={setPdfCanSpeed} {...speedProps} onExitSpeed={speedProps.onExit} />
             </Suspense>
@@ -373,8 +433,18 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
             </p>
           ) : !current ? <p role="status" className="reader-status">Opening ebook…</p> :
             speedRead ? <ReaderSpeed words={words} word={word} onMove={(delta) => place(word + delta)} {...speedProps} /> :
-            <ReaderText sections={visibleSections} firstSection={flip ? chapter : 0} bookId={id} onLinkedPassage={linkedPassage} />}
+            <ReaderText sections={visibleSections} firstSection={flip || following ? chapter : 0} bookId={id}
+              cue={cue} onLinkedPassage={linkedPassage} />}
         </div>
+        {selection !== undefined && aligned && <button type="button" disabled={!selectedCue}
+          className="reader-control absolute bottom-2 left-2 bg-[var(--reader-paper)]"
+          onPointerDown={e => e.preventDefault()} onClick={() => {
+            if (selectedCue) void playAlong(selectedCue,true);
+            document.getSelection()?.removeAllRanges();
+            setSelection(undefined);
+          }}>{selectedCue ? 'Play from here' : 'No matching audio here'}</button>}
+        {ready && initialAudio && !audioError && !aligned && !following && <p className="sr-only" role="status">Approximate reading position. This edition has no matching passage map.</p>}
+        {audioError && <p role="alert" className="reader-hint">Could not start the matching recording. Reopen the book to retry.</p>}
         {hint && !controls && !speedRead && <p role="status" className="reader-hint">Tap the page for controls</p>}
       </div>
       {ready && visible && !speedRead && (
@@ -401,10 +471,14 @@ export function EbookReader({ ref, item, downloadId, listenerId, initialWord, sy
               <button type="button" aria-label="Find in book" onClick={() => openPanel('Find in book')}><Search />Find</button>
               <button type="button" onClick={() => openPanel('Bookmarks')}><Bookmark fill={marked ? 'currentColor' : 'none'} />Bookmarks</button>
             </>}
-            {!flip && <button type="button" aria-pressed={scrolling} onClick={toggleScroll}>
+            {aligned && readAlong && <button type="button" disabled={!passage && !following} aria-pressed={following}
+              onClick={() => following ? stopFollowing() : void playAlong()}>
+              {following ? <><Pause />Stop following</> : <><Headphones />Read along</>}
+            </button>}
+            {!flip && !following && <button type="button" aria-pressed={scrolling} onClick={toggleScroll}>
               {scrolling ? <><Pause />Pause scroll</> : <><ChevronsDown />Auto-scroll</>}
             </button>}
-            {(!pdf || pdfCanSpeed) && <button type="button" onClick={() => { pause(); setSpeedRead(true); }}><BookOpen />Speed Read</button>}
+            {(!pdf || pdfCanSpeed) && <button type="button" onClick={() => { stopFollowing(); pause(); setSpeedRead(true); }}><BookOpen />Speed Read</button>}
             <button type="button" aria-label="Reader settings" onClick={() => openPanel('Settings')}><Type />Settings</button>
           </div>
         </footer>

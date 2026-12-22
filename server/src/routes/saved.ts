@@ -1,10 +1,9 @@
-import type { SeriesGrabs } from '../services/series-grabs.js';
+import { visibleBook } from '../standalone/access.js';
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import { isValidCatalogBook } from '../lib/validation.js';
-import type { RecordingRequests } from '../services/recording-requests.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 /**
@@ -14,29 +13,23 @@ export function registerSavedRoutes(
   app: FastifyInstance,
   store: SavedStore,
   config: AppConfig,
-  orchestrator: GrabOrchestrator,
-  recordingRequests: RecordingRequests,
-  seriesGrabs: SeriesGrabs,
+  orchestrator?: GrabOrchestrator
 ): void {
   const requireAuth = makeAuthGuard(config);
 
   app.get('/api/saved', { preHandler: requireAuth }, async (request) => {
     const userId = request.session!.user.id;
-    seriesGrabs.resume(userId, request.session!.absToken);
-    return { items: await recordingRequests.refreshSaved(userId, request.session!.absToken, orchestrator) };
+    if (orchestrator && !request.visibleItems) {
+      await orchestrator.reconcileSavedItems(
+        store.list(userId),
+        (book, job) => store.updateGrab(userId, book, job),
+        request.session!.absToken
+      );
+    }
+    return { items: store.list(userId).filter(row => visibleBook(request, row)) };
   });
 
-  app.post<{ Body: { requestIds: string[] } }>('/api/saved/recording-requests/clear', {
-    preHandler: requireAuth,
-    schema: { body: { type: 'object', required: ['requestIds'], properties: {
-      requestIds: { type: 'array', items: { type: 'string', maxLength: 128 } },
-    } } },
-  }, async (request) => {
-    store.hideRecordingRequests(request.session!.user.id, request.body.requestIds);
-    return { ok: true };
-  });
-
-  app.post<{ Body: { book?: unknown } }>(
+  app.post<{ Body: { book?: unknown; queueOnRelease?: { asin?: string; releaseAt?: number } } }>(
     '/api/saved',
     { preHandler: requireAuth },
     async (request, reply) => {
@@ -44,28 +37,23 @@ export function registerSavedRoutes(
         return reply.code(400).send({ error: 'Valid CatalogBook is required' });
       }
       const userId = request.session!.user.id;
-      const item = store.bookmark(userId, request.body.book);
-      return { item };
-    }
-  );
-
-  app.patch<{ Params: { bookId: string }; Body: { pinned?: unknown } }>(
-    '/api/saved/:bookId/pin',
-    { preHandler: requireAuth },
-    async (request, reply) => {
-      const bookId = request.params.bookId;
-      if (!bookId) {
-        return reply.code(400).send({ error: 'bookId is required' });
+      const book = request.body.book;
+      if (!visibleBook(request, { book })) return reply.code(404).send({ error: 'Unavailable' });
+      const pending = request.body.queueOnRelease;
+      let schedule;
+      if (pending !== undefined) {
+        const edition = [...book.editions, book.defaultEdition].find(e => e?.primaryAsin === pending?.asin);
+        const releaseAt = pending?.releaseAt;
+        const catalogDate = Date.parse(edition?.releaseDate ?? '');
+        // Midnight on the listener's release day can differ from UTC by up to 14 hours.
+        if (!edition || typeof releaseAt !== 'number' || !Number.isSafeInteger(releaseAt) ||
+            !Number.isFinite(catalogDate) || Math.abs(catalogDate - releaseAt) > 14 * 3600_000) {
+          return reply.code(400).send({ error: 'Invalid scheduled release date' });
+        }
+        schedule = { edition, releaseAt };
       }
-      if (typeof request.body?.pinned !== 'boolean') {
-        return reply.code(400).send({ error: 'pinned boolean is required' });
-      }
-      const userId = request.session!.user.id;
-      const item = store.setPinned(userId, bookId, request.body.pinned);
-      if (!item) {
-        return reply.code(404).send({ error: 'Saved book not found' });
-      }
-      return { item };
+      const item = store.bookmark(userId, book, Date.now(), schedule);
+      return { item: visibleBook(request, item) ? item : null };
     }
   );
 
@@ -79,16 +67,7 @@ export function registerSavedRoutes(
       }
       const userId = request.session!.user.id;
       const item = store.unbookmark(userId, bookId);
-      return { ok: true, item };
-    }
-  );
-
-  app.post<{ Params: { bookId: string; jobId: string }; Body: { started?: boolean } }>(
-    '/api/saved/:bookId/imports/:jobId/ready-notice',
-    { preHandler: requireAuth },
-    async (request) => {
-      const { bookId, jobId } = request.params;
-      return { claimed: store.claimReadyNotice(request.session!.user.id, bookId, jobId, request.body?.started === true) };
+      return { ok: true, item: item && visibleBook(request, item) ? item : null };
     }
   );
 

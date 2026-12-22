@@ -18,7 +18,11 @@ import { normalizeKey } from './grouping.js';
 import { normalizeEbookBook } from './ebook-query.js';
 import { compareEbookChoices, diverseEbookChoices } from './ebook-ranking.js';
 import { ebookMatch, completedEbook } from './ebook-releases.js';
-import type { PersonalDownloader } from './personal-grab.js';
+export interface PersonalDownloader {
+  find(tag: string): Promise<string | null>;
+  add(tag: string, payload: string | Uint8Array<ArrayBuffer>): Promise<string | void>;
+  inspect(id: string): Promise<{ progress: number; storage?: string } | null>;
+}
 
 type FoundEbook = { file: EbookFile; source: string };
 type CollectionSearch = () => Promise<FoundEbook | undefined>;
@@ -245,7 +249,7 @@ export class EbookIndexers {
         const permitted = (id: number) => personal(id) && (protocol === 'usenet' || !this.options.stagedSearch ||
           (fallback ? priority(id) >= 25 : priority(id) < 25));
         const client = protocol === 'usenet' ? new LocalSabnzbd(settings, signal)
-          : createQBittorrentAdapter(settings, mapping, signal, 'ebook');
+          : createQBittorrentAdapter(settings, mapping, signal);
         listings[protocol] ??= connection.search(protocol, query, permitted, 7020).catch(error => {
           delete listings[protocol];
           throw error;
@@ -263,7 +267,7 @@ export class EbookIndexers {
     const approved = searchSelection(this.db, 'public');
     if ((!this.options.stagedSearch || fallback) && torrent && approved(0) && PublicProwlarr.isConfigured(settings)) {
       const priority = indexerPriorities(this.db, 'public');
-      const client = createQBittorrentAdapter(settings, torrent, signal, 'ebook');
+      const client = createQBittorrentAdapter(settings, torrent, signal);
       listings.public ??= new PublicProwlarr(settings, signal).search(query, approved, 7020)
         .then(result => result.releases).catch(error => {
           delete listings.public;

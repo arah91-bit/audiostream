@@ -54,7 +54,6 @@ export function paginateItems<T>(
  * rapid scroll requests without leaking state across app instances.
  */
 export class TtlCache<T> {
-  private readonly pending = new Map<string, Promise<T>>();
   private readonly store = new Map<string, { value: T; expiresAt: number }>();
 
   constructor(
@@ -63,31 +62,23 @@ export class TtlCache<T> {
   ) {}
 
   async getOrLoad(key: string, loader: () => Promise<T>): Promise<T> {
+    const now = Date.now();
     const cached = this.store.get(key);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached && cached.expiresAt > now) {
       return cached.value;
     }
     this.store.delete(key);
 
-    const existing = this.pending.get(key);
-    if (existing) return existing;
-
-    const pending = loader();
-    this.pending.set(key, pending);
-    try {
-      const value = await pending;
-      const ttlMs = typeof this.ttlMs === 'number' ? this.ttlMs : this.ttlMs(value);
-      if (ttlMs <= 0) return value;
-      if (this.store.size >= this.maxEntries) {
-        const oldestKey = this.store.keys().next().value;
-        if (oldestKey !== undefined) {
-          this.store.delete(oldestKey);
-        }
+    const value = await loader();
+    const ttlMs = typeof this.ttlMs === 'number' ? this.ttlMs : this.ttlMs(value);
+    if (ttlMs <= 0) return value;
+    if (this.store.size >= this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.store.delete(oldestKey);
       }
-      this.store.set(key, { value, expiresAt: Date.now() + ttlMs });
-      return value;
-    } finally {
-      this.pending.delete(key);
     }
+    this.store.set(key, { value, expiresAt: Date.now() + ttlMs });
+    return value;
   }
 }

@@ -1,4 +1,3 @@
-import { readOfflineMutations, setLastKnownUser, writeOfflineSnapshot } from './offline/offlineStore';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +10,7 @@ import type {
   UserPreferences,
 } from '@audiostream/shared';
 import { App } from './App';
+import { enqueueOfflineMutation, readOfflineMutations, readOfflineSnapshot, setLastKnownUser, writeOfflineSnapshot } from './offline/offlineStore';
 import { createIndexedDb } from './test/indexedDb';
 
 function makeHomeFeed(): HomeFeed {
@@ -34,7 +34,7 @@ function makeHomeFeed(): HomeFeed {
         },
       },
     ],
-    listeningHistory: [],
+    recommendationRows: [],
     discoverRows: [
       {
         id: 'row-1',
@@ -127,6 +127,127 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     setNavigatorOnline(true);
+  });
+
+  it('browses All books and automatically saves the current and next audiobooks only after opt-in', async () => {
+    const user = userEvent.setup();
+    makeMockCacheStorage();
+    const category = { id: 'library', label: 'All books', query: '' };
+    const book = makeHomeFeed().discoverRows[0].items[0];
+    const next = { ...book, id: 'book-2', title: 'Next book', libraryItemId: 'item-2',
+      defaultEdition: { ...book.defaultEdition, libraryItemId: 'item-2' } };
+    const listener = { id: 'alice', username: 'alice', type: 'user' };
+    const transfers: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/status') return Response.json({ mode: 'standalone', spokarr: false, libraryReady: true });
+      if (url.startsWith('/api/listener/stats')) return Response.json({
+        seconds: 0, readingSeconds: 0, todaySeconds: 0, completed: 0, goalMinutes: 0,
+      });
+      if (url === '/api/auth/me') return Response.json({ user: listener });
+      if (url === '/api/home') return Response.json(makeHomeFeed());
+      if (url === '/api/browse') return Response.json({ sections: [], categories: [category] });
+      if (url === '/api/browse/categories/library') return Response.json({ category, items: [book, next] });
+      if (url === '/api/queue') return Response.json({ items: [{ book: next, edition: next.defaultEdition, addedAt: 10, source: 'series' }], overridden: true });
+      if (url === '/api/preferences') return Response.json({ preferences: {
+        theme: 'dark', defaultSpeed: 1, skipForwardSeconds: 30, skipBackSeconds: 15, updatedAt: 0,
+      } });
+      if (url.endsWith('/download-session') || url.endsWith('/play')) {
+        const id = url.split('/')[3];
+        return Response.json({ session: {
+          libraryItemId: id, title: id === 'item-2' ? next.title : book.title,
+          currentTime: 0, duration: 500, sessionId: id, authorName: 'Brandon Sanderson',
+          narratorName: null, coverUrl: '/api/covers/' + id, chapters: [], tracks: [{
+            index: 1, ino: id, duration: 500, startOffset: 0, mimeType: 'audio/mp4', sizeBytes: 100,
+            streamUrl: '/api/player/stream/' + id + '/' + id,
+          }],
+        } satisfies PlaybackSession });
+      }
+      if (url.startsWith('/api/player/download/')) {
+        transfers.push(url.split('/')[4]);
+        return new Response(new Uint8Array(100), { headers: { 'Content-Length': '100' } });
+      }
+      return Response.json({});
+    });
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Settings' }));
+    const limit = await screen.findByLabelText('Automatic downloads');
+    expect(limit).toHaveValue('0');
+    expect(screen.queryByText(/Request the next book/)).not.toBeInTheDocument();
+    await user.selectOptions(limit, String(512 * 1024 * 1024));
+    await user.click(screen.getByRole('button', { name: 'Browse' }));
+    await user.click(await screen.findByRole('button', { name: 'Your library' }));
+    expect(await screen.findByText('All books (2)')).toBeVisible();
+    await user.click(screen.getByText('The Way of Kings'));
+    await user.click(await screen.findByRole('button', { name: 'Play' }));
+    await screen.findByRole('dialog', { name: 'Now Playing' });
+    expect(transfers).toEqual([]);
+    fireEvent.play(document.querySelector('audio')!);
+    await waitFor(() => expect(readOfflineSnapshot(listener.id).downloads).toHaveLength(2));
+    expect(transfers).toEqual(['item-99', 'item-2']);
+  });
+
+  it('retries pending changes on return to the app without an online event', async () => {
+    const listener = { id: 'u1', username: 'alice', type: 'user' };
+    await setLastKnownUser(listener);
+    await writeOfflineSnapshot(listener.id, { home: makeHomeFeed() });
+    enqueueOfflineMutation(listener.id, { id: 'p', type: 'reset_progress', libraryItemId: 'item-1', timestamp: 10 });
+    let reachable = false;
+    let attempts = 0;
+    let startupFinished = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url === '/api/auth/me') return Response.json({ user: listener });
+      if (url === '/api/sync') {
+        attempts++;
+        if (!reachable) throw new TypeError('Failed to fetch');
+        const state = JSON.parse(String(init?.body));
+        return Response.json({ ...state, saved: state.saved.items });
+      }
+      // Home loads after the initial sync promise has settled.
+      if (url === '/api/home') startupFinished = true;
+      if (!reachable) throw new TypeError('Failed to fetch');
+      if (url === '/api/home') return Response.json(makeHomeFeed());
+      return Response.json({ ok: true });
+    });
+    render(<App />);
+    await waitFor(() => expect(startupFinished).toBe(true));
+    expect(attempts).toBe(1);
+    expect(readOfflineMutations(listener.id)).toHaveLength(1);
+    reachable = true;
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(readOfflineMutations(listener.id)).toHaveLength(0));
+    expect(attempts).toBe(2);
+  });
+
+  it('shows Continue Listening on Android while the server check is still pending', async () => {
+    const listener = { id: 'u1', username: 'alice', type: 'user' };
+    await setLastKnownUser(listener);
+    await writeOfflineSnapshot(listener.id, { home: makeHomeFeed() });
+    vi.stubGlobal('AudioStreamAndroid', { serverConnected: vi.fn() });
+    let finishCheck!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finishCheck = resolve; });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      url === '/api/auth/me' ? pending : new Response('{}', { status: 503 }));
+    render(<App />);
+    expect(screen.getByText('Mistborn: The Final Empire')).toBeInTheDocument();
+    expect(screen.getByText('Server connecting')).toBeInTheDocument();
+    await act(async () => finishCheck(Response.json({ user: listener })));
+    expect(screen.getByText('Server connected')).toBeInTheDocument();
+    setNavigatorOnline(false);
+    act(() => { window.dispatchEvent(new Event('offline')); });
+    expect(screen.getByText('Server disconnected')).toBeInTheDocument();
+    expect(screen.getByText('Mistborn: The Final Empire')).toBeInTheDocument();
+  });
+
+  it('opens the cached listener offline without waiting on a network identity check', async () => {
+    const listener = { id: 'u1', username: 'alice', type: 'user' };
+    await setLastKnownUser(listener);
+    await writeOfflineSnapshot(listener.id, { home: makeHomeFeed(), standalone: true });
+    setNavigatorOnline(false);
+    const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}));
+    render(<App />);
+    expect(await screen.findByText('Mistborn: The Final Empire')).toBeInTheDocument();
+    expect(requests.mock.calls.some(([url]) => url === '/api/auth/me')).toBe(false);
   });
 
   it('opens the cached home after a stalled identity check on a connected device', async () => {
@@ -225,18 +346,16 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     unmount();
     setNavigatorOnline(false);
-    // Some WebViews leave a request pending indefinitely after losing the network.
-    fetchMock.mockClear().mockImplementation(() => new Promise(() => {}));
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
     render(<App />);
 
     expect(await screen.findByText('Words of Radiance')).toBeInTheDocument();
     expect(screen.queryByText('Mistborn: The Final Empire')).toBeNull();
-    expect(fetchMock.mock.calls.some(([url]) => url === '/api/auth/me')).toBe(false);
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(screen.getByText('bob')).toBeInTheDocument();
   });
 
-  it.each(['gateway outage', 'offline relaunch', 'play timeout', 'forbidden'])('opens downloaded tracks during %s', async (outage) => {
+  it.each(['remove', 'play timeout', 'forbidden'])('manages a downloaded book (%s)', async (outage) => {
     const user = userEvent.setup();
     const { mockCache } = makeMockCacheStorage();
     setNavigatorOnline(true);
@@ -250,7 +369,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     };
 
     const downloadSession: PlaybackSession = {
-      sessionId: 'offline-item-99',
+      sessionId: 'sess-dl-99',
       libraryItemId: 'item-99',
       title: 'The Way of Kings',
       authorName: 'Brandon Sanderson',
@@ -258,31 +377,20 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       coverUrl: '/api/covers/item-99',
       duration: 3600,
       currentTime: 0,
-      chapters: [
-        { id: 0, start: 0, end: 1830, title: 'Prologue' },
-        { id: 1, start: 1830, end: 3600, title: 'Stormlight' },
-      ],
+      chapters: [{ id: 0, start: 0, end: 3600, title: 'Prologue' }],
       tracks: [
         {
-          index: 1,
+          index: 0,
           ino: 'ino-99',
           startOffset: 0,
-          duration: 1800,
+          duration: 3600,
           mimeType: 'audio/mp4',
           streamUrl: '/api/player/stream/item-99/ino-99',
-        },
-        {
-          index: 2,
-          ino: 'ino-100',
-          startOffset: 1800,
-          duration: 1800,
-          mimeType: 'audio/mp4',
-          streamUrl: '/api/player/stream/item-99/ino-100',
         },
       ],
     };
 
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === '/api/auth/me') {
         return Response.json({
@@ -305,11 +413,10 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       if (url === '/api/home') {
         return Response.json(makeHomeFeed());
       }
-      if (url === '/api/browse') return Response.json({ categories: [], sections: makeHomeFeed().discoverRows });
       if (url === '/api/player/item-99/download-session') {
         return Response.json({ session: downloadSession });
       }
-      if (url === '/api/player/download/item-99/ino-99' || url === '/api/player/download/item-99/ino-100') {
+      if (url === '/api/player/download/item-99/ino-99') {
         return new Response(new Uint8Array(2048), {
           status: 200,
           headers: {
@@ -324,9 +431,8 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       return Response.json({});
     });
 
-    const { unmount } = render(<App />);
+    render(<App />);
 
-    await user.click(await screen.findByRole('button', { name: 'Browse' }));
     await waitFor(() =>
       expect(screen.getByText('The Way of Kings')).toBeInTheDocument()
     );
@@ -346,18 +452,8 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       );
     });
 
-    if (outage === 'gateway outage') {
-      await within(dialog).findByText('Available offline');
-      fetchMock.mockImplementation(async () => new Response(null, { status: 502 }));
-      await user.click(within(dialog).getByRole('button', { name: 'Play' }));
-      await screen.findByRole('dialog', { name: 'Now Playing' });
-      expect(fetchMock.mock.calls.some(([url]) => url === '/api/player/item-99/play')).toBe(true);
-      expect(document.querySelector('audio')).toHaveAttribute('src', '/api/player/stream/item-99/ino-99');
-      return;
-    }
-
     if (outage === 'play timeout' || outage === 'forbidden') {
-      await within(dialog).findByText('Available offline');
+      await within(dialog).findByText(/Playback unverified/);
       const checkTimeout = outage === 'play timeout' ? stallUntilTimeout('/api/player/item-99/play') : null;
       if (!checkTimeout) vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 403 }));
       await user.click(within(dialog).getByRole('button', { name: 'Play' }));
@@ -374,42 +470,13 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     // Close modal and navigate to Saved tab -> Offline Downloads shows the book
     await user.click(screen.getByRole('button', { name: /close/i }));
-    await user.click(await screen.findByRole('button', { name: 'Settings' }));
     await user.click(screen.getByRole('button', { name: 'Saved' }));
+    await user.click(screen.getByRole('button', { name: /^Downloads/ }));
 
-    expect(await screen.findByText(/Downloaded ·/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Offline ready/i)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Playback unverified ·/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Available offline/i)).not.toBeInTheDocument();
     expect(screen.getByText('The Way of Kings')).toBeInTheDocument();
 
-    expect(fetchMock.mock.calls.some(([url]) => url === '/api/player/item-99/play')).toBe(false);
-
-    unmount();
-    setNavigatorOnline(false);
-    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
-    const playAudio = vi.spyOn(HTMLMediaElement.prototype, 'play');
-    const { container } = render(<App />);
-    await user.click(await screen.findByRole('button', { name: 'Settings' }));
-    await user.click(screen.getByRole('button', { name: 'Saved' }));
-    await user.click(await screen.findByRole('button', { name: 'Play The Way of Kings' }));
-    const player = await screen.findByRole('dialog', { name: 'Now Playing' });
-    const audio = container.querySelector('audio')!;
-    expect(audio).toHaveAttribute('src', '/api/player/stream/item-99/ino-99');
-    expect(playAudio).toHaveBeenCalled();
-    fireEvent.loadedMetadata(audio);
-    fireEvent.play(audio);
-    playAudio.mockClear();
-
-    await user.click(within(player).getByRole('button', { name: /^chapters$/i }));
-    const chapters = within(screen.getByRole('dialog', { name: 'Chapters' }));
-    await user.click(chapters.getByRole('button', { name: /Stormlight/i }));
-    expect(audio).toHaveAttribute('src', '/api/player/stream/item-99/ino-100');
-    fireEvent.loadedMetadata(audio);
-    expect(audio.currentTime).toBe(30);
-    expect(playAudio).toHaveBeenCalledOnce();
-    playAudio.mockRestore();
-    expect(await mockCache.match('/api/player/stream/item-99/ino-100')).toBeInstanceOf(Response);
-
-    await user.click(within(player).getByRole('button', { name: 'Minimize' }));
     // Navigate to Settings -> Offline Storage shows usage and one-tap Remove
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(await screen.findByText('Offline Storage')).toBeInTheDocument();
@@ -428,7 +495,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     });
   });
 
-  it.each(['direct', 'hls'])('downloads from Now Playing during %s playback and syncs queued edits on reconnect', async (method) => {
+  it('downloads from Now Playing, plays downloaded audio offline, and flushes queued edits + progress on reconnect', async () => {
     const user = userEvent.setup();
     makeMockCacheStorage();
     setNavigatorOnline(true);
@@ -492,10 +559,6 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
           return Response.json(makeHomeFeed());
         }
         if (url === '/api/player/item-1/play' && init?.method === 'POST') {
-          if (method === 'hls') return Response.json({ session: {
-            ...liveSession, playbackMethod: 'hls',
-            tracks: [{ ...liveSession.tracks[0], ino: 'transcode', streamUrl: '/api/player/hls/live/token/output.m3u8' }],
-          } });
           return Response.json({ session: liveSession });
         }
         if (url === '/api/ebooks') {
@@ -511,10 +574,6 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
             { title: 'The garden', paragraphs: ['Two words.'] },
           ] });
         }
-        if (url === '/api/passages/resolve') return Response.json({
-          itemId: 'item-1', duration: 3600, tracks: [['ino-1', 0, 3600]], position: null,
-          anchors: [{ time: 0, word: 0 }, { time: 1800, word: 2 }, { time: 3600, word: 3 }],
-        });
         if (url === '/api/player/item-1/download-session') {
           return Response.json({ session: liveSession });
         }
@@ -556,8 +615,6 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     const { unmount } = render(<App />);
 
-    vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('probably');
-    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
     // Start playing Mistborn while online (tapping Continue Listening card opens detail sheet)
     await waitFor(() =>
       expect(screen.getByText('Mistborn: The Final Empire')).toBeInTheDocument()
@@ -567,7 +624,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       name: 'Mistborn: The Final Empire',
     });
     await user.click(
-      within(mistbornDialog).getByRole('button', { name: /^Play$/i })
+      within(mistbornDialog).getByRole('button', { name: /^Resume$/i })
     );
 
     // A page can have Cache Storage before a service worker takes control.
@@ -576,13 +633,12 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       static createObjectURL = (blob: Blob) => 'blob:audio-' + blob.size;
       static revokeObjectURL = release;
     });
-    let audio = document.querySelector('audio')!;
-    if (method === 'hls') await waitFor(() => expect(audio.src).toContain('/api/player/hls/'));
+    const audio = document.querySelector('audio')!;
     fireEvent.loadedMetadata(audio);
     fireEvent.play(audio);
     audio.currentTime = 945;
     fireEvent.timeUpdate(audio);
-    const resume = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const resume = vi.spyOn(audio, 'play').mockResolvedValue(undefined);
 
     // Download directly from Now Playing
     const npDownloadBtn = await screen.findByRole('button', {
@@ -592,12 +648,11 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole('button', { name: /^Available offline$/i })
+        screen.getByRole('button', { name: /^Playback unverified$/i })
       ).toBeInTheDocument();
     });
 
-    await waitFor(() => expect(document.querySelector('audio')?.src).toBe('blob:audio-1024'));
-    audio = document.querySelector('audio')!;
+    await waitFor(() => expect(audio.src).toBe('blob:audio-1024'));
     audio.currentTime = 0;
     fireEvent.loadedMetadata(audio);
     expect(audio.currentTime).toBe(945);
@@ -612,15 +667,6 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     expect(pause).not.toHaveBeenCalled();
     expect(audio.currentTime).toBe(945);
 
-    // The HLS element is replaced when the download takes over. Page lifecycle
-    // checkpoints must read from the element playing the local file.
-    fireEvent.play(audio);
-    audio.currentTime = 965;
-    fireEvent(window, new Event('pagehide'));
-    expect(readOfflineMutations('u1')).toContainEqual(expect.objectContaining({
-      type: 'playback_progress', currentTime: 965,
-    }));
-
     // Remount to verify offline shell + snapshot + offline playback fallback.
     unmount();
     expect(release).toHaveBeenCalledWith('blob:audio-1024');
@@ -628,7 +674,7 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
 
     // App shell & Continue Listening snapshot remain usable offline
     expect(
-      await screen.findByRole('button', { name: 'Resume Mistborn: The Final Empire' })
+      await screen.findByText('Mistborn: The Final Empire')
     ).toBeInTheDocument();
 
     // Change theme preference while offline -> queued
@@ -638,16 +684,15 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
       expect(screen.getByText(/pending change/i)).toBeInTheDocument()
     );
 
-    // Play downloaded book offline from Saved -> falls back to cached PlaybackSession
-    await user.click(await screen.findByRole('button', { name: 'Settings' }));
     await user.click(screen.getByRole('button', { name: 'Saved' }));
+    await user.click(screen.getByRole('button', { name: /^Downloads/ }));
     await user.click(await screen.findByRole('button', { name: 'Read' }));
     expect(await screen.findByText(/Offline passage/)).toBeInTheDocument();
     expect(readOfflineMutations('u1').some((m) => m.type === 'reading_progress')).toBe(false);
     await user.click(screen.getByRole('button', { name: /, Contents$/ }));
     await user.click(screen.getByRole('button', { name: /2. The garden/ }));
     expect(readOfflineMutations('u1')).toContainEqual(expect.objectContaining({
-      type: 'reading_progress', point: expect.objectContaining({ value: 2 }),
+      type: 'reading_progress', point: expect.objectContaining({ offset: 2, total: 4 }),
     }));
     await user.click(screen.getByRole('button', { name: 'Listen' }));
     await screen.findByRole('dialog', { name: 'Now Playing' });
@@ -664,10 +709,10 @@ describe('Offline Downloads, PWA Fallback & Automatic Reconnect Sync', () => {
     // Reconnect: restore fetch and fire 'online' event
     fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/passages/checkpoint') {
-        const { position } = JSON.parse(String(init?.body));
-        uploadedOffset = position.value;
-        return Response.json({ position });
+      if (url.startsWith('/api/ebooks/progress?')) {
+        const reading = JSON.parse(String(init?.body));
+        uploadedOffset = reading.offset;
+        return Response.json({ reading });
       }
       if (url === '/api/items/item-1/progress') {
         progressSynced = true;

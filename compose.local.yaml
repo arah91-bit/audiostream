@@ -3,6 +3,9 @@ services:
     image: audiostream:local
     build: .
     environment:
+      - AUDIOSTREAM_MODE
+      - AUDIOSTREAM_INDEPENDENT_SPOKARR
+      - AUDIOSTREAM_MEDIA_DIR=/media/audiobooks
       - EBOOK_CATALOGS
       - EBOOK_GUTENBERG
       - EBOOK_ANNA_URL

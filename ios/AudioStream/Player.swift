@@ -1,10 +1,9 @@
+import UIKit
 import AVFoundation
 import Foundation
-import ImageIO
 import MediaPlayer
 import Network
 import UniformTypeIdentifiers
-import UIKit
 
 @MainActor
 final class Player {
@@ -21,8 +20,10 @@ final class Player {
     private var audioObservers: [NSObjectProtocol] = []
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var remoteSession: UUID?
-    private var artworkTask: Task<Void, Never>?
     private var artwork: MPMediaItemArtwork?
+    private var artworkTask: Task<Void, Never>?
+    private var backInterval = 15.0
+    private var forwardInterval = 30.0
     private var audioActive = false
     private var interrupted = false
     private var resumeAfterInterruption = false
@@ -36,14 +37,12 @@ final class Player {
     private var duration: Double = 0
     private var speed: Float = 1
     private var wantsPlay = false
-    private var acquisitionAutoplayPending = false
-    private var started = false
     private var finished = false
     private var failure: String?
     private var sleepAt: Date?
     private var sleepChapter: Double?
-    private var lastJournalPosition: Double = 0
-    private var listening = ListeningTime()
+    private var resumePosition = ResumePosition(currentTime: 0, changedAt: 0)
+    private var listening = PlaybackClock()
     private var operation = 0
     var onChange: (([String: Any]) -> Void)?
 
@@ -55,16 +54,8 @@ final class Player {
                                                        queue: .main) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
-        playbackObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, change in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { self?.updateListening(status: change.newValue) }
-                Task { @MainActor in self?.publish() }
-            } else {
-                Task { @MainActor in
-                    self?.updateListening()
-                    self?.publish()
-                }
-            }
+        playbackObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.updateNowPlaying() }
         }
         observeAudioSession()
         downloads.onCompleted = { [weak self] id in
@@ -76,10 +67,10 @@ final class Player {
             self.trackIndex = nil
             self.seek(self.position)
         }
-        journal.onReconciled = { [weak self] item, time, _ in
-            guard let self, self.itemID == item, self.position == self.lastJournalPosition else { return }
-            self.lastJournalPosition = time
-            self.seek(time)
+        journal.onReconciled = { [weak self] item, time, stamp in
+            guard let self, !self.resumePosition.readAlong, !self.wantsPlay,
+                  self.position == self.resumePosition.currentTime else { return }
+            self.mirrorPosition(item: item, time: time, changedAt: stamp)
         }
         network.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
@@ -91,7 +82,6 @@ final class Player {
 
     deinit {
         network.cancel()
-        artworkTask?.cancel()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         for observer in audioObservers { NotificationCenter.default.removeObserver(observer) }
@@ -100,59 +90,49 @@ final class Player {
 
     var state: [String: Any]? {
         guard let itemID, let session else { return nil }
-        return ["itemId": itemID, "position": position, "playing": wantsPlay && failure == nil,
-                "started": started, "fromDownload": source == nil && player.currentItem != nil && failure == nil,
+        return ["itemId": itemID, "position": position, "positionChangedAt": resumePosition.changedAt,
+                "playing": wantsPlay && failure == nil,
+                "fromDownload": source == nil && player.currentItem != nil && failure == nil,
                 "finished": finished, "error": failure as Any? ?? NSNull(), "session": session]
     }
 
-    func open(_ manifest: [String: Any], autoPlay: Bool, acquisition: Bool, foreground: Bool) {
-        guard let id = manifest["libraryItemId"] as? String else { return }
-        guard let tracks = manifest["tracks"] as? [[String: Any]], !tracks.isEmpty,
-              let duration = manifest["duration"] as? Double, duration.isFinite, duration > 0,
-              !acquisition || (autoPlay && foreground && !wantsPlay && !resumeAfterInterruption) else {
-            if acquisition {
-                onChange?(["itemId": id, "position": manifest["currentTime"] as? Double ?? 0, "playing": false,
-                           "started": false, "finished": false, "error": NSNull(), "session": manifest,
-                           "autoplayBlocked": true])
-            }
-            return
-        }
-        let passage = acquisition ? nil : ProgressJournal.passageTime(manifest["passageTime"], duration: duration)
-        if passage == nil && session?["sessionId"] as? String == manifest["sessionId"] as? String && itemID == id { return }
+    func open(_ manifest: [String: Any], autoPlay: Bool) {
+        guard let id = manifest["libraryItemId"] as? String,
+              let tracks = manifest["tracks"] as? [[String: Any]], !tracks.isEmpty,
+              let duration = manifest["duration"] as? Double, duration.isFinite, duration > 0 else { return }
+        if session?["sessionId"] as? String == manifest["sessionId"] as? String && itemID == id &&
+            manifest["fromReader"] as? Bool != true { return }
         stop()
-        acquisitionAutoplayPending = acquisition
         itemID = id
         session = manifest
-        session?.removeValue(forKey: "passageTime")
         self.tracks = downloads.matchingTracks(manifest) ?? tracks
         self.duration = duration
         let serverPosition = manifest["currentTime"] as? Double ?? 0
         let offline = (manifest["sessionId"] as? String)?.hasPrefix("offline-") == true
-        let resume = journal.resumePosition(id, fallback: serverPosition, offline: offline,
-                                            changedAt: manifest["positionChangedAt"] as? Int64 ?? 0,
-                                            lastUpdate: manifest["positionLastUpdate"] as? Int64 ?? 0)
-        lastJournalPosition = min(duration, max(0, resume))
+        let lastUpdate = manifest["positionLastUpdate"] as? Int64 ?? 0
+        resumePosition = journal.resumePosition(id, fallback: serverPosition, offline: offline,
+                                                changedAt: manifest["positionChangedAt"] as? Int64 ?? lastUpdate,
+                                                lastUpdate: lastUpdate, readAlong: manifest["readAlong"] as? Bool == true)
+        resumePosition.currentTime = min(duration, max(0, resumePosition.currentTime))
         wantsPlay = autoPlay
         installRemoteCommands()
-        if let path = manifest["coverUrl"] as? String, let remoteSession {
+        if let path = manifest["coverUrl"] as? String {
+            let key = remoteSession
             artworkTask = Task { [weak self, downloads] in
-                guard let data = await downloads.artwork(id, path: path, connected: !offline),
-                      !Task.isCancelled, let self, self.remoteSession == remoteSession,
-                      let source = CGImageSourceCreateWithData(data as CFData, nil),
-                      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 512
-                      ] as CFDictionary) else { return }
-                let cover = UIImage(cgImage: image)
-                self.artwork = MPMediaItemArtwork(boundsSize: cover.size) { _ in cover }
+                guard let data = await downloads.cover(id, path: path), let image = UIImage(data: data),
+                      !Task.isCancelled, let self, self.remoteSession == key else { return }
+                self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 self.updateNowPlaying()
             }
         }
-        // An explicit reader handoff acts like a seek, including a rewind to zero.
-        // Checkpoint it so an older pending sync cannot move us back on reconnect.
-        seek(passage ?? lastJournalPosition)
-        if let passage, position == passage, failure == nil { checkpoint() }
+        seek(resumePosition.currentTime)
+    }
+
+    func mirrorPosition(item: String, time: Double, changedAt: Int64) {
+        guard item == itemID, time <= duration,
+              let point = resumePosition.mirroring(time: time, changedAt: changedAt) else { return }
+        resumePosition = point
+        seek(time)
     }
 
     func control(item: String, command: String, value: Double) {
@@ -164,18 +144,15 @@ final class Player {
             resumeAfterInterruption = false
             play()
         case "pause":
-            if cancelAcquisitionAutoplay() { return }
             pause()
-        case "cancelAutoplay":
-            cancelAcquisitionAutoplay()
-            return
         case "seek":
             if value.isFinite {
                 seek(value)
-                checkpoint()
+                checkpoint(explicit: true)
             }
         case "speed":
             if (0.5...5).contains(value) {
+                readPosition()
                 speed = Float(value)
                 if wantsPlay, seekTarget == nil { startAudio() }
             }
@@ -187,25 +164,10 @@ final class Player {
         publish()
     }
 
-    @discardableResult
-    func cancelAcquisitionAutoplay() -> Bool {
-        updateListening()
-        guard acquisitionAutoplayPending, var blocked = state else { return false }
-        blocked["playing"] = false
-        blocked["autoplayBlocked"] = true
-        stop()
-        onChange?(blocked)
-        return true
-    }
-
     func stop() {
         pause()
-        acquisitionAutoplayPending = false
-        started = false
+        listening = PlaybackClock()
         operation += 1
-        artworkTask?.cancel()
-        artworkTask = nil
-        artwork = nil
         player.replaceCurrentItem(with: nil)
         source?.cancel()
         source = nil
@@ -226,20 +188,16 @@ final class Player {
 
     private func seek(_ time: Double) {
         guard let session, !tracks.isEmpty else { return }
-        let target = min(duration, max(0, time))
-        let index = tracks.lastIndex(where: { ($0["startOffset"] as? Double ?? 0) <= target }) ?? 0
-        let track = tracks[index]
-        let offset = track["startOffset"] as? Double ?? 0
-        let path = track["streamUrl"] as? String
-        guard trackIndex == index || path != nil else { return }
-        listening.setAudible(false)
-        position = target
+        readPosition()
+        listening.suspend()
+        position = min(duration, max(0, time))
         finished = false
         failure = nil
-        seekTarget = target
-        operation += 1
-        let currentOperation = operation
-        if trackIndex != index, let path {
+        let index = tracks.lastIndex(where: { ($0["startOffset"] as? Double ?? 0) <= position }) ?? 0
+        let track = tracks[index]
+        let offset = track["startOffset"] as? Double ?? 0
+        if trackIndex != index {
+            guard let path = track["streamUrl"] as? String else { return }
             player.pause()
             source?.cancel()
             source = nil
@@ -249,7 +207,6 @@ final class Player {
             if offline && url == nil {
                 failure = "The downloaded audio could not be opened."
                 wantsPlay = false
-                seekTarget = nil
                 publish()
                 return
             }
@@ -284,6 +241,9 @@ final class Player {
                 }
             }
         }
+        operation += 1
+        let currentOperation = operation
+        seekTarget = position
         player.seek(to: CMTime(seconds: max(0, position - offset), preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
@@ -310,10 +270,10 @@ final class Player {
     }
 
     private func pause() {
-        listening.setAudible(false)
-        wantsPlay = false
         player.pause()
         checkpointPosition()
+        listening.suspend()
+        wantsPlay = false
         resumeAfterInterruption = false
         deactivateAudio()
     }
@@ -331,9 +291,8 @@ final class Player {
                 audioActive = true
             }
             player.rate = speed
-            updateListening()
+            listening.start(position, rate: Double(speed))
         } catch {
-            listening.setAudible(false)
             failure = "Could not activate audio playback."
             wantsPlay = false
         }
@@ -362,7 +321,6 @@ final class Player {
                       AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
                 Task { @MainActor in
                     guard let self, self.wantsPlay || self.resumeAfterInterruption else { return }
-                    if self.cancelAcquisitionAutoplay() { return }
                     self.pause()
                     self.publish()
                 }
@@ -373,14 +331,13 @@ final class Player {
     private func handleInterruption(_ type: AVAudioSession.InterruptionType, shouldResume: Bool) {
         switch type {
         case .began:
-            if cancelAcquisitionAutoplay() { return }
             guard !interrupted, audioActive || wantsPlay else { return }
-            listening.setAudible(false)
             interrupted = true
             audioActive = false
             resumeAfterInterruption = wantsPlay
             player.pause()
             checkpointPosition()
+            listening.suspend()
             wantsPlay = false
         case .ended:
             guard interrupted else { return }
@@ -393,11 +350,23 @@ final class Player {
         publish()
     }
 
+    func setSkipIntervals(item: String, back: Double, forward: Double) {
+        guard item == itemID, (1...600).contains(back), (1...600).contains(forward) else { return }
+        backInterval = back
+        forwardInterval = forward
+        let center = MPRemoteCommandCenter.shared()
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: back)]
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: forward)]
+    }
+
     private func installRemoteCommands() {
         let key = UUID()
         remoteSession = key
         let center = MPRemoteCommandCenter.shared()
+        if let itemID { setSkipIntervals(item: itemID, back: backInterval, forward: forwardInterval) }
         let commands: [(MPRemoteCommand, String)] = [
+            (center.skipBackwardCommand, "back"),
+            (center.skipForwardCommand, "forward"),
             (center.playCommand, "play"),
             (center.pauseCommand, "pause"),
             (center.togglePlayPauseCommand, "toggle"),
@@ -410,6 +379,11 @@ final class Player {
                 if action == "seek", value?.isFinite != true { return .commandFailed }
                 Task { @MainActor in
                     guard let self, self.remoteSession == key, let item = self.itemID else { return }
+                    if action == "back" || action == "forward" {
+                        let delta = action == "back" ? -self.backInterval : self.forwardInterval
+                        self.control(item: item, command: "seek", value: min(self.duration, max(0, self.position + delta)))
+                        return
+                    }
                     let playing = self.wantsPlay || self.resumeAfterInterruption
                     let resolved = action == "toggle" ? (playing ? "pause" : "play") : action
                     self.control(item: item, command: resolved, value: value ?? 0)
@@ -422,6 +396,9 @@ final class Player {
 
     private func removeRemoteCommands() {
         guard remoteSession != nil else { return }
+        artworkTask?.cancel()
+        artworkTask = nil
+        artwork = nil
         remoteSession = nil
         for (command, target) in remoteTargets {
             command.removeTarget(target)
@@ -431,22 +408,11 @@ final class Player {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
-    private func updateListening(status: AVPlayer.TimeControlStatus? = nil) {
-        let status = status ?? player.timeControlStatus
-        let audible = wantsPlay && !interrupted && !finished && failure == nil
-            && seekTarget == nil && status == .playing
-        if audible {
-            started = true
-            acquisitionAutoplayPending = false
-        }
-        listening.setAudible(audible)
-    }
-
     private func updateNowPlaying() {
         guard let session, remoteSession != nil else { return }
         let playing = wantsPlay && player.timeControlStatus == .playing && seekTarget == nil && failure == nil
         if playing { readPosition() }
-        var info: [String: Any] = [
+        var metadata: [String: Any] = [
             MPMediaItemPropertyTitle: session["title"] as? String ?? "AudioStream",
             MPMediaItemPropertyArtist: session["authorName"] as? String ?? "",
             MPMediaItemPropertyPlaybackDuration: duration,
@@ -455,8 +421,8 @@ final class Player {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: speed,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? speed : 0
         ]
-        if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        if let artwork { metadata[MPMediaItemPropertyArtwork] = artwork }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = metadata
     }
 
     private func advance() {
@@ -464,7 +430,8 @@ final class Player {
         if trackIndex + 1 < tracks.count, let offset = tracks[trackIndex + 1]["startOffset"] as? Double {
             seek(offset)
         } else {
-            listening.setAudible(false)
+            readPosition()
+            listening.suspend()
             finished = true
             wantsPlay = false
             position = duration
@@ -482,7 +449,7 @@ final class Player {
             sleepChapter = nil
             if let itemID { control(item: itemID, command: "pause", value: 0) }
         }
-        if abs(position - lastJournalPosition) >= 5 { checkpoint() }
+        if abs(position - resumePosition.currentTime) >= 5 { checkpoint() }
         if let state { onChange?(state) }
     }
 
@@ -493,6 +460,7 @@ final class Player {
               player.currentItem?.status == .readyToPlay, time.isFinite else { return false }
         let offset = tracks[trackIndex]["startOffset"] as? Double ?? 0
         position = min(duration, max(0, offset + time))
+        listening.sample(position)
         return true
     }
 
@@ -508,6 +476,7 @@ final class Player {
     }
 
     func reconnect() { journal.flush() }
+    func localPosition(_ item: String) -> [String: Any] { journal.localPosition(item) }
 
     func refresh() {
         reconnect()
@@ -515,18 +484,19 @@ final class Player {
         publish()
     }
 
-    private func checkpoint(completed: Bool = false) {
-        guard let itemID, let sessionID = session?["sessionId"] as? String else { return }
-        updateListening()
-        let seconds = listening.takeSeconds()
-        guard position != lastJournalPosition || seconds > 0 || completed else { return }
-        journal.save(item: itemID, session: sessionID, position: position, duration: duration,
-                     listened: seconds, finished: completed)
-        lastJournalPosition = position
+    private func checkpoint(completed: Bool = false, explicit: Bool = false) {
+        // A paused decoder can round a mirrored offset to a nearby frame.
+        guard let itemID, position != resumePosition.currentTime || completed,
+              explicit || completed || listening.pending > 0,
+              let sessionID = session?["sessionId"] as? String,
+              let stamp = journal.save(item: itemID, session: sessionID, position: position, duration: duration,
+                                       listened: listening.pending, finished: completed,
+                                       previousActivity: resumePosition.changedAt) else { return }
+        listening.saved()
+        resumePosition = ResumePosition(currentTime: position, changedAt: stamp)
     }
 
     private func publish() {
-        if failure != nil && cancelAcquisitionAutoplay() { return }
         updateNowPlaying()
         if let state { onChange?(state) }
     }

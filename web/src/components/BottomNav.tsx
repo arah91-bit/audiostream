@@ -78,7 +78,7 @@ function NavButton({
       type="button"
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
-      className={`flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl py-1.5 cursor-pointer transition-colors ${
+      className={`relative flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl py-1.5 cursor-pointer transition-colors ${
         active
           ? 'text-[var(--accent)] font-semibold'
           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'

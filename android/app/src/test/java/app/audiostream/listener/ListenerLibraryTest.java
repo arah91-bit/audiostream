@@ -1,31 +1,66 @@
 package app.audiostream.listener;
 
-import org.json.JSONArray;
-import org.json.JSONException;
+import android.content.SharedPreferences;
+
 import org.json.JSONObject;
 import org.junit.Test;
 
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 
 public class ListenerLibraryTest {
-    private static JSONObject session(String id) throws JSONException {
-        JSONArray tracks = new JSONArray();
-        for (int i = 0; i < 2; i++) {
-            tracks.put(new JSONObject().put("ino", "part-" + i).put("startOffset", i * 60).put("duration", 60));
-        }
-        return new JSONObject().put("libraryItemId", "book-1").put("sessionId", id)
-                .put("duration", 120).put("currentTime", 0).put("tracks", tracks);
+    @Test public void unavailableItemStaysPendingWithoutBlockingOtherProgress() throws Exception {
+        Map<String, String> saved = new LinkedHashMap<>();
+        saved.put("pending:removed", "{\"currentTime\":4}");
+        saved.put("pending:available", "{\"currentTime\":9}");
+        SharedPreferences progress = preferences(saved);
+        List<String> uploads = new ArrayList<>();
+        ListenerLibrary.flushPending(progress, (item, change) -> {
+            uploads.add(item);
+            if (item.equals("removed")) throw new ServerClient.ResponseException(502);
+            assertEquals(9, change.getInt("currentTime"));
+            return new JSONObject().put("ok", true);
+        });
+        assertEquals(List.of("removed", "available"), uploads);
+        assertEquals(Map.of("pending:removed", "{\"currentTime\":4}"), saved);
     }
 
-    @Test public void onlineSessionPlaysTheSameRecordingLocallyEvenWithANewerPosition() throws Exception {
-        JSONObject online = session("server-session").put("currentTime", 80);
-        JSONObject local = session("offline-book-1");
-        assertTrue(ListenerLibrary.matchesDownload("book-1", online, local, i -> 500));
-        assertFalse(ListenerLibrary.matchesDownload("book-1", online, local, i -> i == 1 ? 0 : 500));
-        assertFalse(ListenerLibrary.matchesDownload("book-2", online, local, i -> 500));
-        assertFalse(ListenerLibrary.matchesDownload("book-1", online, null, i -> 500));
-        local.getJSONArray("tracks").getJSONObject(1).put("ino", "replacement");
-        assertFalse(ListenerLibrary.matchesDownload("book-1", online, local, i -> 500));
+    @Test public void expiredSessionStopsUploadsAndPreservesPendingPositions() {
+        Map<String, String> saved = new LinkedHashMap<>();
+        saved.put("pending:first", "{}");
+        saved.put("pending:second", "{}");
+        List<String> uploads = new ArrayList<>();
+        assertThrows(ServerClient.ResponseException.class, () ->
+                ListenerLibrary.flushPending(preferences(saved), (item, change) -> {
+                    uploads.add(item);
+                    throw new ServerClient.ResponseException(401);
+                }));
+        assertEquals(List.of("first"), uploads);
+        assertEquals(2, saved.size());
+    }
+
+    private static SharedPreferences preferences(Map<String, String> saved) {
+        return (SharedPreferences) Proxy.newProxyInstance(SharedPreferences.class.getClassLoader(),
+                new Class<?>[]{SharedPreferences.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getString" -> saved.getOrDefault(args[0], (String) args[1]);
+                    case "getAll" -> new LinkedHashMap<>(saved);
+                    case "edit" -> editor(saved);
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+    }
+
+    private static SharedPreferences.Editor editor(Map<String, String> saved) {
+        return (SharedPreferences.Editor) Proxy.newProxyInstance(SharedPreferences.Editor.class.getClassLoader(),
+                new Class<?>[]{SharedPreferences.Editor.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "remove" -> { saved.remove(args[0]); yield proxy; }
+                    case "commit" -> true;
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
     }
 }

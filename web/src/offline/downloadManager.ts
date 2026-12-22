@@ -1,10 +1,6 @@
-import { isAtPlaybackEnd } from '@audiostream/shared';
-import { saveEbook, removeEbook } from './ebookDownload';
-import { rememberPassage, offlineProjection } from './readingSync';
 import { nativeListener, fetchForListener, iosListener } from '../androidListener';
 import type {
   CatalogBook,
-  DownloadedEbook,
   OfflineDownloadRecord,
   PlaybackSession,
 } from '@audiostream/shared';
@@ -14,8 +10,11 @@ import {
   readOfflineMutations,
   readOfflineSnapshot,
   writeOfflineDownloads,
+  writeOfflinePlaybackPosition,
   type StoredOfflineDownloadRecord,
 } from './offlineStore';
+import { resumeFromReader } from './readingSync';
+import { saveEbook, removeEbook } from './ebookDownload';
 import { resumeTrack } from './resumableTrack';
 import { offlineStorage } from './storageContract';
 
@@ -81,43 +80,33 @@ export function downloadLibraryItem(
   book: CatalogBook,
   libraryItemId: string,
   onProgress?: (percent: number) => void,
-  signal?: AbortSignal,
+  options?: { repair?: boolean; signal?: AbortSignal; replaceText?: boolean }
 ): Promise<OfflineDownloadRecord> {
   return serializeMediaWrite(userId, libraryItemId, async () => {
-    signal?.throwIfAborted();
-    const audio = await storeLibraryItem(userId, book, libraryItemId, pct => onProgress?.(Math.min(99, pct)), signal);
-    const ebooks: DownloadedEbook[] = [...audio.ebooks ?? []];
-    let totalBytes = audio.totalBytes;
+    const audio = await storeLibraryItem(userId, book, libraryItemId, (pct) => onProgress?.(Math.min(99, pct)), undefined, options);
     try {
+      if (audio.ebook && !options?.replaceText) return audio;
       requireActiveListener(userId);
-      const { items, enabled } = await api.ebooks(AbortSignal.timeout(8000));
-      if (enabled === false) return audio;
-      const ready = items.filter(e => e.status === 'ready' && e.asset && e.book.libraryItemId === libraryItemId);
-      if (!ready.length) {
-        const { item } = await api.attachedEbook(libraryItemId, AbortSignal.timeout(8000));
-        if (item?.status === 'ready' && item.asset) ready.push(item);
-      }
-      const tracks = audio.session.tracks.map(t => [t.ino, t.startOffset, t.duration]);
-      for (const item of ready) {
-        if (ebooks.some(e => e.item.book.id === item.book.id)) continue;
-        try {
+      const { items } = await api.ebooks();
+      const ready = items.filter((item) => item.status === 'ready' && item.asset);
+      const ebook = ready.find(({ book }) => matchesAudio(book, libraryItemId))
+        ?? ready.find((item) => item.book.id === book.id);
+      if (!ebook) return audio;
+      requireActiveListener(userId);
+      const bytes = await saveEbook(userId, libraryItemId, ebook, audio.session.audioRevision);
+      const record = { ...audio, ebook, totalBytes: ((audio as StoredOfflineDownloadRecord).audioBytes ?? audio.totalBytes) + bytes };
+      try {
+        await writeOfflineDownloads(userId, (downloads) => {
           requireActiveListener(userId);
-          const map = await api.offlinePassages(item.book.id, item.asset!.revision).catch(() => null);
-          const matched = map?.itemId === libraryItemId && map.duration === audio.session.duration &&
-            JSON.stringify(map.tracks) === JSON.stringify(tracks);
-          if (matched && map.position) await rememberPassage(userId, item, map.position);
-          totalBytes += await saveEbook(userId, libraryItemId, item);
-          ebooks.push({ item, anchors: matched ? map.anchors : [] });
-        } catch { /* A missing volume should not discard other downloaded books. */ }
+          return downloads.map((entry) => entry.libraryItemId === libraryItemId ? record : entry);
+        });
+      } catch (error) {
+        await removeEbook(userId, libraryItemId, ebook);
+        throw error;
       }
-      if (ebooks.length === (audio.ebooks?.length ?? 0)) return audio;
-      const record = { ...audio, ebooks, totalBytes };
-      await writeOfflineDownloads(userId, downloads => {
-        requireActiveListener(userId);
-        return downloads.map(entry => entry.libraryItemId === libraryItemId ? record : entry);
-      });
       return record;
     } catch {
+      // Audio is already durable. Keep it playable and allow an ebook-only retry.
       requireActiveListener(userId);
       return audio;
     } finally {
@@ -126,12 +115,51 @@ export function downloadLibraryItem(
   });
 }
 
+// Reserve the budget across tabs before starting a transfer. Manual downloads
+// still count towards the limit, and only explicit user actions remove files.
+export async function downloadAutomaticAudio(
+  userId: string,
+  book: CatalogBook,
+  libraryItemId: string,
+  limit: number,
+  onProgress: (percent: number) => void,
+): Promise<OfflineDownloadRecord | null> {
+  const prepare = () => serializeMediaWrite(userId, libraryItemId, async () => {
+    requireActiveListener(userId);
+    const prior = readOfflineSnapshot(userId).downloads.find(entry => entry.libraryItemId === libraryItemId);
+    if (prior) return prior;
+    const { session } = await api.getDownloadSession(libraryItemId);
+    requireActiveListener(userId);
+    const snapshot = readOfflineSnapshot(userId);
+    if (snapshot.automaticAudioLimit !== limit || !Number.isSafeInteger(limit) || limit <= 0) return null;
+    const used = snapshot.downloads.reduce((total, download) => total + download.totalBytes, 0);
+    let needed = 0;
+    for (const track of session.tracks) {
+      const bytes = track.sizeBytes;
+      if (!bytes || !Number.isSafeInteger(bytes) || bytes < 0) return null;
+      needed += bytes;
+    }
+    if (!needed || !Number.isSafeInteger(used + needed) || used + needed > limit) return null;
+    // An optional ebook's size is unknown. Offer it separately through Add ebook.
+    return storeLibraryItem(userId, book, libraryItemId, onProgress, session);
+  });
+  return navigator.locks
+    ? await navigator.locks.request('audiostream:automatic:' + userId, prepare)
+    : prepare();
+}
+
+export function matchesAudio(book: CatalogBook, id: string) {
+  return book.libraryItemId === id || book.defaultEdition.libraryItemId === id ||
+    book.editions.some((edition) => edition.libraryItemId === id);
+}
+
 async function storeLibraryItem(
   userId: string,
   book: CatalogBook,
   libraryItemId: string,
   onProgress?: (percent: number) => void,
-  signal?: AbortSignal,
+  prepared?: PlaybackSession,
+  options?: { repair?: boolean; signal?: AbortSignal },
 ): Promise<OfflineDownloadRecord> {
   const reportProgress = (percent: number) => {
     setPausedDownloadProgress(userId, libraryItemId, percent < 100 ? percent : 0);
@@ -144,13 +172,14 @@ async function storeLibraryItem(
   const priorDownload = readOfflineSnapshot(userId).downloads.find(
     (record) => record.libraryItemId === libraryItemId
   );
-  if (priorDownload) {
+  if (priorDownload && !options?.repair) {
     reportProgress(100);
     return priorDownload;
   }
 
-  const { session } = await api.getDownloadSession(libraryItemId, signal);
-  signal?.throwIfAborted();
+  const session = prepared ?? (await api.getDownloadSession(libraryItemId)).session;
+  options?.signal?.throwIfAborted();
+  if (session.libraryItemId !== libraryItemId) throw new Error('Recording changed during download');
   const tracks = session.tracks ?? [];
   if (tracks.length === 0) throw new Error('No audio tracks to download');
   if (!Array.isArray(session.chapters)) throw new Error('Chapter information is unavailable');
@@ -164,32 +193,25 @@ async function storeLibraryItem(
 
   const trackUrls: string[] = [];
   let totalBytes = 0;
-  const expectedBytes = tracks.every(track => (track.sizeBytes ?? 0) > 0)
-    ? tracks.reduce((sum, track) => sum + track.sizeBytes!, 0) : 0;
   for (const [index, track] of tracks.entries()) {
-    signal?.throwIfAborted();
     requireActiveListener(userId);
     const signature = encodeURIComponent(JSON.stringify(track));
     const checkpoint = await cache.match(track.streamUrl);
     let bytes = Number(checkpoint?.headers.get('Content-Length'));
-    const valid = checkpoint?.headers.get('X-AudioStream-Track') === signature &&
+    options?.signal?.throwIfAborted();
+    const valid = checkpoint?.status === 200 && (!track.sizeBytes || bytes === track.sizeBytes) && checkpoint?.headers.get('X-AudioStream-Track') === signature &&
       Number.isSafeInteger(bytes) && bytes > 0;
     if (checkpoint?.body) void checkpoint.body.cancel().catch(() => {});
     if (!valid) {
       const downloadUrl = `/api/player/download/${encodeURIComponent(libraryItemId)}/${encodeURIComponent(track.ino)}`;
       const response = await resumeTrack({
+        signal: options?.signal,
         cache,
         url: downloadUrl,
         trackUrl: track.streamUrl,
         signature,
-        signal,
-        requireListener: () => { signal?.throwIfAborted(); requireActiveListener(userId); },
-        report: (fraction) => {
-          const progress = expectedBytes
-            ? (totalBytes + fraction * track.sizeBytes!) / expectedBytes
-            : (index + fraction) / tracks.length;
-          reportProgress(Math.max(1, Math.min(99, Math.floor(progress * 100))));
-        },
+        requireListener: () => requireActiveListener(userId),
+        report: (fraction) => reportProgress(Math.max(1, Math.floor(((index + fraction) / tracks.length) * 99))),
       });
       const headers = new Headers({
         'Content-Type': track.mimeType || response.body.headers.get('Content-Type') || 'audio/mp4',
@@ -203,13 +225,12 @@ async function storeLibraryItem(
     }
     totalBytes += bytes;
     trackUrls.push(track.streamUrl);
-    reportProgress(Math.min(99, Math.floor(100 * (expectedBytes ? totalBytes / expectedBytes : (index + 1) / tracks.length))));
+    reportProgress(Math.floor(((index + 1) / tracks.length) * 99));
   }
 
-  signal?.throwIfAborted();
   if (session.coverUrl) {
     try {
-      const coverRes = await fetch(session.coverUrl, { signal, credentials: 'include', cache: 'no-store' });
+      const coverRes = await fetch(session.coverUrl, { credentials: 'include', cache: 'no-store' });
       requireActiveListener(userId);
       if (coverRes.ok) await cache.put(session.coverUrl, coverRes);
     } catch {
@@ -218,6 +239,7 @@ async function storeLibraryItem(
   }
 
   requireActiveListener(userId);
+  options?.signal?.throwIfAborted();
   if (nativeListener) await transferToAndroid(cache, userId, session);
   const record = await storeDownloadRecord({
     book, session, totalBytes, downloadedAt: Date.now(), userId, reportProgress,
@@ -247,6 +269,12 @@ async function storeDownloadRecord({ book, session, totalBytes, downloadedAt, us
   };
   await writeOfflineDownloads(userId, (downloads) => {
     requireActiveListener(userId);
+    const previous = downloads.find(item => item.libraryItemId === libraryItemId);
+    // Audio repairs must not discard a working companion book.
+    if (previous?.ebook) {
+      record.ebook = previous.ebook;
+      record.totalBytes += Math.max(0, previous.totalBytes - (previous.audioBytes ?? previous.totalBytes));
+    }
     return [record, ...downloads.filter((download) => download.libraryItemId !== libraryItemId)];
   });
   reportProgress(100);
@@ -375,11 +403,9 @@ async function deleteStoredLibraryItem(
       if (target) {
         await Promise.allSettled([
           ...target.trackUrls.map((url) => cache.delete(url)),
-          ...(target.ebooks ?? []).map(({ item }) => removeEbook(userId, libraryItemId, item)),
+          target.session.coverUrl && cache.delete(target.session.coverUrl),
+          target.ebook && removeEbook(userId, libraryItemId, target.ebook),
         ]);
-        if (target.session.coverUrl) {
-          await cache.delete(target.session.coverUrl);
-        }
       }
     } catch {
       // Ignore cache deletion errors
@@ -399,10 +425,7 @@ export function getOfflinePlaybackSession(
 
   const accepted = snap.playbackPositions?.[libraryItemId];
   const pending = readOfflineMutations(userId)
-    .filter((mutation) =>
-      'libraryItemId' in mutation && mutation.type !== 'book_speed' && mutation.libraryItemId === libraryItemId &&
-      (mutation.type !== 'playback_close' || mutation.checkpoint !== undefined)
-    )
+    .filter((mutation) => 'libraryItemId' in mutation && mutation.libraryItemId === libraryItemId)
     .sort((a, b) => b.timestamp - a.timestamp)[0];
   const homeProgress = snap.home?.continueListening.find(
     (item) => item.id === libraryItemId
@@ -411,35 +434,60 @@ export function getOfflinePlaybackSession(
     ? accepted
     : homeProgress;
   let currentTime = confirmed?.currentTime ?? record.session.currentTime;
-  let positionLastUpdate = confirmed?.lastUpdate ?? 0;
+  let positionLastUpdate = confirmed?.lastUpdate ?? record.session.positionLastUpdate ?? 0;
   let positionChangedAt = confirmed && 'changedAt' in confirmed ? confirmed.changedAt : positionLastUpdate;
+  if ((record.session.positionChangedAt ?? 0) > positionChangedAt) {
+    currentTime = record.session.currentTime;
+    positionChangedAt = record.session.positionChangedAt!;
+  }
   if (pending && pending.timestamp > positionChangedAt) {
     positionChangedAt = pending.timestamp;
     positionLastUpdate = pending.timestamp;
-    if (pending.type === 'playback_progress') currentTime = pending.isFinished ? 0 : pending.currentTime;
-    if (pending.type === 'playback_close' && pending.checkpoint) currentTime = pending.checkpoint.isFinished ? 0 : pending.checkpoint.currentTime;
+    if (pending.type === 'playback_progress') currentTime = pending.currentTime;
     if (pending.type === 'reset_progress') currentTime = 0;
     if (pending.type === 'mark_finished') currentTime = record.session.duration;
   }
 
-  const session: PlaybackSession = {
+  const session = {
     ...record.session,
+    fromReader: false,
     sessionId: `offline-${libraryItemId}`,
-    currentTime: isAtPlaybackEnd(currentTime, record.session.duration) ? 0 : currentTime,
-    positionUpdatedAt: positionLastUpdate,
+    currentTime,
     positionChangedAt,
     positionLastUpdate,
   };
-  for (const ebook of record.ebooks ?? []) {
-    const match = offlineProjection(userId, ebook, session);
-    const volume = ebook.item.volume;
-    if (match?.position.kind !== 'text' || match.time == null || match.position.changedAt <= (session.positionChangedAt ?? 0) ||
-        (volume && (match.time < volume.start || match.time >= volume.end))) continue;
-    session.positionChangedAt = match.position.changedAt;
-    session.currentTime = match.time;
-    if (nativeListener) session.passageTime = match.time;
+  return record.ebook ? resumeFromReader(userId, record.ebook, session) : session;
+}
+
+// Give a recent cross-device rewind a brief chance to arrive. A slow or
+// unreachable server must never hold up a verified download or seek it mid-play.
+export async function reconcileDownloadedSession(
+  userId: string, downloaded: PlaybackSession, online: Promise<{ session: PlaybackSession }>,
+): Promise<PlaybackSession> {
+  const itemId = downloaded.libraryItemId;
+  const refreshed = online.then(({ session }) => {
+    if (session.libraryItemId !== itemId || getLastKnownUser()?.id !== userId) return downloaded;
+    const local = getOfflinePlaybackSession(userId, itemId);
+    if (!local) return session;
+    // Never transfer offsets between different cuts of the same book.
+    if (local.audioRevision && session.audioRevision && local.audioRevision !== session.audioRevision) return session;
+    if (local.duration !== session.duration || local.tracks.length !== session.tracks.length) return session;
+    const changedAt = session.positionChangedAt ?? session.positionLastUpdate ?? 0;
+    if (changedAt <= (local.positionChangedAt ?? 0)) return local;
+    const lastUpdate = session.positionLastUpdate ?? changedAt;
+    void writeOfflinePlaybackPosition(userId, itemId, { currentTime: session.currentTime, lastUpdate, changedAt });
+    return { ...local, currentTime: session.currentTime, positionChangedAt: changedAt,
+      positionLastUpdate: lastUpdate, fromReader: session.fromReader };
+  }).catch(() => downloaded);
+  let timer: number | undefined;
+  const fallback = new Promise<PlaybackSession>(resolve => {
+    timer = window.setTimeout(() => resolve(downloaded), 150);
+  });
+  try {
+    return await Promise.race([refreshed, fallback]);
+  } finally {
+    window.clearTimeout(timer);
   }
-  return session;
 }
 
 export async function getOfflineStorageEstimate(

@@ -1,8 +1,8 @@
 import { localReading, queueReading, uploadReading } from './readingSync';
 import type { CatalogBook, EbookImport } from '@audiostream/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { enqueueOfflineMutation, readOfflineMutations, readOfflineSnapshot, rememberBookNotes } from './offlineStore';
-import { flushOfflineSync, offlineSyncRetryDelay } from './syncManager';
+import { enqueueOfflineMutation, readOfflineMutations } from './offlineStore';
+import { flushOfflineSync } from './syncManager';
 
 const userId = 'progress-test';
 const preferences = {
@@ -36,96 +36,6 @@ describe('offline playback progress sync', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     localStorage.clear();
-  });
-
-  it('backs off after failures and caps the delay at five minutes', () => {
-    expect(Array.from({ length: 10 }, (_, attempt) => offlineSyncRetryDelay(attempt))).toEqual([
-      250, 5000, 10000, 20000, 40000, 80000, 160000, 300000, 300000, 300000,
-    ]);
-  });
-
-  it('retains a newer local BookNote edit while acknowledging the in-flight edit', async () => {
-    enqueueOfflineMutation(userId, {
-      id: 'book_note:book-1', type: 'book_note', bookId: 'book-1', text: 'Offline edit', timestamp: 100,
-    });
-    rememberBookNotes(userId, [{ bookId: 'book-2', text: 'Previously read note', updatedAt: 50 }]);
-
-    const fetch = vi.spyOn(globalThis, 'fetch')
-      .mockImplementationOnce(async (_url, init) => {
-        expect(JSON.parse(String(init?.body)).bookNotes).toEqual([
-          { bookId: 'book-1', text: 'Offline edit', updatedAt: 100 },
-        ]);
-        enqueueOfflineMutation(userId, {
-          id: 'book_note:book-1', type: 'book_note', bookId: 'book-1', text: null, timestamp: 120,
-        });
-        return Response.json({
-          preferences, queue, saved: [], syncedAt: 110,
-          bookNotes: [{ bookId: 'book-1', text: 'Offline edit', updatedAt: 100 }],
-        });
-      })
-      .mockImplementationOnce(async (_url, init) => {
-        expect(JSON.parse(String(init?.body)).bookNotes).toEqual([
-          { bookId: 'book-1', text: null, updatedAt: 120 },
-        ]);
-        return Response.json({
-          preferences, queue, saved: [], syncedAt: 130,
-          bookNotes: [{ bookId: 'book-1', text: null, updatedAt: 120 }],
-        });
-      });
-
-    await flushOfflineSync({ userId, preferences, queue, saved: [] });
-    expect(readOfflineMutations(userId)).toEqual([
-      expect.objectContaining({ type: 'book_note', bookId: 'book-1', text: null, timestamp: 120 }),
-    ]);
-    await flushOfflineSync({ userId, preferences, queue, saved: [] });
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(readOfflineMutations(userId)).toEqual([]);
-    expect(readOfflineSnapshot(userId).bookNotes).toEqual([
-      { bookId: 'book-2', text: 'Previously read note', updatedAt: 50 },
-    ]);
-  });
-
-  it('reconciles queued per-book speed overrides during offline sync and saves snapshot', async () => {
-    enqueueOfflineMutation(userId, {
-      id: 'spd-1',
-      type: 'book_speed',
-      libraryItemId: 'item-1',
-      speed: 1.2,
-      timestamp: 100,
-    });
-    enqueueOfflineMutation(userId, {
-      id: 'spd-2',
-      type: 'book_speed',
-      libraryItemId: 'item-1',
-      speed: 1.35,
-      timestamp: 200,
-    });
-
-    let capturedBody: unknown = null;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-      if (url === '/api/sync') {
-        capturedBody = JSON.parse(String(init?.body ?? '{}'));
-        return Response.json({
-          preferences,
-          queue,
-          saved: [],
-          bookSpeeds: { 'item-1': 1.35, 'item-9': 1.6 },
-          syncedAt: 300,
-        });
-      }
-      throw new Error(`Unexpected request: ${url}`);
-    });
-
-    const reconciled = await flushOfflineSync({ userId, preferences, queue, saved: [] });
-    expect(capturedBody).toMatchObject({
-      bookSpeeds: [{ libraryItemId: 'item-1', speed: 1.35, updatedAt: 200 }],
-    });
-    expect(reconciled.bookSpeeds).toEqual({ 'item-1': 1.35, 'item-9': 1.6 });
-    expect(readOfflineSnapshot(userId).bookSpeeds).toEqual({
-      'item-1': 1.35,
-      'item-9': 1.6,
-    });
-    expect(readOfflineMutations(userId)).toEqual([]);
   });
 
   it('replays pending edits missing from an old snapshot and protects changes made during sync', async () => {
@@ -163,8 +73,22 @@ describe('offline playback progress sync', () => {
     const applyPosition = vi.fn();
     await flushOfflineSync({ ...params, applyPosition });
     expect(JSON.parse(String(requests.mock.calls[0][1]?.body)).changedAt).toBe(100);
-    expect(applyPosition).toHaveBeenCalledWith('item-1', 60, 100);
+    expect(applyPosition).toHaveBeenCalledWith('item-1', 60, 100, 200);
     expect(readOfflineMutations(userId)).toEqual([]);
+  });
+
+  it('keeps distinct listening intervals when coalescing positions across offline retries', async () => {
+    enqueue('item-1', 80, 100);
+    enqueue('item-1', 60, 200);
+    enqueue('item-1', 60, 200);
+    enqueue('item-1', 65, 150);
+    const requests = vi.spyOn(globalThis,'fetch').mockImplementation(async url =>
+      url === '/api/sync' ? syncResponse() : Response.json({ ok: true }));
+    await flushOfflineSync(params);
+    const body = JSON.parse(String(requests.mock.calls[0][1]?.body));
+    expect(body.currentTime).toBe(60);
+    expect(body.listening).toHaveLength(3);
+    expect(body.listening.map((event: { changedAt:number }) => event.changedAt).sort()).toEqual([100,150,200]);
   });
 
   it('delivers the newer position on the next flush after a delayed response', async () => {
@@ -217,53 +141,6 @@ describe('offline playback progress sync', () => {
     expect(readOfflineMutations(userId)).toEqual([]);
   });
 
-  it('preserves a finished checkpoint when closing a session after reconnect', async () => {
-    enqueueOfflineMutation(userId, {
-      type: 'playback_close', id: 'close-1', libraryItemId: 'item-1',
-      sessionId: 'session-1', timestamp: 450,
-      checkpoint: { currentTime: 297, duration: 300, timeListened: 2, isFinished: true },
-    });
-    const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
-      url === '/api/sync' ? syncResponse() : Response.json({ ok: true }));
-    await flushOfflineSync(params);
-    expect(JSON.parse(String(requests.mock.calls[0][1]?.body))).toEqual({
-      currentTime: 297, duration: 300, timeListened: 2, changedAt: 450,
-      libraryItemId: 'item-1', finishedLibraryItemId: 'item-1',
-    });
-    expect(readOfflineMutations(userId)).toEqual([]);
-  });
-
-  it.each([false, true])('retries a deferred session close (checkpoint: %s)', async (hasCheckpoint) => {
-    const checkpoint = hasCheckpoint ? { currentTime: 155, duration: 300, timeListened: 7 } : undefined;
-    // The stored close must survive subsequent progress for the same item.
-    const close = {
-      type: 'playback_close' as const, id: 'close-session-1', libraryItemId: 'item-1',
-      sessionId: 'session-1', timestamp: 100, checkpoint,
-    };
-    enqueueOfflineMutation(userId, close);
-    enqueue('item-1', 170, 200);
-    let available = false;
-    const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-      if (url === '/api/sync') return syncResponse();
-      if (url === '/api/player/session/session-1/close' && !available) {
-        return Response.json({}, { status: 502 });
-      }
-      return Response.json({ ok: true });
-    });
-
-    await flushOfflineSync(params);
-    expect(readOfflineMutations(userId)).toEqual([JSON.parse(JSON.stringify(close))]);
-    available = true;
-    await flushOfflineSync(params);
-
-    const closes = requests.mock.calls.filter(([url]) => url === '/api/player/session/session-1/close');
-    expect(closes).toHaveLength(2);
-    expect(JSON.parse(String(closes[1][1]?.body))).toEqual(
-      checkpoint ? { libraryItemId: 'item-1', changedAt: 100, ...checkpoint } : {}
-    );
-    expect(readOfflineMutations(userId)).toEqual([]);
-  });
-
   it('retries failed progress without resending successful updates after reconciliation fails', async () => {
     enqueue('item-1', 150, 100);
     enqueue('item-2', 200, 100);
@@ -295,7 +172,7 @@ describe('offline playback progress sync', () => {
 
 it('preserves reading changes through failures, overlapping uploads, and later rewinds', async () => {
   const item = { book: { id: 'book' }, asset: { revision: 'rev' } } as EbookImport;
-  const first = queueReading(userId, item, { changedAt: 10, kind: 'text', value: 5 });
+  const first = queueReading(userId, item, { changedAt: 10, offset: 5, total: 10 });
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
     url === '/api/sync' ? syncResponse() : new Response(null, { status: 503 }));
   try {
@@ -304,11 +181,11 @@ it('preserves reading changes through failures, overlapping uploads, and later r
     let resolve!: (response: Response) => void;
     fetch.mockImplementationOnce(() => new Promise<Response>((done) => { resolve = done; }));
     const pending = uploadReading(userId, first);
-    const rewind = queueReading(userId, item, { changedAt: 11, kind: 'text', value: 2 });
-    resolve(Response.json({ position: first.point }));
+    const rewind = queueReading(userId, item, { changedAt: 11, offset: 2, total: 10 });
+    resolve(Response.json({ reading: first.point }));
     await pending;
     expect(readOfflineMutations(userId)).toEqual([rewind]);
-    fetch.mockImplementationOnce(async () => Response.json({ position: rewind.point }));
+    fetch.mockImplementationOnce(async () => Response.json({ reading: rewind.point }));
     await flushOfflineSync(params);
     expect(readOfflineMutations(userId)).toHaveLength(0);
     expect(localReading(userId, item)).toEqual(rewind.point);

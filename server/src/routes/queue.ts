@@ -1,3 +1,4 @@
+import { visibleBook, visibleQueue } from '../standalone/access.js';
 import type { FastifyInstance } from 'fastify';
 import type {
   PlayQueueItem,
@@ -20,7 +21,7 @@ export function registerQueueRoutes(
 
   app.get('/api/queue', { preHandler: requireAuth }, async (request) => {
     const userId = request.session!.user.id;
-    return store.getState(userId);
+    return visibleQueue(request, store.getState(userId));
   });
 
   app.post<{
@@ -37,7 +38,8 @@ export function registerQueueRoutes(
       request.body.source === 'series' ? 'series' : 'manual';
 
     const userId = request.session!.user.id;
-    return store.append(userId, book, edition, source);
+    if (!visibleBook(request, { book, edition })) return reply.code(404).send({ error: 'Unavailable' });
+    return visibleQueue(request, store.append(userId, book, edition, source));
   });
 
   app.put<{
@@ -59,6 +61,7 @@ export function registerQueueRoutes(
       const edition = isValidEdition(entry.edition)
         ? entry.edition
         : entry.book.defaultEdition;
+      if (!visibleBook(request, { book: entry.book, edition })) return reply.code(404).send({ error: 'Unavailable' });
       parsedItems.push({
         book: entry.book,
         edition,
@@ -89,13 +92,13 @@ export function registerQueueRoutes(
       const userId = request.session!.user.id;
       const markOverridden = request.query?.advance !== 'true';
       const state = store.remove(userId, bookId, markOverridden);
-      return { ok: true, ...state };
+      return { ok: true, ...visibleQueue(request, state) };
     }
   );
 
   app.delete('/api/queue', { preHandler: requireAuth }, async (request) => {
     const userId = request.session!.user.id;
     const state = store.clear(userId, true);
-    return { ok: true, ...state };
+    return { ok: true, ...visibleQueue(request, state) };
   });
 }

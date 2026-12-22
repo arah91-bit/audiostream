@@ -1,69 +1,42 @@
 import { ProviderPanel } from './ProviderPanel';
-import { PassageSyncConfiguration } from './PassageSyncConfiguration';
-import { Reports } from './Reports';
-import { IndexerPriorities } from './IndexerPriorities';
-import { OwnerActivity } from './OwnerActivity';
-import { GoogleBooksConfiguration } from './GoogleBooksConfiguration';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ConfigurationView } from '@audiostream/shared';
-import { api } from '../api';
-import { AudnexusConfiguration } from './AudnexusConfiguration';
-import { HardcoverConfiguration } from './HardcoverConfiguration';
-import { AudiobookDbConfiguration } from './AudiobookDbConfiguration';
+import { api, type ServerStatus } from '../api';
+import { OwnerUsers } from './OwnerUsers';
+import { OwnerRollout } from './OwnerRollout';
+import { OwnerLibrary, OwnerListeners } from './OwnerListeners';
 import { AudiobookshelfConfiguration } from './AudiobookshelfConfiguration';
-import { OwnerBookGrouping } from './OwnerBookGrouping';
 import { OwnerEbookImports } from './OwnerEbookImports';
-import { OwnerRecordingRequests } from './OwnerRecordingRequests';
+import { PassageSyncConfiguration } from './PassageSyncConfiguration';
 import { InstallationSecrets } from './InstallationSecrets';
-import { LibrivoxConfiguration } from './LibrivoxConfiguration';
-import { QualityProfileConfiguration } from './QualityProfileConfiguration';
 import { SpokarrConfiguration } from './SpokarrConfiguration';
-import { SabnzbdConfiguration } from './SabnzbdConfiguration';
-import { PersonalTorrentConfiguration } from './PersonalTorrentConfiguration';
 
 const serviceNames: Record<string, string> = {
   audiobookshelf: 'Audiobookshelf',
   spokarr: 'Spokarr',
   pushbullet: 'Pushbullet',
-  sabnzbd: 'SABnzbd',
   speech: 'Speech recognition',
   ollama: 'Ollama',
 };
 
-function downloaderStatus(connections: ConfigurationView['connections']) {
-  const states = ['personalProwlarr', 'qBittorrent', 'personalTorrentImport']
-    .map(name => connections[name]?.status ?? 'unconfigured');
-  return (['unavailable', 'unconfigured', 'checking'] as const).find(state => states.includes(state)) ?? 'connected';
-}
-
-const sections = {
-  overview: 'Overview', queue: 'Queue', ebooks: 'Ebook imports', history: 'History', library: 'Library & pairing',
-  reports: 'Needs review', sources: 'Sources', profiles: 'Profiles', grouping: 'Book grouping', passage: 'Passage sync', installation: 'Installation & notifications',
-};
-type Section = keyof typeof sections;
-function selectedSection(): Section {
-  const key = window.location.hash.slice(1);
-  return Object.hasOwn(sections, key) ? key as Section : 'overview';
-}
-
 export function OwnerConfiguration() {
-  const [section, setSection] = useState(selectedSection);
-  useEffect(() => {
-    const navigate = () => setSection(selectedSection());
-    window.addEventListener('hashchange', navigate);
-    return () => window.removeEventListener('hashchange', navigate);
-  }, []);
   const [configuration, setConfiguration] = useState<ConfigurationView | null>(null);
   const [draft, setDraft] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [issues, setIssues] = useState(0);
+  const [pending, setPending] = useState(0);
+  const [status, setStatus] = useState<ServerStatus>();
 
   useEffect(() => {
     if (saving) return;
     const controller = new AbortController();
     let timer: number;
     async function refresh() {
+      void api.status(controller.signal).then(result => {
+        if (!controller.signal.aborted) setStatus(result);
+      }).catch(() => {});
       try {
         const current = await api.ownerConfiguration(controller.signal);
         if (controller.signal.aborted) return;
@@ -100,21 +73,11 @@ export function OwnerConfiguration() {
   const listenerUrl = configuration?.settings.listenerUrl ?? '';
   const diagnostic = configuration?.diagnostic;
   const candidateChecks = Object.entries(configuration?.candidateConnections ?? {});
+  const standalone = status?.mode === 'standalone';
+  const ready = status?.libraryReady ?? configuration?.ready;
 
   return (
-    <div className="mt-6 grid min-w-0 grid-cols-1 gap-8 [overflow-wrap:anywhere] md:grid-cols-[13rem_minmax(0,1fr)]">
-      <nav aria-label="Dashboard sections">
-        <select aria-label="Dashboard section" className="w-full rounded border bg-[var(--bg-surface)] p-3 md:hidden" value={section}
-          onChange={event => { window.location.hash = event.target.value; }}>
-          {Object.entries(sections).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select>
-        <div className="sticky top-4 hidden space-y-1 md:block">
-          {Object.entries(sections).map(([key, label]) => <a key={key} href={`#${key}`}
-            aria-current={section === key ? 'page' : undefined}
-            className="block rounded px-3 py-2 aria-[current=page]:bg-[var(--bg-surface)] aria-[current=page]:font-bold">{label}</a>)}
-        </div>
-      </nav>
-      <div className="min-w-0 space-y-6">
+    <div className="mt-6 space-y-6">
       {refreshError && <p role="alert">AudioStream could not load the current configuration. Retrying…</p>}
       {!configuration && !refreshError && <p role="status">Loading configuration…</p>}
       {diagnostic && (
@@ -137,10 +100,27 @@ export function OwnerConfiguration() {
           )}
         </div>
       )}
-      {configuration && (section === 'overview' || section === 'queue' || section === 'history') && <OwnerActivity section={section} />}
-      {configuration && section === 'reports' && <Reports />}
-      {configuration && section === 'ebooks' && <OwnerEbookImports alertsConfigured={configuration.secretsConfigured.pushbulletApiKey} />}
-      <div hidden={section !== 'library'} className="space-y-6">
+      {configuration && status && (
+        <>
+          <div className="space-y-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-sm">
+            <h2 className="font-semibold">{standalone ? 'Standalone server' : 'Migration in progress'}</h2>
+            <p>{status.libraryReady ? 'Library connected' : 'Library unavailable'} · {status.spokarr ? 'Book requests enabled' : 'Book requests unavailable'}</p>
+            {!standalone && <p className="text-[var(--text-secondary)]">Keep Audiobookshelf running while you verify logins and move the library.</p>}
+          </div>
+          <nav aria-label="Setup tasks" className="flex flex-wrap gap-2 text-sm">
+            {issues > 0 && <a className="status-pill status-error" href="#scan-issues" onClick={() => document.querySelector('details#scan-issues')?.setAttribute('open','')}>{issues} scan issues</a>}
+            {pending > 0 && <a className="status-pill status-pending" href="#users">{pending} pending listeners</a>}
+            <a href={standalone ? '#local-library' : '#listener-access'} className="player-sheet-button">Library</a>
+            <a href="#users" className="player-sheet-button">Users</a>
+            <a href="#listener-access" className="player-sheet-button">Listener access</a>
+            <a href="#optional-services" className="player-sheet-button">Optional services</a>
+          </nav>
+          {standalone && <OwnerLibrary onIssues={setIssues} />}
+          {!standalone && status.rollout
+            ? <><OwnerUsers /><OwnerRollout /></>
+            : <OwnerListeners key={status.mode} standalone={standalone} onPending={setPending} />}
+        </>
+      )}
       {configuration && (
         <section aria-labelledby="listener-access" className="space-y-5">
           <h2 id="listener-access" className="listening-title text-2xl">Listener access</h2>
@@ -163,10 +143,11 @@ export function OwnerConfiguration() {
                 disabled={saving}
                 className="min-h-11 w-full flex-1 basis-64 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3"
               />
+              {draft !== undefined && draft !== listenerUrl && <span className="status-pill status-pending">Unsaved changes</span>}
               <button
                 type="submit"
                 disabled={saving || !draft?.trim() || draft === listenerUrl}
-                className="min-h-11 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
+                className="min-h-11 rounded-lg brand-action px-4 text-sm font-semibold disabled:opacity-60"
               >
                 {saving ? 'Saving…' : 'Save listener URL'}
               </button>
@@ -199,59 +180,29 @@ export function OwnerConfiguration() {
           )}
         </section>
       )}
-      {configuration && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
-      </div>
-      <div hidden={section !== 'sources'} className="space-y-6 [&_fieldset]:min-w-0 [&_legend]:max-w-full">
-      <h2 className="listening-title text-2xl">Sources</h2>
-      <p className="text-sm text-[var(--text-secondary)]">Open a provider to check its connection or edit its settings. Unsaved edits stay here until you leave the dashboard.</p>
-      {configuration && section === 'sources' && <IndexerPriorities />}
-      {configuration && <ProviderPanel title="Spokarr" form={SpokarrConfiguration}
+      {configuration && <h2 id="optional-services" className="listening-title text-2xl">Optional services</h2>}
+      {configuration && status?.mode === 'migration' && <AudiobookshelfConfiguration configuration={configuration} onSaved={setConfiguration} />}
+      {configuration?.connections?.spokarr && <ProviderPanel title="Spokarr" form={SpokarrConfiguration}
         status={configuration.connections?.spokarr?.status ?? 'Unconfigured'} configuration={configuration} onSaved={setConfiguration} />}
-      {configuration?.connections?.personalProwlarr && configuration.connections.qBittorrent && <ProviderPanel title="Personal downloaders" form={PersonalTorrentConfiguration}
-        status={downloaderStatus(configuration.connections)} configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <ProviderPanel title="AudiobookDB" form={AudiobookDbConfiguration}
-        status={configuration.settings.audiobookDbAgreementConfirmed === 'true' ? 'Enabled' : 'Off'} configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <ProviderPanel title="Audnexus" form={AudnexusConfiguration}
-        status={configuration.settings.audnexusEnabled === 'true' ? 'Enabled' : 'Off'} configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <ProviderPanel title="Google Books" form={GoogleBooksConfiguration}
-        status={configuration.secretsConfigured.googleBooksApiKey ? 'Configured' : 'No API key'} configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <ProviderPanel title="Hardcover" form={HardcoverConfiguration}
-        status={configuration.settings.hardcoverEnabled === 'true' ? 'Enabled' : 'Off'} configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <ProviderPanel title="LibriVox" form={LibrivoxConfiguration}
-        status={configuration.settings.librivoxEnabled === 'true' ? 'Enabled' : 'Off'} configuration={configuration} onSaved={setConfiguration} />}
-      {configuration && <ProviderPanel title="SABnzbd" form={SabnzbdConfiguration}
-        status={configuration.connections?.sabnzbd?.status ?? 'Unconfigured'} configuration={configuration} onSaved={setConfiguration} />}
-      </div>
-      {configuration && section === 'passage' && <PassageSyncConfiguration configuration={configuration} onSaved={setConfiguration} />}
-      <div hidden={section !== 'installation'} className="space-y-6">
+      {configuration && <OwnerEbookImports alertsConfigured={configuration.secretsConfigured.pushbulletApiKey} />}
+      {configuration && <PassageSyncConfiguration configuration={configuration} onSaved={setConfiguration} />}
       {configuration && <InstallationSecrets configuration={configuration} onSaved={setConfiguration} />}
-      </div>
-      <div hidden={section !== 'profiles'} className="space-y-6">
-      {configuration && <QualityProfileConfiguration />}
-      </div>
-      <div hidden={section !== 'queue'} className="space-y-6">
-      {configuration && <OwnerRecordingRequests />}
-      </div>
-      <div hidden={section !== 'grouping'} className="space-y-6">
-      {configuration && <OwnerBookGrouping />}
-      </div>
-      {configuration && section === 'overview' && (
+      {configuration && (
         <footer className="space-y-3 border-t border-[var(--border-subtle)] pt-5">
           <p id="setup-readiness" role="status" className="text-sm text-[var(--text-secondary)]">
-            {configuration.ready ? 'Setup ready' : 'Open Library & pairing and verify Audiobookshelf to continue.'}
+            {ready ? 'Library ready' : 'Check the library connection to continue.'}
           </p>
           <button
             type="button"
-            disabled={!configuration.ready}
+            disabled={!ready}
             aria-describedby="setup-readiness"
             onClick={() => window.location.assign('/')}
-            className="min-h-11 rounded-lg border border-transparent bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-contrast)] disabled:border-[var(--border-subtle)] disabled:bg-[var(--bg-surface)] disabled:text-[var(--text-secondary)]"
+            className="min-h-11 rounded-lg border border-transparent brand-action px-5 text-sm font-semibold disabled:opacity-60"
           >
             Continue to player
           </button>
         </footer>
       )}
-      </div>
     </div>
   );
 }

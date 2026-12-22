@@ -1,6 +1,12 @@
 import AVFoundation
 import SwiftUI
 
+enum AudioStreamBrand {
+    static let ink = UIColor(red: 11 / 255, green: 27 / 255, blue: 37 / 255, alpha: 1)
+    static let gold = Color(red: 1, green: 185 / 255, blue: 86 / 255)
+    static let danger = Color(red: 1, green: 170 / 255, blue: 166 / 255)
+}
+
 @main
 struct AudioStreamApp: App {
     @StateObject private var model = ListenerModel()
@@ -9,11 +15,16 @@ struct AudioStreamApp: App {
     var body: some Scene {
         WindowGroup {
             ListenerRoot(model: model)
+                .tint(AudioStreamBrand.gold)
                 .preferredColorScheme(.dark)
                 .onOpenURL { model.propose($0.absoluteString) }
                 .task { await model.restore() }
-                .onChange(of: phase == .active && !model.showPicker && !model.showLogin, initial: true) { _, active in
-                    model.listenerForeground = active
+                .onChange(of: phase) { _, value in
+                    if value == .active {
+                        model.listener?.player.refresh()
+                    } else {
+                        model.listener?.player.checkpointPosition()
+                    }
                 }
         }
     }
@@ -30,9 +41,6 @@ final class ListenerModel: ObservableObject {
     @Published var showPicker = false
     @Published var showLogin = false
     @Published var scanner = false
-    var listenerForeground = false {
-        didSet { listener?.setForeground(listenerForeground) }
-    }
 
     private var client: ServerClient?
     private var signingIn: ServerClient?
@@ -89,7 +97,7 @@ final class ListenerModel: ObservableObject {
         }
     }
 
-    func signIn(username: String, password: String) async {
+    func signIn(username: String, password: String, code: String? = nil) async {
         guard let pairing = selected, !busy else { return }
         let next = ServerClient(pairing: pairing)
         signingIn = next
@@ -102,7 +110,9 @@ final class ListenerModel: ObservableObject {
             }
         }
         do {
-            let identity = try await next.identity(method: "POST", credentials: ["username": username, "password": password])
+            var credentials = ["username": username, "password": password]
+            if let code { credentials["code"] = code }
+            let identity = try await next.identity(method: "POST", credentials: credentials)
             guard signingIn === next else { return }
             // Keep the current listener available until new credentials have been verified.
             try activate(identity, client: next)
@@ -122,7 +132,7 @@ final class ListenerModel: ObservableObject {
             try SessionVault.save(JSONSerialization.data(withJSONObject: identity), key: client.pairing.scope() + ":identity")
         }
         listener?.close()
-        listener = ListenerWebView(client: client, identity: identity, foreground: listenerForeground, actions: [
+        listener = ListenerWebView(client: client, identity: identity, actions: [
             "changeServer": { [weak self] in self?.changeServer() },
             "signIn": { [weak self] in self?.showLogin = true; self?.error = nil },
             "signOut": { [weak self] in self?.signOut() }
@@ -178,6 +188,8 @@ private struct ListenerRoot: View {
     @FocusState private var focused: Field?
     @State private var username = ""
     @State private var password = ""
+    @State private var recovering = false
+    @State private var code = ""
 
     var body: some View {
         Group {
@@ -185,14 +197,16 @@ private struct ListenerRoot: View {
                 PackagedListener(listener: listener).id(ObjectIdentifier(listener))
             } else {
                 ZStack {
-                    Color(red: 9 / 255, green: 11 / 255, blue: 16 / 255).ignoresSafeArea()
+                    Color(uiColor: AudioStreamBrand.ink).ignoresSafeArea()
                     VStack(spacing: 18) {
-                        Text("AudioStream").font(.largeTitle.bold())
-                        if model.busy { ProgressView() }
+                        Image("BrandMark").resizable().frame(width: 72, height: 72).accessibilityHidden(true)
+                        Text("AudioStream").font(.largeTitle.bold()).foregroundStyle(.white)
+                        if model.busy { ProgressView().tint(AudioStreamBrand.gold) }
                         else if model.selected == nil { Button("Pair server", action: model.changeServer) }
                         else { Button("Sign in") { model.showLogin = true } }
                     }
-                    .tint(.orange)
+                    .buttonStyle(.borderedProminent)
+                    .foregroundStyle(Color(uiColor: AudioStreamBrand.ink))
                 }
             }
         }
@@ -214,22 +228,24 @@ private struct ListenerRoot: View {
                     }
                     if let error = model.error {
                         Label(error, systemImage: "exclamationmark.circle")
-                            .foregroundStyle(.red).accessibilityLabel("Error. " + error)
+                            .foregroundStyle(AudioStreamBrand.danger).accessibilityLabel("Error. " + error)
                     }
                 }
+                .scrollContentBackground(.hidden)
+                .background(Color(uiColor: AudioStreamBrand.ink))
                 .scrollDismissesKeyboard(.interactively)
                 .navigationTitle("Pair AudioStream")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.showPicker = false } } }
                 .sheet(isPresented: $model.scanner) {
                     QRScanner(onScan: { model.propose($0) }, onError: { model.error = $0; model.scanner = false })
                         .overlay(alignment: .topTrailing) {
-                            Button("Cancel") { model.scanner = false }.buttonStyle(.borderedProminent).padding()
+                            Button("Cancel") { model.scanner = false }.buttonStyle(.borderedProminent).foregroundStyle(Color(uiColor: AudioStreamBrand.ink)).padding()
                         }
                 }
                 .modifier(PairingConfirmation(model: model))
             }
         }
-        .sheet(isPresented: $model.showLogin, onDismiss: { password = "" }) {
+        .sheet(isPresented: $model.showLogin, onDismiss: { password = ""; code = ""; recovering = false }) {
             NavigationStack {
                 Form {
                     if let server = model.selected {
@@ -241,30 +257,49 @@ private struct ListenerRoot: View {
                             }
                         }
                     }
-                    Section("Audiobookshelf account") {
+                    Section("Listener account") {
                         Text("Username").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
                         TextField("Username", text: $username)
                             .focused($focused, equals: .username)
                             .submitLabel(.next)
-                            .onSubmit { focused = .password }
+                            .onSubmit { focused = recovering ? .code : .password }
                             .textContentType(.username).autocorrectionDisabled().textInputAutocapitalization(.never)
-                        Text("Password").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
-                        SecureField("Password", text: $password).textContentType(.password)
+                        if recovering {
+                            Text("Ask the server owner for a one-time code. Choose a password with at least 12 characters.")
+                            SecureField("One-time code", text: $code).textContentType(.oneTimeCode)
+                                .focused($focused, equals: .code).submitLabel(.next)
+                                .onSubmit { focused = .password }
+                        }
+                        Text(recovering ? "New password" : "Password").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                        SecureField(recovering ? "New password" : "Password", text: $password)
                             .focused($focused, equals: .password)
                             .submitLabel(.done).onSubmit { focused = nil }
-                        Button(model.busy ? "Signing in…" : "Sign in") {
+                            .textContentType(recovering ? .newPassword : .password)
+                        Button(model.busy ? "Signing in…" : recovering ? "Set password and sign in" : "Sign in") {
                             focused = nil
                             let secret = password
+                            let token = recovering ? code.trimmingCharacters(in: .whitespacesAndNewlines) : nil
                             password = ""
-                            Task { await model.signIn(username: username, password: secret) }
+                            Task { await model.signIn(username: username, password: secret, code: token) }
                         }
-                        .disabled(model.busy || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                        .disabled(model.busy || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty ||
+                                  (recovering && (code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                                 !(12...1024).contains(password.utf16.count))))
+                        Button(recovering ? "Back to sign in" : "Set or reset password with a code") {
+                            recovering.toggle()
+                            code = ""
+                            password = ""
+                            model.error = nil
+                        }
+                        .disabled(model.busy)
                     }
                     if let error = model.error {
                         Label(error, systemImage: "exclamationmark.circle")
-                            .foregroundStyle(.red).accessibilityLabel("Error. " + error)
+                            .foregroundStyle(AudioStreamBrand.danger).accessibilityLabel("Error. " + error)
                     }
                 }
+                .scrollContentBackground(.hidden)
+                .background(Color(uiColor: AudioStreamBrand.ink))
                 .scrollDismissesKeyboard(.interactively)
                 .navigationTitle("Sign in to AudioStream")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.showLogin = false } } }

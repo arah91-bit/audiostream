@@ -1,4 +1,5 @@
-import type { EbookImport } from '@audiostream/shared';
+import type { EbookImport, PassageAlignment } from '@audiostream/shared';
+import { api } from '../api';
 import { fetchForListener, iosListener } from '../androidListener';
 import { getLastKnownUser } from './offlineStore';
 import { offlineStorage } from './storageContract';
@@ -12,7 +13,7 @@ function openCache(userId: string) {
   return caches.open(offlineStorage.AUDIO_CACHE_PREFIX + userId);
 }
 
-export async function saveEbook(userId: string, itemId: string, ebook: EbookImport) {
+export async function saveEbook(userId: string, itemId: string, ebook: EbookImport, audioRevision?: string) {
   const { format, revision } = ebook.asset!;
   const id = ebook.book.id;
   if (iosListener) {
@@ -27,7 +28,7 @@ export async function saveEbook(userId: string, itemId: string, ebook: EbookImpo
   const key = readerPath(itemId, ebook);
   const query = '?id=' + encodeURIComponent(id) + '&revision=' + encodeURIComponent(revision);
   const load = async (part: string, type: string) => {
-    const response = await fetch('/api/ebooks/' + part + query, { credentials: 'include', cache: 'no-store', headers: { Accept: type } });
+    const response = await fetch('/api/ebooks/' + part + query, { credentials: 'include', cache: 'no-store' });
     if (response.status !== 200 || response.headers.get('Content-Type')?.split(';')[0] !== type) {
       throw new Error('Invalid ebook response');
     }
@@ -52,7 +53,27 @@ export async function saveEbook(userId: string, itemId: string, ebook: EbookImpo
     await cache.delete(key + '&original');
     throw error;
   }
-  return file.byteLength + chapters.byteLength;
+  let extra = 0;
+  if (audioRevision) {
+    try {
+      const { alignment } = await api.readingProgress(id, revision, userId);
+      if (alignment?.audioRevision === audioRevision && alignment.itemId === itemId &&
+          alignment.revision === revision && getLastKnownUser()?.id === userId) {
+        const bytes = new TextEncoder().encode(JSON.stringify(alignment));
+        await cache.put(key + '&alignment', new Response(bytes));
+        extra = bytes.byteLength;
+      }
+    } catch { /* The ebook and audio remain usable without optional highlights. */ }
+  }
+  return file.byteLength + chapters.byteLength + extra;
+}
+
+export async function cachedAlignment(user: string, item: EbookImport, id: string, audioRevision: string) {
+  if (iosListener || getLastKnownUser()?.id !== user) return;
+  const response = await (await openCache(user)).match(readerPath(id,item) + '&alignment');
+  const alignment: PassageAlignment | undefined = await response?.json();
+  if (alignment?.revision === item.asset?.revision && alignment?.itemId === id &&
+      alignment.audioRevision === audioRevision) return alignment;
 }
 
 export async function readEbook(userId: string, itemId: string, ebook: EbookImport) {
@@ -67,5 +88,5 @@ export async function removeEbook(userId: string, itemId: string, ebook: EbookIm
   if (iosListener) return; // Native removal deletes the entire book folder.
   const key = readerPath(itemId, ebook);
   const cache = await openCache(userId);
-  await Promise.all([cache.delete(key), cache.delete(key + '&original')]);
+  await Promise.all([cache.delete(key), cache.delete(key + '&original'), cache.delete(key + '&alignment')]);
 }

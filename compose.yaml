@@ -5,6 +5,7 @@ services:
       - "${AUDIOSTREAM_PORT:-5058}:5058"
     volumes:
       - audiostream-data:/app/data
+      - "${AUDIOSTREAM_LIBRARY_PATH:-./data/audiobooks}:/media/audiobooks:ro"
     restart: unless-stopped
 
 volumes:

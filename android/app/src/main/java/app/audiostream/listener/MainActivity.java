@@ -46,7 +46,6 @@ public final class MainActivity extends Activity {
     private int screen;
     private PlaybackService playback;
     private ListenerWebView listenerWeb;
-    private boolean resumed;
     private boolean bound;
     private final Runnable playerChanged = this::publishPlayback;
     private final ServiceConnection connection = new ServiceConnection() {
@@ -82,8 +81,14 @@ public final class MainActivity extends Activity {
         setIntent(intent);
         acceptLink(intent);
         if (PlaybackService.SHOW_PLAYER.equals(intent.getAction())) {
-            publishPlayback();
+            showRequestedPlayer();
         }
+    }
+
+    private void showRequestedPlayer() {
+        if (listenerWeb == null || !PlaybackService.SHOW_PLAYER.equals(getIntent().getAction())) return;
+        setIntent(new Intent(Intent.ACTION_MAIN));
+        listenerWeb.showPlayer();
     }
 
     private void acceptLink(Intent intent) {
@@ -119,6 +124,7 @@ public final class MainActivity extends Activity {
             dismissKeyboard(url);
             confirmPairing(address);
         });
+        stylePrimary(connect);
         submitOnDone(url, connect);
         label(fields, "Enter the server address above or scan its pairing code.");
         button(fields, "Scan pairing QR", this::requestQr);
@@ -171,30 +177,39 @@ public final class MainActivity extends Activity {
         server = target;
         stored.edit().putString("server", target.toString()).commit();
         client = CLIENTS.computeIfAbsent(target, pair -> new ServerClient(pair, vault));
-        layout("Connecting");
-        button(page, "Change server", this::showPairing);
-        ServerClient selected = client;
         String remembered = stored.getString(target.scope("remembered-account"), null);
-        run(() -> selected.request("GET", "/api/auth/me", null, null).getJSONObject("user"),
-                user -> signedIn(user, true), failure -> {
-                    if (remembered != null) {
-                        account = new ListenerLibrary(this, target, remembered, selected);
-                        connectPlaybackAccount();
-                        showLibrary();
-                        publishPlayback();
-                    } else {
-                        showLogin();
-                    }
-                });
+        if (remembered == null) {
+            showLogin();
+            return;
+        }
+        account = new ListenerLibrary(this, target, remembered, client);
+        connectPlaybackAccount();
+        showLibrary();
     }
 
     private void showLogin() {
-        layout("Sign in to Audiobookshelf");
-        EditText username = input(page, "Audiobookshelf username", InputType.TYPE_CLASS_TEXT);
-        EditText password = input(page, "Audiobookshelf password", InputType.TYPE_CLASS_TEXT
+        showCredentials(false);
+    }
+
+    private void showCredentials(boolean recovery) {
+        showCredentials(recovery, "");
+    }
+
+    private void showCredentials(boolean recovery, String previousName) {
+        layout(recovery ? "Set password" : "Sign in to AudioStream");
+        if (recovery) label(page, "Ask the server owner for a one-time code. Choose a password with at least 12 characters.");
+        EditText username = input(page, "Username", InputType.TYPE_CLASS_TEXT);
+        EditText code = recovery ? input(page, "One-time code", InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD) : null;
+        EditText password = input(page, recovery ? "New password" : "Password", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        Button signIn = button(page, "Sign in", null);
+        Button signIn = button(page, recovery ? "Set password and sign in" : "Sign in", null);
         username.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
+        stylePrimary(signIn);
+        if (!previousName.isEmpty()) {
+            username.setText(previousName);
+            (code != null ? code : password).requestFocus();
+        }
         submitOnDone(password, signIn);
         signIn.setOnClickListener(view -> {
             if (username.getText().toString().trim().isEmpty() || password.length() == 0) {
@@ -202,7 +217,12 @@ public final class MainActivity extends Activity {
                 EditText missing = missingName ? username : password;
                 missing.setError(missingName ? "Enter a username" : "Enter a password");
                 missing.requestFocus();
-                notice("Enter your Audiobookshelf username and password.");
+                notice("Enter your username and password.");
+                return;
+            }
+            String token = code == null ? "" : code.getText().toString().trim();
+            if (recovery && (token.isEmpty() || password.length() < 12 || password.length() > 1024)) {
+                notice("Enter a one-time code and a password of 12 to 1024 characters.");
                 return;
             }
             dismissKeyboard(password);
@@ -218,14 +238,18 @@ public final class MainActivity extends Activity {
             run(() -> {
                 selected.clear();
                 JSONObject credentials = new JSONObject().put("username", name).put("password", secret);
-                return selected.request("POST", "/api/auth/login", credentials, null).getJSONObject("user");
+                if (recovery) credentials.put("code", token);
+                return selected.request("POST", recovery ? "/api/auth/recover" : "/api/auth/login",
+                        credentials, null).getJSONObject("user");
             }, user -> signedIn(user, true), failure -> {
                 account = previous;
-                showLogin();
+                showCredentials(recovery, name);
                 notice(failure instanceof ServerClient.ResponseException response && response.status == 401
-                        ? "Audiobookshelf did not accept those credentials." : failure.getMessage());
+                        ? "Check your username and credentials, then try again." : failure.getMessage());
             });
         });
+        button(page, recovery ? "Back to sign in" : "Set or reset password with a code",
+                () -> showCredentials(!recovery, username.getText().toString()));
         if (account != null) button(page, "Show downloads", this::showLibrary);
         button(page, "Change server", this::showPairing);
     }
@@ -248,7 +272,7 @@ public final class MainActivity extends Activity {
     private void connectPlaybackAccount() {
         if (playback == null || account == null) return;
         if (!playback.belongsTo(account)) playback.stopPlayback();
-        playback.connectProgress(account, online);
+        playback.updateConnection(account, online);
     }
 
     private void logout() {
@@ -276,7 +300,10 @@ public final class MainActivity extends Activity {
     private void showWebListener() {
         screen++;
         String identity = stored.getString(server.scope(account.listener) + "-user", "");
-        listenerWeb = new ListenerWebView(this, server, account, identity, requests, this::logout, this::showLogin, this::showPairing, () -> playback, resumed);
+        listenerWeb = new ListenerWebView(this, server, account, identity, requests, this::logout, this::showLogin, this::showPairing, connected -> {
+            online = connected;
+            connectPlaybackAccount();
+        }, () -> playback);
         FrameLayout viewport = new FrameLayout(this);
         viewport.addView(listenerWeb.view(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -291,6 +318,7 @@ public final class MainActivity extends Activity {
         setContentView(viewport);
         viewport.requestApplyInsets();
         listenerWeb.updatePlayback();
+        showRequestedPlayer();
     }
 
     private void closeWebListener() {
@@ -305,10 +333,8 @@ public final class MainActivity extends Activity {
     }
 
     private void stopPlayback() {
-        if (playback != null) {
-            playback.stopPlayback();
-            playback.connectProgress(null, false);
-        } else stopService(new Intent(this, PlaybackService.class));
+        if (playback != null) playback.stopPlayback();
+        else stopService(new Intent(this, PlaybackService.class));
     }
 
     @SuppressWarnings("deprecation")
@@ -337,18 +363,6 @@ public final class MainActivity extends Activity {
         super.onStart();
         if (playback != null) playback.setListener(playerChanged);
         publishPlayback();
-    }
-
-    @Override protected void onResume() {
-        super.onResume();
-        resumed = true;
-        if (listenerWeb != null) listenerWeb.setForeground(true);
-    }
-
-    @Override protected void onPause() {
-        resumed = false;
-        if (listenerWeb != null) listenerWeb.setForeground(false);
-        super.onPause();
     }
 
     @Override protected void onDestroy() {
@@ -399,7 +413,13 @@ public final class MainActivity extends Activity {
         });
         page.setPadding(margin, margin, margin, margin);
         setContentView(scroll);
-        label(page, "AudioStream").setTextSize(16);
+        TextView brand = label(page, "AudioStream");
+        brand.setTextSize(22);
+        brand.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        brand.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        brand.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.app_icon, 0, 0, 0);
+        brand.setCompoundDrawablePadding(margin / 2);
+        brand.setPadding(0, 0, 0, margin);
         label(page, title).setTextSize(30);
         if (server != null) label(page, server.toString());
         status = label(page, "");
@@ -456,6 +476,11 @@ public final class MainActivity extends Activity {
         return input;
     }
 
+    private void stylePrimary(Button button) {
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(getColor(R.color.gold)));
+        button.setTextColor(getColor(R.color.ink));
+    }
+
     private Button button(LinearLayout parent, String title, Runnable action) {
         Button button = new Button(this);
         button.setAllCaps(false);
@@ -466,6 +491,7 @@ public final class MainActivity extends Activity {
     }
 
     private void notice(String message) {
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setVisibility(View.VISIBLE);
         status.setText(message);
     }

@@ -63,12 +63,12 @@ it('filters Saved to local books and explains a damaged copy', async () => {
   const remove = vi.fn();
   render(<SavedView items={[]} downloads={[download]} onSelectBook={vi.fn()} isOnline={false}
     onToggleSave={vi.fn()} onPlayLibraryItem={vi.fn()} onRemoveDownload={remove} onDismissGrab={vi.fn()} />);
-  await actions.click(screen.getByRole('button', { name: 'Downloaded (1)' }));
+  await actions.click(screen.getByRole('button', { name: 'Downloads (1)' }));
   expect(screen.queryByRole('heading', { name: /Play Queue/ })).toBeNull();
   expect(screen.getByText(title)).toBeInTheDocument();
   expect(await screen.findByText(/Incomplete audio/)).toBeInTheDocument();
   expect(screen.getByRole('button', {name: 'Stream ' + title})).toBeDisabled();
-  await actions.click(screen.getByRole('button', { name: 'Remove offline download ' + title }));
+  await actions.click(screen.getByRole('button', { name: 'Remove download for ' + title }));
   expect(remove).toHaveBeenCalledWith('first');
 });
 
@@ -78,6 +78,7 @@ it('announces the title and position when a listener uses the keyboard to reorde
   const actions = userEvent.setup();
   const reorder = vi.fn();
   render(<PlayQueueList queue={[entry, next]} onReorderQueue={reorder} />);
+  await actions.click(screen.getByRole('button', { name: 'Edit queue' }));
   screen.getByRole('button', { name: 'Drag to reorder Next' }).focus();
   await actions.keyboard('{ArrowUp}');
   expect(reorder).toHaveBeenCalledWith([next, entry]);
@@ -119,4 +120,19 @@ it('confirms the number of books, cancels safely and can undo clearing the queue
   await actions.click(screen.getByRole('button', { name: 'Undo clear' }));
   expect(restore).toHaveBeenCalledWith(queue);
   expect(screen.queryByRole('button', { name: 'Undo clear' })).toBeNull();
+});
+
+it('opens Details on the actual device copy when the catalog defaults to a different edition', async () => {
+  await setLastKnownUser(user);
+  mockFile(100);
+  const actions = userEvent.setup();
+  const selected = vi.fn();
+  const alternate = { ...edition, libraryItemId: 'second', primaryAsin: 'B987654321', narrators: ['Alex'] };
+  const copy = { ...download, libraryItemId: 'second', book: { ...book, editions: [edition, alternate] },
+    session: { ...download.session, libraryItemId: 'second' } };
+  render(<SavedView items={[]} downloads={[copy]} onSelectBook={selected}
+    onToggleSave={vi.fn()} onPlayLibraryItem={vi.fn()} onDismissGrab={vi.fn()} />);
+  await actions.click(screen.getByRole('button', { name: 'Downloads (1)' }));
+  await actions.click(screen.getByText(title));
+  expect(selected).toHaveBeenCalledWith(expect.objectContaining({ defaultEdition: alternate }));
 });

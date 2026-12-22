@@ -1,26 +1,21 @@
-import type { SeriesGrabs } from '../services/series-grabs.js';
+import { visibleBook, visibleQueue } from '../standalone/access.js';
 import type { FastifyInstance } from 'fastify';
-import {
-  type BookSpeedSyncEntry,
-  type SyncReconcileRequest,
-  type SyncReconcileResponse,
+import type {
+  SyncReconcileRequest,
+  SyncReconcileResponse,
 } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
-import type { BookSettingsStore } from '../db/book-settings-store.js';
-import type { NotesStore } from '../db/notes-store.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import type { QueueStore } from '../db/queue-store.js';
 import type { SavedStore } from '../db/saved-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
 import { isValidCatalogBook, isValidEdition } from '../lib/validation.js';
 import { parsePreferencesPatch } from './preferences.js';
-import type { RecordingRequests } from '../services/recording-requests.js';
-import { parseBookSpeed } from './book-settings.js';
 import type { GrabOrchestrator } from '../services/orchestrator.js';
 
 // Validate the entire snapshot before replacing the queue or committing a
 // preference. These collections are written independently.
-function validSnapshot({ preferences, queue, saved, bookSpeeds, bookNotes }: SyncReconcileRequest): boolean {
+function validSnapshot({ preferences, queue, saved }: SyncReconcileRequest): boolean {
   const timestamp = (n: number) => Number.isSafeInteger(n) && n >= 0;
   const id = (s: string) => typeof s === 'string' && s.trim().length > 0;
   if (preferences !== undefined && (!preferences || !timestamp(preferences.updatedAt) ||
@@ -28,18 +23,12 @@ function validSnapshot({ preferences, queue, saved, bookSpeeds, bookNotes }: Syn
   if (queue !== undefined && (!queue || !timestamp(queue.updatedAt) || !Array.isArray(queue.items) ||
       !queue.items.every(row => row && isValidCatalogBook(row.book) &&
         (row.edition == null || isValidEdition(row.edition)) && timestamp(row.addedAt)))) return false;
-  if (bookSpeeds !== undefined && (!Array.isArray(bookSpeeds) || !bookSpeeds.every(entry =>
-      entry && id(entry.libraryItemId) && timestamp(entry.updatedAt) && parseBookSpeed(entry.speed).valid))) return false;
-  if (bookNotes !== undefined && (!Array.isArray(bookNotes) || !bookNotes.every(entry =>
-      entry && id(entry.bookId) && timestamp(entry.updatedAt) && (typeof entry.text === 'string' || entry.text === null)))) return false;
   if (saved === undefined) return true;
   return !!saved && Array.isArray(saved.items) && saved.items.every(item =>
-      item && isValidCatalogBook(item.book) && id(item.id) && typeof item.isBookmarked === 'boolean' &&
-      (item.id === item.book.id || (item.unstartedGrab && id(item.unstartedGrab.id) &&
-        Array.isArray(item.unstartedGrab.asins) && item.unstartedGrab.asins.every(id))) &&
+      item && isValidCatalogBook(item.book) && item.id === item.book.id && typeof item.isBookmarked === 'boolean' &&
       timestamp(item.savedAt) && timestamp(item.updatedAt) &&
-      (item.isPinned === undefined || typeof item.isPinned === 'boolean') &&
-      (item.pinnedAt == null || timestamp(item.pinnedAt)) &&
+      (item.unstartedGrab == null || (id(item.unstartedGrab.id) && Array.isArray(item.unstartedGrab.asins) &&
+        item.unstartedGrab.asins.every(id) && (item.unstartedGrab.libraryItemId == null || id(item.unstartedGrab.libraryItemId)))) &&
       (item.bookmarkUpdatedAt === undefined || timestamp(item.bookmarkUpdatedAt))) &&
     (saved.deleted === undefined || (Array.isArray(saved.deleted) &&
       saved.deleted.every(entry => entry && id(entry.bookId) && timestamp(entry.deletedAt)))) &&
@@ -49,7 +38,7 @@ function validSnapshot({ preferences, queue, saved, bookSpeeds, bookNotes }: Syn
 
 /**
  * Registers the latest-timestamp-wins sync reconciliation endpoint for
- * Saved, Play Queue, user preferences, and per-book settings.
+ * Saved, Play Queue, and user preferences.
  */
 export function registerSyncRoutes(
   app: FastifyInstance,
@@ -57,13 +46,9 @@ export function registerSyncRoutes(
     preferencesStore: PreferencesStore;
     queueStore: QueueStore;
     savedStore: SavedStore;
-    bookSettingsStore?: BookSettingsStore;
-    notesStore?: NotesStore;
   },
   config: AppConfig,
-  orchestrator: GrabOrchestrator,
-  recordingRequests: RecordingRequests,
-  seriesGrabs: SeriesGrabs,
+  orchestrator?: GrabOrchestrator
 ): void {
   const requireAuth = makeAuthGuard(config);
 
@@ -83,7 +68,12 @@ export function registerSyncRoutes(
       if (body.preferences && body.preferences.updatedAt > preferences.updatedAt) {
         preferences = stores.preferencesStore.upsert(
           userId,
-          parsePreferencesPatch(body.preferences).patch!,
+          {
+            theme: body.preferences.theme,
+            defaultSpeed: body.preferences.defaultSpeed,
+            skipForwardSeconds: body.preferences.skipForwardSeconds,
+            skipBackSeconds: body.preferences.skipBackSeconds,
+          },
           body.preferences.updatedAt
         );
       }
@@ -93,7 +83,7 @@ export function registerSyncRoutes(
       if (body.queue && body.queue.updatedAt > queue.updatedAt) {
         queue = stores.queueStore.replace(
           userId,
-          body.queue.items,
+          body.queue.items.filter(row => row && visibleBook(request, row)),
           Boolean(body.queue.overridden),
           body.queue.updatedAt
         );
@@ -102,11 +92,8 @@ export function registerSyncRoutes(
       // 3. Saved: per-item latest-timestamp-wins (upserts + offline deletions)
       if (body.saved) {
         for (const incoming of body.saved.items) {
-          // Older clients could replace the nested book when the same GrabJob
-          // appeared under a different catalog ID. Keep the original Saved key.
-          stores.savedStore.reconcileUpsert(userId, incoming.id === incoming.book.id ? incoming : {
-            ...incoming, book: { ...incoming.book, id: incoming.id },
-          });
+          if (!visibleBook(request, incoming)) continue;
+          stores.savedStore.reconcileUpsert(userId, incoming);
         }
 
         for (const del of body.saved.deleted ?? []) {
@@ -118,35 +105,18 @@ export function registerSyncRoutes(
         }
       }
 
-      let bookSpeeds: Record<string, number> | undefined;
-      if (stores.bookSettingsStore) {
-        const incomingSpeeds: BookSpeedSyncEntry[] = [];
-        for (const entry of body.bookSpeeds ?? []) {
-          const parsed = parseBookSpeed(entry.speed);
-          if (!parsed.valid) continue;
-          incomingSpeeds.push({
-            libraryItemId: entry.libraryItemId.trim(),
-            speed: parsed.speed,
-            updatedAt: entry.updatedAt,
-          });
-        }
-        bookSpeeds =
-          incomingSpeeds.length > 0
-            ? stores.bookSettingsStore.reconcile(userId, incomingSpeeds)
-            : stores.bookSettingsStore.listSpeeds(userId);
+      if (orchestrator && !request.visibleItems) {
+        await orchestrator.reconcileSavedItems(
+          stores.savedStore.list(userId),
+          (book, job) => stores.savedStore.updateGrab(userId, book, job),
+          request.session!.absToken
+        );
       }
 
-      const bookNotes = stores.notesStore && body.bookNotes
-        ? stores.notesStore.reconcile(userId, body.bookNotes)
-        : undefined;
-
-      seriesGrabs.resume(userId, request.session!.absToken);
       return {
         preferences,
-        queue,
-        saved: await recordingRequests.refreshSaved(userId, request.session!.absToken, orchestrator),
-        ...(bookSpeeds !== undefined ? { bookSpeeds } : {}),
-        ...(bookNotes !== undefined ? { bookNotes } : {}),
+        queue: visibleQueue(request, queue),
+        saved: stores.savedStore.list(userId).filter(row => visibleBook(request, row)),
         syncedAt: Date.now(),
       };
     }

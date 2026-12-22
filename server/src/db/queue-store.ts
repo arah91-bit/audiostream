@@ -7,9 +7,6 @@ import type {
   PlayQueueState,
 } from '@audiostream/shared';
 
-import { upgradeCatalogBookId } from '../services/grouping.js';
-import { resolveLegacyCatalogId } from './catalog-identity.js';
-
 interface PlayQueueRow {
   book_id: string;
   position: number;
@@ -78,11 +75,10 @@ export class QueueStore {
 
   append(
     userId: string,
-    incomingBook: CatalogBook,
-    edition: Edition = incomingBook.defaultEdition,
+    book: CatalogBook,
+    edition: Edition = book.defaultEdition,
     source: PlayQueueSource = 'manual'
   ): PlayQueueState {
-    const book = upgradeCatalogBookId(incomingBook);
     const existing = this.db
       .prepare(
         `SELECT book_id FROM play_queue WHERE user_id = ? AND book_id = ?`
@@ -135,13 +131,12 @@ export class QueueStore {
     const seen = new Set<string>();
     const deduped: PlayQueueItem[] = [];
     for (const item of items) {
-      const book = upgradeCatalogBookId(item.book);
-      if (seen.has(book.id)) continue;
-      seen.add(book.id);
-      deduped.push({ ...item, book });
+      if (seen.has(item.book.id)) continue;
+      seen.add(item.book.id);
+      deduped.push(item);
     }
 
-    this.db.exec('SAVEPOINT queue_replace');
+    this.db.exec('BEGIN');
     try {
       this.db
         .prepare(`DELETE FROM play_queue WHERE user_id = ?`)
@@ -166,10 +161,9 @@ export class QueueStore {
       });
 
       this.setMeta(userId, overridden, now);
-      this.db.exec('RELEASE SAVEPOINT queue_replace');
+      this.db.exec('COMMIT');
     } catch (err) {
-      this.db.exec('ROLLBACK TO SAVEPOINT queue_replace');
-      this.db.exec('RELEASE SAVEPOINT queue_replace');
+      this.db.exec('ROLLBACK');
       throw err;
     }
 
@@ -178,11 +172,10 @@ export class QueueStore {
 
   remove(
     userId: string,
-    incomingId: string,
+    bookId: string,
     markOverridden = true
   ): PlayQueueState {
     const now = Date.now();
-    const bookId = resolveLegacyCatalogId(this.db, 'play_queue', userId, incomingId);
     this.db
       .prepare(`DELETE FROM play_queue WHERE user_id = ? AND book_id = ?`)
       .run(userId, bookId);

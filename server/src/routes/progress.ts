@@ -1,6 +1,6 @@
+import { type ListeningChange, saveListening, validListening } from '../standalone/listening.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { ItemProgressUpdate } from '@audiostream/shared';
-import { AbsHttpError, type AbsClient, type AbsProgressUpdate } from '../clients/abs.js';
+import type { ListenerLibrary, AbsProgressUpdate } from '../clients/abs.js';
 import type { AppConfig } from '../config.js';
 import type { ReconcilePlaybackProgress } from '../services/playback-progress.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
@@ -10,20 +10,23 @@ import { makeAuthGuard } from '../lib/auth-guard.js';
  */
 export function registerProgressRoutes(
   app: FastifyInstance,
-  abs: AbsClient,
+  abs: ListenerLibrary,
   config: AppConfig,
   reconcile: ReconcilePlaybackProgress
 ): void {
   const requireAuth = makeAuthGuard(config);
 
   async function handleProgressUpdate(
-    request: FastifyRequest<{ Params: { itemId: string }; Body: { changedAt?: number } }>,
+    request: FastifyRequest<{ Params: { itemId: string }; Body: ListeningChange }>,
     reply: FastifyReply,
     update: AbsProgressUpdate,
     isFinished: boolean
   ) {
     try {
-      const { changedAt } = request.body ?? {};
+      const activity = request.body ?? {};
+      const { changedAt, timeListened, listening } = activity;
+      if (!validListening(activity)) return reply.code(400).send({ error: 'Invalid listening activity' });
+      if (abs.recordListening && timeListened && !listening?.length) update.timeListened = timeListened;
       const session = request.session!;
       const libraryItemId = request.params.itemId;
       if (changedAt !== undefined) {
@@ -33,6 +36,7 @@ export function registerProgressRoutes(
         const result = await reconcile(session, libraryItemId, changedAt, update, () =>
           abs.updateProgress(session.absToken, libraryItemId, { ...update, lastUpdate: changedAt })
         );
+        await saveListening(abs, session.absToken, libraryItemId, activity, result.applied);
         return { ok: true, isFinished: result.position.isFinished, ...result };
       }
       await abs.updateProgress(session.absToken, libraryItemId, update);
@@ -43,90 +47,14 @@ export function registerProgressRoutes(
     }
   }
 
-  app.post<{ Body: { items: ItemProgressUpdate[] } }>(
-    '/api/progress/batch',
-    {
-      preHandler: requireAuth,
-      schema: {
-        body: {
-          type: 'object',
-          required: ['items'],
-          properties: {
-            items: {
-              type: 'array',
-              minItems: 2,
-              maxItems: 50,
-              items: {
-                type: 'object',
-                required: ['libraryItemId', 'currentTime', 'duration', 'isFinished'],
-                properties: {
-                  libraryItemId: { type: 'string', minLength: 1 },
-                  currentTime: { type: 'number', minimum: 0 },
-                  duration: { type: 'number', minimum: 0 },
-                  isFinished: { type: 'boolean' },
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-    async (request, reply) => {
-      const { absToken } = request.session!;
-      const items = request.body.items.map(({ libraryItemId, currentTime, duration, isFinished }) => ({
-        libraryItemId,
-        currentTime,
-        duration,
-        isFinished,
-        progress: duration > 0 ? Math.min(1, currentTime / duration) : 0,
-      }));
-      try {
-        await abs.updateProgressBatch(absToken, items);
-      } catch (err) {
-        if (err instanceof AbsHttpError && [404, 405, 501].includes(err.status)) {
-          return reply.code(501).send({ error: 'Audiobookshelf batch updates are unavailable' });
-        }
-        request.log.error(err, 'Failed to batch update ABS progress');
-        return reply.code(502).send({ error: 'Failed to update progress' });
-      }
-
-      // Audiobookshelf can return 200 after skipping individual items.
-      const confirmed = await Promise.allSettled(items.map(async (item) => {
-        const progress = await abs.getItemProgress(absToken, item.libraryItemId);
-        return progress?.isFinished === item.isFinished &&
-          (item.isFinished || Math.abs(progress.currentTime - item.currentTime) < 0.01);
-      }));
-      return {
-        updatedItemIds: items.filter((_, index) => {
-          const result = confirmed[index];
-          return result.status === 'fulfilled' && result.value;
-        }).map((item) => item.libraryItemId),
-      };
-    }
-  );
-
-  app.get<{ Params: { itemId: string } }>(
-    '/api/items/:itemId/progress',
-    { preHandler: requireAuth },
-    async (request, reply) => {
-      try {
-        const progress = await abs.getItemProgress(request.session!.absToken, request.params.itemId);
-        return { progress };
-      } catch (err) {
-        request.log.error(err, 'Failed to read ABS progress');
-        return reply.code(502).send({ error: 'Failed to read progress' });
-      }
-    }
-  );
-
-  app.post<{ Params: { itemId: string }; Body: { changedAt?: number } }>(
+  app.post<{ Params: { itemId: string }; Body: ListeningChange }>(
     '/api/items/:itemId/progress/finish',
     { preHandler: requireAuth },
     (request, reply) =>
       handleProgressUpdate(request, reply, { isFinished: true }, true)
   );
 
-  app.post<{ Params: { itemId: string }; Body: { changedAt?: number } }>(
+  app.post<{ Params: { itemId: string }; Body: ListeningChange }>(
     '/api/items/:itemId/progress/reset',
     { preHandler: requireAuth },
     (request, reply) =>
@@ -138,29 +66,9 @@ export function registerProgressRoutes(
       )
   );
 
-  app.post<{ Params: { itemId: string } }>(
-    '/api/items/:itemId/progress/remove-from-continue-listening',
-    { preHandler: requireAuth },
-    async (request, reply) => {
-      try {
-        await abs.removeFromContinueListening(
-          request.session!.absToken,
-          request.params.itemId
-        );
-        return { ok: true };
-      } catch (err) {
-        request.log.error(err, 'Failed to remove item from Continue Listening');
-        return reply
-          .code(502)
-          .send({ error: 'Failed to remove from Continue Listening' });
-      }
-    }
-  );
-
   app.post<{
     Params: { itemId: string };
-    Body: {
-      changedAt?: number;
+    Body: ListeningChange & {
       currentTime?: number;
       duration?: number;
       progress?: number;

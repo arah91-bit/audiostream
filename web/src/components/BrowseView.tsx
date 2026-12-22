@@ -1,4 +1,7 @@
-import { useEffect, useId, useMemo, useRef } from 'react';
+import { CatalogRow, noFilters, recordingFor, type Filters } from './CatalogRow';
+import { getEditionLibraryItemId } from '@audiostream/shared';
+import { PageTitle } from './Brand';
+import { useId, useMemo, useRef } from 'react';
 import { Loader2, Search, X } from 'lucide-react';
 import {
   sortCatalogBooks,
@@ -6,16 +9,20 @@ import {
   type BrowseFeed,
   type CatalogBook,
   type CatalogSortOption,
-  type SavedBook,
 } from '@audiostream/shared';
-import { MissingRecordingRequest } from './MissingRecordingRequest';
+import { CatalogPageTrigger } from './CatalogPageTrigger';
 import { CatalogCard } from './CatalogCard';
 import { ShelfStrip } from './ShelfStrip';
 
 interface BrowseViewProps {
+  filters?: Filters;
+  onFilters?: (filters: Filters) => void;
+  allowCatalog?: boolean;
+  localBooks?: CatalogBook[];
+  status?: (id: string) => string;
+  paired?: (book: CatalogBook) => boolean;
   query: string;
   onQueryChange: (q: string) => void;
-  onRecordingRequested?: (item: SavedBook) => void;
   sort?: CatalogSortOption;
   onSortChange?: (sort: CatalogSortOption) => void;
   searchResults: CatalogBook[] | null;
@@ -31,27 +38,28 @@ interface BrowseViewProps {
   activeCategory: BrowseCategory | null;
   categoryResults: CatalogBook[] | null;
   loadingCategory: boolean;
+  categoryFailed: boolean;
+  onRetryCategory: () => void;
   categoryHasMore?: boolean;
   categoryNextOffset?: number;
   loadingMoreCategory?: boolean;
   onLoadMoreCategory?: () => void;
   onSelectCategory: (category: BrowseCategory | null) => void;
-  onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
+  onSelectBook: (book: CatalogBook) => void;
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
-  getPersonalRating?: (book: CatalogBook) => number | null;
 }
 
 /**
  * Catalog-first Browse tab with top search bar, genre/category chips, sort controls, and discover sections.
  */
 export function BrowseView({
+  filters = noFilters, onFilters, allowCatalog = true, localBooks = [], status, paired,
   query,
   onQueryChange,
-  onRecordingRequested,
   sort = 'featured',
   onSortChange,
-  searchResults,
+  searchResults: matches,
   searchIssue,
   onRetrySearch,
   searching,
@@ -62,8 +70,10 @@ export function BrowseView({
   browseFeed,
   loadingBrowse,
   activeCategory,
-  categoryResults,
+  categoryResults: categoryBooks,
   loadingCategory,
+  categoryFailed,
+  onRetryCategory,
   categoryHasMore = false,
   categoryNextOffset = 0,
   loadingMoreCategory = false,
@@ -72,9 +82,30 @@ export function BrowseView({
   onSelectBook,
   onSelectAuthor,
   onSelectSeries,
-  getPersonalRating,
 }: BrowseViewProps) {
-  const categories = browseFeed?.categories ?? [];
+  const library = browseFeed?.categories?.find(category => category.id === 'library') ?? {id:'library',label:'All books',query:''};
+  const categories = browseFeed?.categories?.filter(category => category.id !== 'library') ?? [];
+  const local = new Set(localBooks.map(book => book.libraryItemId ?? ''));
+  function filter(books: CatalogBook[]) {
+    return books.flatMap(book => {
+      if (!filters.device && query.trim() && activeCategory && activeCategory.id !== 'library' &&
+          !book.genres?.some(genre => genre.toLowerCase().includes(activeCategory.label.toLowerCase())) &&
+          !categoryBooks?.some(candidate => candidate.id === book.id)) return [];
+      // Each device row already represents a specific copy. Never substitute a different recording.
+      const edition = recordingFor(book, filters, filters.device ? new Set([book.libraryItemId ?? '']) : local);
+      return edition ? [{...book, defaultEdition: edition}] : [];
+    });
+  }
+  const localMatches = localBooks.filter(book => [book.title,...book.authors,...book.series.map(s => s.title),
+    ...book.defaultEdition.narrators].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const searchResults = filters.device ? filter(localMatches) : matches && filter(matches);
+  const categoryResults = categoryBooks && filter(categoryBooks);
+  if (filters.device) { searching = false; searchIssue = null; searchHasMore = false; }
+  function update(changes: Partial<Filters>) {
+    const next = { ...filters, ...changes };
+    onFilters?.(next);
+    if (!query.trim() && !activeCategory && !next.device) onSelectCategory(library);
+  }
   const sections = browseFeed?.sections ?? [];
   const searchInputId = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -84,9 +115,7 @@ export function BrowseView({
 
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
-        Browse
-      </h1>
+      <PageTitle>Browse</PageTitle>
 
       <search>
         <div className="relative">
@@ -104,7 +133,7 @@ export function BrowseView({
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
             placeholder="Search any audiobook…"
-            className="catalog-query w-full min-h-12 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] pl-10 pr-14 py-3 text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
+            className="catalog-query w-full min-h-12 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] pl-10 pr-14 py-3 text-base text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
           />
           {query && (
             <button
@@ -122,18 +151,44 @@ export function BrowseView({
         </div>
       </search>
 
-      {categories.length > 0 && (
+      {onFilters && <div className="space-y-2">
+        <div className="filter-bar" role="group" aria-label="Library scope">
+          <button type="button" aria-pressed={filters.scope === 'library'} onClick={() => {
+            onFilters({...filters, scope:'library'}); onSelectCategory(library);
+          }}>Your library</button>
+          {allowCatalog && <button type="button" aria-pressed={filters.scope === 'all'} onClick={() => {
+            onFilters({...filters, scope:'all'}); onSelectCategory(null);
+          }}>Full catalog</button>}
+          <button type="button" aria-pressed={filters.device} onClick={() => update({device: !filters.device})}>On this device</button>
+          <select aria-label="Listening progress" value={filters.progress} onChange={e => update({progress:e.target.value})}>
+            <option value="">All progress</option>
+            {['In progress','Unstarted','Finished'].map(choice => <option key={choice}>{choice}</option>)}
+          </select>
+        </div>
+        <details className="filter-bar">
+          <summary>More filters{(filters.series || filters.length || filters.narrator) && ' · Active'}</summary>
+          <div className="filter-bar mt-2">
+            <input placeholder="Narrator" aria-label="Narrator" value={filters.narrator} onChange={e => update({narrator:e.target.value})} />
+            <input placeholder="Series" aria-label="Series" value={filters.series} onChange={e => update({series:e.target.value})} />
+            <select aria-label="Length" value={filters.length} onChange={e => update({length:e.target.value})}>
+              <option value="">Any length</option>
+              {['Under 5 hours','5–10 hours','Over 10 hours'].map(choice => <option key={choice}>{choice}</option>)}
+            </select>
+            <button type="button" onClick={() => {onFilters(noFilters); onSelectCategory(null);}}>Clear filters</button>
+          </div>
+        </details>
+      </div>}
+      {categories.length > 0 && !filters.device && (!query.trim() || (activeCategory && activeCategory.id !== 'library')) && (
         <section>
           <ShelfStrip title="Genres" categories heading={<h2 className="text-sm font-semibold">Genres</h2>}>
             {categories.map((cat) => {
-              const isActive = activeCategory?.id === cat.id && !query.trim();
+              const isActive = activeCategory?.id === cat.id;
               return (
                 <button
                   key={cat.id}
                   type="button"
                   aria-pressed={isActive}
                   onClick={() => {
-                    if (query.trim()) onQueryChange('');
                     onSelectCategory(isActive ? null : cat);
                   }}
                   className={`genre-chip shrink-0 min-h-10 rounded-full px-3.5 py-1.5 text-xs font-semibold border transition cursor-pointer ${
@@ -148,14 +203,6 @@ export function BrowseView({
             })}
           </ShelfStrip>
         </section>
-      )}
-
-      {!query.trim() && !activeCategory && (
-        <h2 className="text-xl font-bold">For You</h2>
-      )}
-
-      {settled && !searchIssue && onRecordingRequested && (
-        <MissingRecordingRequest key={query} query={query} onSaved={onRecordingRequested} />
       )}
 
       <div className={settled && searchIssue ? 'flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--bg-surface)] px-4 py-2 text-sm' : 'sr-only'}>
@@ -173,7 +220,7 @@ export function BrowseView({
       </div>
 
       {settled && !reportCount ? null : searchResults !== null ? (
-        <CatalogGridSection
+        <CatalogGridSection status={status} paired={paired}
           key={JSON.stringify([query.trim(), sort])}
           pageOffset={searchNextOffset}
           heading={searching ? 'Searching…' : `Results (${searchResults.length})`}
@@ -188,10 +235,14 @@ export function BrowseView({
           onSelectBook={onSelectBook}
           onSelectAuthor={onSelectAuthor}
           onSelectSeries={onSelectSeries}
-          getPersonalRating={getPersonalRating}
         />
+      ) : activeCategory && categoryFailed ? (
+        <div>
+          <p role="alert">Couldn’t load {activeCategory.label} audiobooks.</p>
+          <button type="button" className="text-[var(--accent)]" onClick={onRetryCategory}>Retry</button>
+        </div>
       ) : activeCategory ? (
-        <CatalogGridSection
+        <CatalogGridSection status={status} paired={paired}
           key={JSON.stringify([activeCategory.id, sort])}
           pageOffset={categoryNextOffset}
           heading={
@@ -207,11 +258,10 @@ export function BrowseView({
           hasMore={categoryHasMore}
           loadingMore={loadingMoreCategory}
           onLoadMore={onLoadMoreCategory}
-          onClear={() => onSelectCategory(null)}
+          onClear={() => { onSelectCategory(null); onFilters?.(noFilters); }}
           onSelectBook={onSelectBook}
           onSelectAuthor={onSelectAuthor}
           onSelectSeries={onSelectSeries}
-          getPersonalRating={getPersonalRating}
         />
       ) : loadingBrowse && sections.length === 0 ? (
         <div className="flex justify-center py-12">
@@ -219,30 +269,20 @@ export function BrowseView({
         </div>
       ) : (
         <div className="space-y-8">
-          {sections.length === 0 && (
-            <p className="text-sm text-[var(--text-secondary)]">No discovery picks available yet.</p>
-          )}
           {sections.map((section) => (
             <section key={section.id}>
               <ShelfStrip title={section.title} heading={
-                <header>
-                  {section.kind === 'discovery' && (
-                    <p className="text-xs font-medium text-[var(--text-secondary)]">Discovery picks</p>
-                  )}
-                  <h3 className="text-lg font-bold text-[var(--text-primary)]">{section.title}</h3>
-                  {section.reason && (
-                    <p className="mt-0.5 text-sm text-[var(--text-secondary)]">{section.reason}</p>
-                  )}
-                </header>
+                <h2 className="text-lg font-bold text-[var(--text-primary)]">
+                  {section.title}
+                </h2>
               }>
                 {section.items.map((book) => (
                   <div key={book.id} className="w-36 sm:w-40 shrink-0">
                     <CatalogCard
                       book={book}
-                      onClick={(event) => onSelectBook(book, event.currentTarget)}
+                      onClick={() => onSelectBook(book)}
                       onSelectAuthor={onSelectAuthor}
                       onSelectSeries={onSelectSeries}
-                      personalRating={getPersonalRating?.(book) ?? null}
                     />
                   </div>
                 ))}
@@ -256,6 +296,7 @@ export function BrowseView({
 }
 
 function CatalogGridSection({
+  status, paired,
   heading,
   loading,
   emptyMessage,
@@ -270,8 +311,9 @@ function CatalogGridSection({
   onSelectBook,
   onSelectAuthor,
   onSelectSeries,
-  getPersonalRating,
 }: {
+  status?: (id: string) => string;
+  paired?: (book: CatalogBook) => boolean;
   heading: string;
   loading: boolean;
   emptyMessage: string;
@@ -283,55 +325,15 @@ function CatalogGridSection({
   loadingMore?: boolean;
   onLoadMore?: () => void;
   onClear?: () => void;
-  onSelectBook: (book: CatalogBook, launcher: HTMLButtonElement) => void;
+  onSelectBook: (book: CatalogBook) => void;
   onSelectAuthor: (author: string) => void;
   onSelectSeries: (seriesTitle: string) => void;
-  getPersonalRating?: (book: CatalogBook) => number | null;
 }) {
-  const lastRequestedOffset = useRef<number | undefined>(undefined);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
   const sortSelectId = useId();
   const displayItems = useMemo(
     () => sortCatalogBooks(items, sort),
     [items, sort]
   );
-
-  useEffect(() => {
-    if (!hasMore || loadingMore || !onLoadMore) return;
-    const el = sentinelRef.current;
-    if (!el) return;
-
-    const viewport = window.visualViewport;
-    const check = () => {
-      const { top, bottom } = el.getBoundingClientRect();
-      const visibleTop = viewport?.offsetTop ?? 0;
-      const visibleBottom = visibleTop + (viewport?.height ?? window.innerHeight);
-      if (top > visibleBottom + 200 || bottom < visibleTop) {
-        lastRequestedOffset.current = undefined;
-      } else if (lastRequestedOffset.current !== pageOffset) {
-        lastRequestedOffset.current = pageOffset;
-        onLoadMore();
-      }
-    };
-    const observer = typeof IntersectionObserver === 'undefined'
-      ? null
-      : new IntersectionObserver(check, { rootMargin: '200px 0px' });
-    observer?.observe(el);
-    window.addEventListener('scroll', check, { capture: true, passive: true });
-    window.addEventListener('resize', check);
-    viewport?.addEventListener('resize', check);
-    viewport?.addEventListener('scroll', check);
-    const initialCheck = window.requestAnimationFrame(check);
-
-    return () => {
-      observer?.disconnect();
-      window.cancelAnimationFrame(initialCheck);
-      window.removeEventListener('scroll', check, true);
-      window.removeEventListener('resize', check);
-      viewport?.removeEventListener('resize', check);
-      viewport?.removeEventListener('scroll', check);
-    };
-  }, [hasMore, loadingMore, onLoadMore, pageOffset, displayItems.length]);
 
   return (
     <section>
@@ -339,9 +341,9 @@ function CatalogGridSection({
         <h2 className="text-base font-bold text-[var(--text-primary)]">
           {heading}
         </h2>
-        <div className="flex items-center gap-3 ml-auto">
+        <div className="flex flex-wrap items-center gap-3 ml-auto max-w-full">
           {onSortChange && (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 max-w-full">
               <label
                 htmlFor={sortSelectId}
                 className="text-xs font-medium text-[var(--text-secondary)]"
@@ -355,7 +357,7 @@ function CatalogGridSection({
                 onChange={(e) =>
                   onSortChange(e.target.value as CatalogSortOption)
                 }
-                className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] cursor-pointer"
+                className="min-w-0 min-h-11 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)] cursor-pointer"
               >
                 <option value="featured">Featured</option>
                 <option value="rating-desc">Average Rating</option>
@@ -389,38 +391,22 @@ function CatalogGridSection({
         </p>
       ) : (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-6">
             {displayItems.map((book) => (
-              <CatalogCard
-                key={book.id}
+              <CatalogRow
+                status={status?.(getEditionLibraryItemId(book, book.defaultEdition) ?? '')}
+                paired={paired?.(book)}
+                key={book.id + ":" + book.defaultEdition.primaryAsin}
                 book={book}
-                onClick={(event) => onSelectBook(book, event.currentTarget)}
+                onClick={() => onSelectBook(book)}
                 onSelectAuthor={onSelectAuthor}
                 onSelectSeries={onSelectSeries}
-                personalRating={getPersonalRating?.(book) ?? null}
               />
             ))}
           </div>
-          {hasMore && (
-            <div ref={sentinelRef} className="py-6 flex justify-center">
-              {loadingMore ? (
-                <Loader2
-                  className="w-5 h-5 animate-spin text-[var(--accent)]"
-                  aria-label="Loading more"
-                />
-              ) : (
-                <button
-                  type="button"
-                  onClick={onLoadMore}
-                  className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  Load more
-                </button>
-              )}
-            </div>
-          )}
         </>
       )}
+      {hasMore && !loading && <CatalogPageTrigger pageOffset={pageOffset} loadingMore={loadingMore} onLoadMore={onLoadMore} />}
     </section>
   );
 }

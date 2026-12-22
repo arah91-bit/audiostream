@@ -51,7 +51,7 @@
   text-overflow: ellipsis;
 }
 [aria-label="Mini-player"] .playback-source span:first-child { flex: none; max-width: 100%; }
-[aria-label="Mini-player"] button:first-of-type img { width: 44px; height: 44px; }
+[aria-label="Mini-player"] button:first-of-type :is(img, .cover-fallback) { width: 44px; height: 44px; }
 [aria-label="Mini-player"] button:first-of-type { gap: 10px; }
 
 .now-playing .player-body { padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); }
@@ -69,26 +69,7 @@
 .now-playing .player-transport { gap: clamp(2px, (100vw - 306px) / 4, 16px); }
 .now-playing .player-transport button:not(.rounded-full) { width: 50px; height: 50px; }
 .now-playing .player-transport svg { max-width: 34px; max-height: 34px; }
-.now-playing .player-tools {
-  display: grid;
-  width: 100%;
-  align-items: center;
-  grid-template-columns: repeat(auto-fit, minmax(min(4rem, 100%), 1fr));
-  justify-items: stretch;
-  gap: 4px;
-}
-.now-playing .player-tools + .player-tools { margin-top: 6px; }
-.now-playing .player-dock { min-width: 0; container-type: inline-size; }
-/* Keep six optional controls in even rows on phones. Larger text can
-   still reflow to two or one per row through the default grid above. */
-@container (17.75rem <= width < 25.25rem) {
-  .now-playing .player-tools + .player-tools:has(> :nth-child(6)) {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-.now-playing .player-dock:disabled { opacity: .5; }
-.now-playing .player-tools > button { min-height: 48px; }
-.now-playing .player-dock-button svg { max-width: 24px; max-height: 24px; }
+.now-playing .player-dock { grid-template-columns: repeat(auto-fit, minmax(min(4rem, 100%), 1fr)); }
 .now-playing .player-dock-button { min-width: 0; overflow-wrap: anywhere; }
 
 @media (max-width: 520px) {
@@ -154,3 +135,51 @@
   .now-playing .player-details .player-dock { grid-column: 2; grid-row: 3; align-self: start; }
   .now-playing .player-undo { left: auto; }
 }
+
+.mini-play {
+  background: radial-gradient(circle, var(--gold) 55%, transparent 57%);
+  color: var(--ink);
+}
+.reader-playback [aria-label="Mini-player"] { bottom: calc(4px + env(safe-area-inset-bottom)); }
+
+@media (min-width: 1024px) and (min-height: 730px) {
+  .now-playing .player-header { max-width: 65rem; }
+  .now-playing .player-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4rem;
+    width: 100%;
+    max-width: 65rem;
+    margin-inline: auto;
+    align-items: center;
+    align-content: safe center;
+    padding-block: 1rem 4.5rem;
+  }
+  .now-playing .player-art { container-type: normal; }
+  .now-playing .player-cover { width: min(100%, 55dvh, 28rem); border-radius: 1.25rem; }
+  .now-playing .player-details { padding-top: 0; }
+  .now-playing .player-metadata { margin-bottom: 1.25rem; }
+  .now-playing .playback-timeline { margin-bottom: 1.5rem; }
+  .now-playing .player-transport { margin-bottom: 1.5rem; }
+}
+
+.quick-mark {
+  position: absolute; top: .5rem; right: .125rem;
+  display: grid; place-items: center; width: 44px; height: 44px;
+  color: var(--gold); background: var(--ink); border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+.timeline-marks { position: absolute; pointer-events: none; inset: 50% 8px auto; }
+.timeline-marks span { position: absolute; width: 1px; height: 7px; top: -4px; background: var(--text-secondary); }
+.timeline-marks [data-bookmark="true"] { width: 4px; height: 10px; border-radius: 4px; background: var(--accent); top: -10px; }
+.desktop-panel { display: none; }
+@media (min-width: 1024px) {
+  .desktop-panel { display: block; position: absolute; right: 0; top: 0; bottom: 0; padding: 1.25rem; background: var(--bg-surface); width: min(33vw, 26rem); overflow-y: auto; }
+  .desktop-panel button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+  .now-playing:has(.desktop-panel) { padding-right: min(33vw, 26rem); }
+  .now-playing:has(.desktop-panel) .player-body { gap: 1rem; }
+}
+
+.simple-player button.min-h-24 { min-height: clamp(4rem, 11dvh, 6rem); }
+.simple-player button.min-h-20 { min-height: clamp(4rem, 10dvh, 5rem); }
+.simple-player .brand-action { min-height: clamp(5.5rem, 17dvh, 8rem); }

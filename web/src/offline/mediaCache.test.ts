@@ -1,9 +1,10 @@
+import { readEbook } from './ebookDownload';
 import { Blob } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AuthUser, CatalogBook, OfflineDownloadRecord } from '@audiostream/shared';
-import { downloadLibraryItem, getOfflinePlaybackSession, readDownloadedTrack, removeDownloadedItem } from './downloadManager';
+import { downloadAutomaticAudio, downloadLibraryItem, getOfflinePlaybackSession, reconcileDownloadedSession, readDownloadedTrack, removeDownloadedItem } from './downloadManager';
 import { readOfflineSnapshot, setLastKnownUser, writeOfflineSnapshot } from './offlineStore';
 import { createIndexedDb } from '../test/indexedDb';
 import { offlineStorage, type OfflineWorkerManifest } from './storageContract';
@@ -159,6 +160,64 @@ it('opens the offline shell during a proxy outage and keeps authorization errors
   expect(await (await unavailable.navigate()).text()).toBe('offline shell');
   const forbidden = startWorker(async () => new Response('denied', { status: 403 }));
   expect((await forbidden.navigate()).status).toBe(403);
+});
+
+it('checks every track size and the per-listener storage limit before automatic downloads', async () => {
+  vi.stubGlobal('Blob', Blob);
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  vi.stubGlobal('caches', createCacheStorage());
+  await setLastKnownUser(alice);
+  await writeOfflineSnapshot(alice.id, {
+    automaticAudioLimit: 12,
+    downloads: [{ ...legacyDownload, libraryItemId: 'existing' }],
+  });
+  let sizeBytes: number | undefined;
+  const load = vi.fn(async (url: string) => {
+    if (url.endsWith('/download-session')) return Response.json({
+      session: { ...legacyDownload.session, tracks: [{ ...legacyDownload.session.tracks[0], sizeBytes }] },
+    });
+    return new Response('abcd');
+  });
+  vi.stubGlobal('fetch', load);
+  const automatic = () => downloadAutomaticAudio(alice.id, book, 'item-1', 12, vi.fn());
+  expect(await automatic()).toBeNull();
+  sizeBytes = 5;
+  expect(await automatic()).toBeNull();
+  expect(load.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/player/item-1/download-session'));
+  sizeBytes = 4;
+  expect((await automatic())?.totalBytes).toBe(4);
+  expect(readOfflineSnapshot(alice.id).downloads.map(item => item.libraryItemId)).toEqual(['item-1', 'existing']);
+});
+
+it('uses downloaded tracks with the latest position even when the listener moved backward', async () => {
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  await setLastKnownUser(alice);
+  const session = { ...legacyDownload.session, currentTime: 210, positionChangedAt: 100, audioRevision: 'a' };
+  await writeOfflineSnapshot(alice.id, { downloads: [{ ...legacyDownload, session }] });
+  const local = () => getOfflinePlaybackSession(alice.id, 'item-1')!;
+  const reconcile = (positionChangedAt: number, currentTime: number, audioRevision = 'a') =>
+    reconcileDownloadedSession(alice.id, local(), Promise.resolve({
+      session: { ...session, sessionId: 'live', positionChangedAt, currentTime, audioRevision },
+    }));
+  expect(await reconcile(101, 12)).toMatchObject({ sessionId: 'offline-item-1', currentTime: 12 });
+  expect(await reconcile(99, 400)).toMatchObject({ sessionId: 'offline-item-1', currentTime: 12 });
+  expect(await reconcile(102, 245, 'b')).toMatchObject({ sessionId: 'live', currentTime: 245 });
+  expect(local().currentTime).toBe(12);
+});
+
+it('opens the download when a remote position check stalls', async () => {
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  await setLastKnownUser(alice);
+  await writeOfflineSnapshot(alice.id, { downloads: [legacyDownload] });
+  const local = getOfflinePlaybackSession(alice.id, 'item-1')!;
+  vi.useFakeTimers();
+  try {
+    const result = reconcileDownloadedSession(alice.id, local, new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await result).toBe(local);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('removes obsolete AudioStream caches during activation and preserves other caches', async () => {
@@ -562,4 +621,41 @@ it('preserves the playback timestamp when opening a downloaded audiobook offline
     currentTime: 1200, positionChangedAt: 1000, positionLastUpdate: 2000,
   });
   expect(getOfflinePlaybackSession(bob.id, 'item-1')).toBeNull();
+});
+
+it('keeps audio when the PDF fails, retries only the ebook, and removes both', async () => {
+  vi.stubGlobal('Blob', Blob);
+  vi.stubGlobal('caches', createCacheStorage());
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  let audioRequests = 0;
+  let available = false;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/download-session')) {
+      audioRequests++;
+      return Response.json({ session: legacyDownload.session });
+    }
+    if (url === '/api/ebooks') {
+      return Response.json({ items: [{ book, status: 'ready', asset: { format: 'pdf', revision: 'v1' } }] });
+    }
+    if (url.startsWith('/api/ebooks/file?')) {
+      return available ? new Response('pdf', { headers: { 'Content-Type': 'application/pdf' } })
+        : new Response(null, { status: 503 });
+    }
+    return new Response('audio');
+  });
+  await setLastKnownUser(alice);
+  const audio = await downloadLibraryItem(alice.id, book, 'item-1');
+  expect(audio.ebook).toBeUndefined();
+  expect(getOfflinePlaybackSession(alice.id, 'item-1')).toBeTruthy();
+  available = true;
+  const both = await downloadLibraryItem(alice.id, book, 'item-1');
+  expect(audioRequests).toBe(1);
+  expect(both.totalBytes).toBe(audio.totalBytes + 3);
+  const ebook = both.ebook!;
+  expect(await (await readEbook(alice.id, 'item-1', ebook)).text()).toBe('pdf');
+  await setLastKnownUser(bob);
+  await expect(readEbook(alice.id, 'item-1', ebook)).rejects.toThrow();
+  await setLastKnownUser(alice);
+  await removeDownloadedItem(alice.id, 'item-1');
+  await expect(readEbook(alice.id, 'item-1', ebook)).rejects.toThrow();
 });

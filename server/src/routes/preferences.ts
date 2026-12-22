@@ -1,12 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import {
-  isThemeMode,
-  parseAudioProcessingPreferences,
-  parseAutoRewindPreferences,
-  parsePlayerToolbarActions,
-  parseSleepTimerPreferences,
-  type UserPreferencesPatch,
-} from '@audiostream/shared';
+import type { UserPreferencesPatch } from '@audiostream/shared';
 import type { AppConfig } from '../config.js';
 import type { PreferencesStore } from '../db/preferences-store.js';
 import { makeAuthGuard } from '../lib/auth-guard.js';
@@ -20,8 +13,8 @@ export function parsePreferencesPatch(body: unknown): { patch?: UserPreferencesP
   const patch: UserPreferencesPatch = {};
 
   if (raw.theme !== undefined) {
-    if (!isThemeMode(raw.theme)) {
-      return { error: 'theme must be "dark", "light", or "system"' };
+    if (raw.theme !== 'dark' && raw.theme !== 'light') {
+      return { error: 'theme must be "dark" or "light"' };
     }
     patch.theme = raw.theme;
   }
@@ -60,50 +53,6 @@ export function parsePreferencesPatch(body: unknown): { patch?: UserPreferencesP
       return { error: 'skipBackSeconds must be an integer between 5 and 120' };
     }
     patch.skipBackSeconds = raw.skipBackSeconds;
-  }
-
-  for (const key of [
-    'autoFinishNearEnd',
-    'autoDownloadNextOnWifi',
-    'autoRemoveFinishedDownload',
-  ] as const) {
-    if (raw[key] !== undefined) {
-      if (typeof raw[key] !== 'boolean') {
-        return { error: `${key} must be a boolean` };
-      }
-      patch[key] = raw[key];
-    }
-  }
-
-  if (raw.adjustRemainingTimeForSpeed !== undefined) {
-    if (typeof raw.adjustRemainingTimeForSpeed !== 'boolean') {
-      return { error: 'adjustRemainingTimeForSpeed must be a boolean' };
-    }
-    patch.adjustRemainingTimeForSpeed = raw.adjustRemainingTimeForSpeed;
-  }
-
-  if (raw.sleepTimer !== undefined) {
-    const sleepTimer = parseSleepTimerPreferences(raw.sleepTimer);
-    if (!sleepTimer) return { error: 'Invalid sleep timer settings' };
-    patch.sleepTimer = sleepTimer;
-  }
-
-  if (raw.audioProcessing !== undefined) {
-    const audioProcessing = parseAudioProcessingPreferences(raw.audioProcessing);
-    if (!audioProcessing) return { error: 'Invalid audio processing settings' };
-    patch.audioProcessing = audioProcessing;
-  }
-
-  if (raw.playerToolbarActions !== undefined) {
-    const playerToolbarActions = parsePlayerToolbarActions(raw.playerToolbarActions);
-    if (!playerToolbarActions) return { error: 'Invalid player toolbar shortcuts' };
-    patch.playerToolbarActions = playerToolbarActions;
-  }
-
-  if (raw.autoRewind !== undefined) {
-    const autoRewind = parseAutoRewindPreferences(raw.autoRewind);
-    if (!autoRewind) return { error: 'Invalid auto-rewind settings' };
-    patch.autoRewind = autoRewind;
   }
 
   return { patch };

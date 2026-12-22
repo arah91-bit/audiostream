@@ -60,8 +60,8 @@ function SaveSettings({ children, label, settings, onSaved }: {
           setMessage('');
           setFailure('');
         }, { ...settings, ...draft })}
-        <button type="submit" disabled={!Object.keys(patch).length}
-          className="min-h-11 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60">
+        {(Object.keys(patch).length > 0) && <span className="status-pill status-pending">Unsaved changes</span>}        <button type="submit" disabled={!Object.keys(patch).length}
+          className="min-h-11 rounded-lg brand-action px-4 text-sm font-semibold disabled:opacity-60">
           {saving ? 'Checking and saving…' : label}
         </button>
         {message && <p role="status" className={muted}>{message}</p>}
@@ -78,22 +78,12 @@ export function PassageSyncConfiguration({ configuration, onSaved }: Props) {
       <div className="space-y-2">
         <h2 id="passage-sync" className="listening-title text-2xl">Passage sync</h2>
         <p className={muted}>Both services are optional. You can play audiobooks and use the reader without either connection.</p>
-        <p className={muted}>Choose how AudioStream finds your place when you move between a paired EPUB, Speed Read, and the web player. Each listener keeps their own place.</p>
+        <p className={muted}>Reading and listening share your latest place. Matched passages give the closest position. Otherwise AudioStream estimates it from the chapter and progress.</p>
         <p className={muted}>Use addresses that the AudioStream server can reach on your private network.</p>
         <a className="inline-block text-sm text-[var(--accent)] underline underline-offset-4" href={guide}>
           Follow the step-by-step setup guide
         </a>
       </div>
-
-      <SaveSettings label="Save reader availability" settings={settings} onSaved={onSaved}>
-        {(set, values) => (
-          <label className="flex items-center gap-3 text-sm font-semibold">
-            <input type="checkbox" checked={values.webReaderEnabled !== 'false'}
-              onChange={(event) => set('webReaderEnabled', String(event.target.checked))} />
-            Show the ebook reader in the web and mobile apps
-          </label>
-        )}
-      </SaveSettings>
 
       <SaveSettings label="Save sync preference" settings={settings} onSaved={onSaved}>
         {(set, values) => (
@@ -144,7 +134,7 @@ export function PassageSyncConfiguration({ configuration, onSaved }: Props) {
 
       <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] p-4">
         <h3 className="font-semibold">Local language model (Ollama)</h3>
-        <p className={muted}>Helps choose between similar passages when the transcript matches more than one. Fine sync can use transcript matching without Ollama. If speech recognition is unavailable, AudioStream uses an existing passage map or Coarse sync.</p>
+        <p className={muted}>Helps choose between similar passages when the transcript matches more than one. Fine sync in the pilot can use transcript matching without Ollama.</p>
         <ConnectionStatus result={connections?.ollama} confirmed="Ollama model found." />
         <SaveSettings label="Save Ollama connection" settings={settings} onSaved={onSaved}>
           {(set, values) => (

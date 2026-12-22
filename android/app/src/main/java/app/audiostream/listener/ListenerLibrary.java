@@ -1,13 +1,13 @@
 package app.audiostream.listener;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.util.AtomicFile;
 
 import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -18,13 +18,12 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.function.IntToLongFunction;
 
 final class ListenerLibrary {
     private static final int MAXIMUM_COVER_BYTES = 8 * 1024 * 1024;
     final ServerClient client;
     private final File downloads;
-    final ProgressJournal progress;
+    private final SharedPreferences progress;
     final String listener;
     final long generation;
 
@@ -32,10 +31,7 @@ final class ListenerLibrary {
         this.client = client;
         String scope = server.scope(accountId);
         downloads = new File(new File(context.getFilesDir(), "downloads"), scope);
-        progress = new ProgressJournal(
-                context.getSharedPreferences("progress-" + scope, Context.MODE_PRIVATE),
-                (item, event) -> request("POST", "/api/items/" + Uri.encode(item) + "/progress", event),
-                System::currentTimeMillis);
+        progress = context.getSharedPreferences("progress-" + scope, Context.MODE_PRIVATE);
         listener = accountId;
         generation = client.generation();
     }
@@ -43,6 +39,102 @@ final class ListenerLibrary {
     boolean sameScope(ListenerLibrary other) {
         return other != null && client == other.client && listener.equals(other.listener)
                 && generation == other.generation;
+    }
+
+    String pendingPosition(String itemId) {
+        return progress.getString("pending:" + itemId, null);
+    }
+
+    String localPosition(String itemId) {
+        return progress.getString("position:" + itemId, null);
+    }
+
+    long record(PlaybackRecording recording, double position, boolean finished, double listened,
+                long previousActivity) throws Exception {
+        synchronized (progress) {
+            String itemId = recording.item();
+            long changedAt = Math.max(System.currentTimeMillis(), previousActivity + 1);
+            String previous = localPosition(itemId);
+            if (previous != null) changedAt = Math.max(changedAt, new JSONObject(previous).getLong("changedAt") + 1);
+            JSONObject event = new JSONObject().put("currentTime", position).put("duration", recording.duration())
+                    .put("audioRevision", recording.revision()).put("trackCount", recording.trackCount())
+                    .put("changedAt", changedAt).put("isFinished", finished);
+            String savedPosition = event.toString();
+            String pending = pendingPosition(itemId);
+            JSONArray intervals = pending == null ? null : new JSONObject(pending).optJSONArray("listening");
+            if (intervals == null) intervals = new JSONArray();
+            if (listened > 0) {
+                intervals.put(new JSONObject().put("changedAt", changedAt).put("seconds", listened));
+            }
+            event.put("listening", intervals).put("timeListened", listened);
+            if (!progress.edit().putString("pending:" + itemId, event.toString())
+                    .putString("position:" + itemId, savedPosition).commit()) {
+                throw new IOException("Could not save listening progress");
+            }
+            return changedAt;
+        }
+    }
+
+    void flush() throws Exception {
+        flushPending(progress, (item, change) ->
+                request("POST", "/api/items/" + Uri.encode(item) + "/progress", change));
+    }
+
+    interface ProgressUpload {
+        JSONObject send(String item, JSONObject change) throws Exception;
+    }
+
+    static void flushPending(SharedPreferences progress, ProgressUpload upload) throws Exception {
+        pendingItems:
+        for (String key : progress.getAll().keySet()) {
+            if (!key.startsWith("pending:")) continue;
+            String item = key.substring("pending:".length());
+            String event = progress.getString(key, null);
+            if (event == null) continue;
+            JSONObject change = new JSONObject(event);
+            change.remove("audioRevision");
+            change.remove("trackCount");
+            JSONArray intervals = change.optJSONArray("listening");
+            // Keep large offline journals below the request size limit. All
+            // batches share one checkpoint, each interval has its own timestamp.
+            int count = intervals == null ? 0 : intervals.length();
+            JSONObject response;
+            int offset = 0;
+            do {
+                if (count > 256) {
+                    JSONArray batch = new JSONArray();
+                    for (int i = offset; i < Math.min(count, offset + 256); i++) batch.put(intervals.get(i));
+                    change.put("listening", batch);
+                }
+                try {
+                    response = upload.send(item, change);
+                } catch (ServerClient.ResponseException failure) {
+                    // The API can return 502 for a missing LibraryItem. Leave its
+                    // checkpoint pending and let other books sync on this pass.
+                    if (failure.status == 403 || failure.status == 404
+                            || failure.status == 410 || failure.status == 502) continue pendingItems;
+                    throw failure;
+                }
+                if (!response.optBoolean("ok")) break;
+                offset += 256;
+            } while (offset < count);
+            if (!response.optBoolean("ok")) continue;
+            synchronized (progress) {
+                if (!event.equals(progress.getString(key, null))) continue;
+                SharedPreferences.Editor update = progress.edit().remove(key);
+                JSONObject winning = response.optJSONObject("position");
+                if (winning != null) {
+                    JSONObject position = new JSONObject(event)
+                            .put("currentTime", winning.getDouble("currentTime"))
+                            .put("changedAt", response.optLong("changedAt", winning.getLong("lastUpdate")))
+                            .put("isFinished", winning.getBoolean("isFinished"));
+                    position.remove("listening");
+                    position.remove("timeListened");
+                    update.putString("position:" + item, position.toString());
+                }
+                update.commit();
+            }
+        }
     }
 
     JSONObject request(String method, String path, JSONObject body) throws Exception {
@@ -53,44 +145,38 @@ final class ListenerLibrary {
         return new File(itemDir(item), index + ".audio");
     }
 
-    static boolean matchesDownload(String item, JSONObject session, JSONObject saved, IntToLongFunction trackSize) {
-        if (saved == null || !item.equals(session.optString("libraryItemId"))
-                || !item.equals(saved.optString("libraryItemId"))
-                || session.optDouble("duration") != saved.optDouble("duration")
-                || !session.optString("audioRevision").equals(saved.optString("audioRevision"))) return false;
-        JSONArray tracks = session.optJSONArray("tracks"), local = saved.optJSONArray("tracks");
-        if (tracks == null || local == null || tracks.length() == 0 || tracks.length() != local.length()) return false;
-        for (int i = 0; i < tracks.length(); i++) {
-            JSONObject expected = tracks.optJSONObject(i), stored = local.optJSONObject(i);
-            long bytes = trackSize.applyAsLong(i);
-            if (expected == null || stored == null || bytes <= 0 || bytes != stored.optLong("sizeBytes", bytes)
-                    || bytes != expected.optLong("sizeBytes", bytes) || expected.optString("ino").isEmpty()
-                    || !expected.optString("ino").equals(stored.optString("ino"))
-                    || expected.optDouble("duration") != stored.optDouble("duration")
-                    || expected.optDouble("startOffset") != stored.optDouble("startOffset")) return false;
-        }
-        return true;
-    }
-
-    boolean canPlayDownload(String item, JSONObject session, JSONObject saved) {
-        return matchesDownload(item, session, saved, index -> track(item, index).length());
-    }
-
-    TrackSource stream(String item, JSONObject session, int index) throws JSONException {
+    TrackSource stream(PlaybackRecording recording, JSONObject session, int index) throws org.json.JSONException {
         String path = session.getJSONArray("tracks").getJSONObject(index).getString("streamUrl");
-        return new TrackSource(range -> client.open("GET", path, null, listener, range, generation), () -> {
-            try {
-                return canPlayDownload(item, session, localSession(item)) ? track(item, index) : null;
-            } catch (Exception invalidDownload) {
-                return null;
-            }
-        });
+        return new TrackSource(range -> client.open("GET", path, null, listener, range, generation),
+                () -> canPlayDownload(recording, session) ? track(recording.item(), index) : null);
     }
 
     JSONObject localSession(String item) throws Exception {
         AtomicFile manifest = new AtomicFile(new File(itemDir(item), "session.json"));
         if (!manifest.getBaseFile().exists()) return null;
         return new JSONObject(new String(manifest.readFully(), StandardCharsets.UTF_8));
+    }
+
+    boolean canPlayDownload(PlaybackRecording recording, JSONObject session) {
+        String sessionId = session.optString("sessionId");
+        try {
+            String item = recording.item();
+            JSONObject saved = localSession(item);
+            if (saved == null || !recording.useDownload(sessionId, PlaybackRecording.from(saved))) return false;
+            JSONArray local = saved.getJSONArray("tracks");
+            JSONArray incoming = session.getJSONArray("tracks");
+            for (int index = 0; index < local.length(); index++) {
+                JSONObject stored = local.getJSONObject(index);
+                JSONObject expected = incoming.getJSONObject(index);
+                long bytes = track(item, index).length();
+                if (bytes <= 0 || bytes != stored.optLong("sizeBytes", bytes) || bytes != expected.optLong("sizeBytes", bytes)
+                        || !stored.getString("ino").equals(expected.getString("ino"))
+                        || stored.getDouble("startOffset") != expected.getDouble("startOffset")) return false;
+            }
+            return true;
+        } catch (Exception invalidDownload) {
+            return false;
+        }
     }
 
     Bitmap artwork(String item, String path, boolean connected) {

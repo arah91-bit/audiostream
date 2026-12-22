@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { AbsClient, AbsUserProgress } from '../clients/abs.js';
+import type { ListenerLibrary, AbsUserProgress } from '../clients/abs.js';
 import type { SessionPayload } from '../lib/cookie.js';
 
 type PositionChange = Partial<Pick<AbsUserProgress, 'currentTime' | 'isFinished'>>;
@@ -12,10 +12,8 @@ interface PlaybackIntent {
   completedAt?: number;
 }
 
-export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync) {
-  const read = db.prepare(
-    'SELECT changed_at, upstream_version FROM playback_changes WHERE user_id = ? AND item_id = ?'
-  );
+export function makePlaybackProgressReconciler(abs: ListenerLibrary, db: DatabaseSync) {
+
   const save = db.prepare(`
     INSERT INTO playback_changes (user_id, item_id, changed_at, upstream_version)
     VALUES (?, ?, ?, ?)
@@ -38,8 +36,7 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
     libraryItemId: string,
     changedAt: number,
     expected: PositionChange,
-    write: () => Promise<void>,
-    stillCurrent?: () => boolean
+    write: () => Promise<void>
   ) {
     const { absToken, user } = session;
     const key = JSON.stringify([user.id, libraryItemId]);
@@ -49,25 +46,19 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
       if (typeof unfinished?.intent === 'string') {
         const intent: PlaybackIntent = JSON.parse(unfinished.intent);
         if (position && matchesChange(position, intent) && matchesReceipt(position, intent)) {
-          save.run(user.id, libraryItemId, intent.changedAt, playbackPositionVersion(position));
+          save.run(user.id, libraryItemId, intent.changedAt, version(position));
         }
         removeIntent.run(user.id, libraryItemId);
       }
-      const previous = read.get(user.id, libraryItemId);
       // ABS can timestamp writes on receipt. Use the listening timestamp while
       // the upstream version still matches our accepted change.
-      const previousAt = position && previous?.upstream_version === playbackPositionVersion(position)
-        ? Number(previous.changed_at)
-        : position?.lastUpdate ?? 0;
+      const previousAt = playbackChangedAt(db, user.id, libraryItemId, position);
       if (position && changedAt <= previousAt) {
         return { applied: false, position, changedAt: previousAt };
       }
-      // The source can change while queued or while reading the upstream
-      // position. Cancel before recording an intent for a write we won't send.
-      if (stillCurrent && !stillCurrent()) throw new Error('Playback source changed');
       const intent: PlaybackIntent = {
         changedAt,
-        before: position ? playbackPositionVersion(position) : null,
+        before: position ? version(position) : null,
         expected: { currentTime: expected.currentTime, isFinished: expected.isFinished },
         sentAt: Date.now(),
       };
@@ -81,7 +72,7 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
       const updated = await abs.getItemProgress(absToken, libraryItemId);
       if (!updated) throw new Error('Audiobookshelf did not return the updated position');
       const accepted = matchesChange(updated, intent) && matchesReceipt(updated, intent);
-      if (accepted) save.run(user.id, libraryItemId, changedAt, playbackPositionVersion(updated));
+      if (accepted) save.run(user.id, libraryItemId, changedAt, version(updated));
       removeIntent.run(user.id, libraryItemId);
       return { applied: accepted, position: updated, changedAt: accepted ? changedAt : updated.lastUpdate };
     });
@@ -94,12 +85,19 @@ export function makePlaybackProgressReconciler(abs: AbsClient, db: DatabaseSync)
   };
 }
 
-export function playbackPositionVersion(position: AbsUserProgress) {
+export function playbackChangedAt(db: DatabaseSync, user: string, item: string, position: AbsUserProgress | null) {
+  if (!position) return 0;
+  const previous = db.prepare('SELECT changed_at, upstream_version FROM playback_changes WHERE user_id = ? AND item_id = ?')
+    .get(user, item);
+  return previous?.upstream_version === version(position) ? Number(previous.changed_at) : position.lastUpdate;
+}
+
+function version(position: AbsUserProgress) {
   return JSON.stringify([position.lastUpdate, position.currentTime, position.isFinished]);
 }
 
 function matchesChange(position: AbsUserProgress, intent: PlaybackIntent): boolean {
-  return playbackPositionVersion(position) !== intent.before &&
+  return version(position) !== intent.before &&
     (intent.expected.currentTime === undefined || position.currentTime === intent.expected.currentTime) &&
     (intent.expected.isFinished === undefined || position.isFinished === intent.expected.isFinished);
 }

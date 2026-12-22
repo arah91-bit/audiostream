@@ -28,14 +28,6 @@ function modelSetting(name: string, defaultValue: string): ConfigurationSetting 
 
 export const passageSyncSettings: ConfigurationSetting[] = [
   {
-    name: 'webReaderEnabled',
-    defaultValue: 'true',
-    parse(value) {
-      if (value !== 'true' && value !== 'false') throw new Error('Choose whether to show the web reader.');
-      return value;
-    },
-  },
-  {
     name: 'passageSyncMode',
     defaultValue: 'coarse',
     parse(value) {

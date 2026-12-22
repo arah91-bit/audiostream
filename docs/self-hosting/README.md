@@ -1,5 +1,7 @@
 # Self-host AudioStream with Docker
 
+This guide covers the [Audiobookshelf build](../../audiobookshelf/). To use a local audiobook folder with the new web and Android listener, follow [Start AudioStream](../../README.md#start-audiostream).
+
 Set up the published **AudioStream Web v0.3.1**, sign in, and play a book from your library. The screenshots show a clean installation connected to test services.
 
 - [Install and play your first book](#install-and-play-your-first-book)

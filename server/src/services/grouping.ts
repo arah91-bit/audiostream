@@ -21,54 +21,8 @@ export function normalizeKey(text: string): string {
     .toLowerCase()
     .normalize('NFKD')
     .replace(/([a-z])[\u0300-\u036f]+/g, '$1')
-    .replace(/[^\p{L}\p{N}\p{M}]+/gu, '')
-    .normalize('NFC');
-}
-
-export function catalogBookId(title: string, primaryAuthor: string): string {
-  return `${normalizeKey(primaryAuthor)}::${normalizeKey(title)}`;
-}
-
-export function editionId(asin?: string | null, libraryItemId?: string | null): string | undefined {
-  const normalizedAsin = asin?.trim().toUpperCase();
-  if (normalizedAsin) return `edition::asin::${normalizedAsin}`;
-  if (libraryItemId) return `edition::abs::${libraryItemId}`;
-}
-
-export function withEditionIds(book: CatalogBook): CatalogBook {
-  const addId = (edition: Edition): Edition => {
-    if (!edition || edition.id) return edition;
-    const asin = book.id.startsWith('abs::') ? null : edition.asins?.[0];
-    const id = editionId(asin, edition.libraryItemId);
-    return id ? { ...edition, id } : edition;
-  };
-
-  return {
-    ...book,
-    defaultEdition: addId(book.defaultEdition),
-    editions: book.editions.map(addId),
-  };
-}
-
-function legacyNormalizeKey(text: string): string {
-  return text.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
-}
-
-export function upgradeCatalogBookId(book: CatalogBook): CatalogBook {
-  const author = book.authors?.[0];
-  if (typeof book.title !== 'string' || (author !== undefined && typeof author !== 'string')) {
-    return book;
-  }
-  const legacyAuthor = legacyNormalizeKey(author ?? '');
-  // The catalog stores the title after stripping release noise, unless stripping
-  // left it empty. Keep IDs that originated elsewhere (e.g. abs:: and grab::).
-  const title = book.id === `${legacyAuthor}::${legacyNormalizeKey(book.title)}`
-    ? book.title
-    : stripReleaseNoise(book.title);
-  if (book.id !== `${legacyAuthor}::${legacyNormalizeKey(title)}`) return book;
-
-  const id = catalogBookId(title, author ?? '');
-  return id === book.id ? book : { ...book, id };
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, '');
 }
 
 export function extractPartInfo(title: string): {
@@ -130,15 +84,21 @@ export interface AbsMatchCandidate {
   asin?: string | null;
 }
 
-export function libraryMatch(absMatches: AbsMatchCandidate[]) {
-  const absByKey = new Map<string, string>();
+export function groupCatalogBooks(
+  spokarrBooks: SpokarrBook[],
+  absMatches: AbsMatchCandidate[] = []
+): CatalogBook[] {
+  const absByKey = new Map<string, Map<string, AbsMatchCandidate>>();
   const absByAsin = new Map<string, string>();
   for (const item of absMatches) {
     const part = extractPartInfo(item.title);
-    const groupKey = catalogBookId(stripReleaseNoise(item.title), item.authorName);
-    const key = partMatchKey(groupKey, part);
-    if (!absByKey.has(key)) {
-      absByKey.set(key, item.id);
+    const author = normalizeKey(item.authorName);
+    const title = normalizeKey(stripReleaseNoise(item.title));
+    if (author && title) {
+      const key = partMatchKey(`${author}::${title}`, part);
+      const candidates = absByKey.get(key) ?? new Map<string, AbsMatchCandidate>();
+      candidates.set(item.id, item);
+      absByKey.set(key, candidates);
     }
     const asin = item.asin?.trim().toUpperCase();
     if (asin && !absByAsin.has(asin)) {
@@ -146,20 +106,11 @@ export function libraryMatch(absMatches: AbsMatchCandidate[]) {
     }
   }
 
-  return (asin: string, groupKey: string, part: ReturnType<typeof extractPartInfo>) =>
-    absByAsin.get(asin.trim().toUpperCase()) ?? absByKey.get(partMatchKey(groupKey, part)) ?? null;
-}
-
-export function groupCatalogBooks(
-  spokarrBooks: SpokarrBook[],
-  absMatches: AbsMatchCandidate[] = []
-): CatalogBook[] {
-  const match = libraryMatch(absMatches);
   const bookGroups = new Map<string, SpokarrBook[]>();
   for (const b of spokarrBooks) {
-    const baseTitle = stripReleaseNoise(b.title);
-    const primaryAuthor = b.authors?.[0] ?? '';
-    const key = catalogBookId(baseTitle, primaryAuthor);
+    const title = normalizeKey(stripReleaseNoise(b.title));
+    const author = normalizeKey(b.authors?.[0] ?? '');
+    const key = title && author ? `${author}::${title}` : `asin::${b.asin}`;
     const list = bookGroups.get(key) ?? [];
     list.push(b);
     bookGroups.set(key, list);
@@ -175,7 +126,7 @@ export function groupCatalogBooks(
       const part = extractPartInfo(item.title);
       const bucketKey =
         isGA && part
-          ? `ga-split::${part.totalParts}::${normalizeKey(item.publisher ?? 'ga')}::${item.region?.toLowerCase() ?? 'us'}`
+          ? `ga-split::${part.totalParts}::${normalizeKey(item.publisher ?? 'ga')}`
           : `single::${item.asin}`;
       const bucket = editionBuckets.get(bucketKey) ?? [];
       bucket.push(item);
@@ -197,24 +148,25 @@ export function groupCatalogBooks(
 
       const absIdFromSpokarr =
         first.status?.state === 'available' ? first.status.absId : null;
-      // Multipart catalog status can refer to a separate import of just one part.
-      const absId = isMultipart ? null :
+      const candidates = absByKey.get(partMatchKey(groupKey, part));
+      // Title and author can identify a work. Infer a recording only when
+      // both sides have a single candidate and no conflicting ASIN.
+      const fallback = editionBuckets.size === 1 && candidates?.size === 1
+        ? candidates.values().next().value
+        : undefined;
+      const absId =
         absIdFromSpokarr ??
-        match(first.asin, groupKey, part);
+        absByAsin.get(first.asin.trim().toUpperCase()) ??
+        (fallback && !fallback.asin?.trim() ? fallback.id : null) ??
+        null;
 
-      const orderedParts = isMultipart
-        ? parts.filter((entry, index) =>
-            index === 0 || extractPartInfo(entry.title)?.partNumber !== extractPartInfo(parts[index - 1].title)?.partNumber)
-        : parts;
-
-      const totalMinutes = orderedParts.reduce(
+      const totalMinutes = parts.reduce(
         (sum, p) => sum + (p.minutes ?? 0),
         0
       );
 
       editions.push({
-        id: editionId(first.asin),
-        asins: orderedParts.map((p) => p.asin),
+        asins: parts.map((p) => p.asin),
         primaryAsin: first.asin,
         title: stripReleaseNoise(first.title) || first.title,
         narrators: first.narrators ?? [],
@@ -222,21 +174,18 @@ export function groupCatalogBooks(
         isUnabridged: first.abridged !== true,
         isUsaRegion: isUsaBook(first),
         releaseDate: first.release ?? null,
-        bitrateKbps: first.bitrateKbps ?? null,
-        audioFormat: first.audioFormat ?? null,
-        ...(isMultipart ? { partNumbers: orderedParts.map((entry) => extractPartInfo(entry.title)!.partNumber) } : {}),
         minutes: totalMinutes > 0 ? totalMinutes : null,
         partCount: isMultipart ? part.totalParts : parts.length,
         coverUrl: first.cover ?? first.coverSmall ?? null,
         publisher: first.publisher?.trim() || null,
+        ...(first.language?.trim() ? { language: first.language.trim() } : {}),
         libraryItemId: absId,
       });
     }
 
     if (editions.length === 0) continue;
 
-    editions.sort((a, b) =>
-      Number(a.asins.length < a.partCount) - Number(b.asins.length < b.partCount) || compareEditions(a, b));
+    editions.sort(compareEditions);
     const defaultEdition = editions[0];
     const rep = rawItems[0];
     const matchedLibraryId =

@@ -12,6 +12,7 @@ interface ShelfStripProps {
 export function ShelfStrip({ title, heading, categories, children }: ShelfStripProps) {
   const track = useRef<HTMLDivElement>(null);
   const id = useId();
+  const [showAll, setShowAll] = useState(false);
   const [edges, setEdges] = useState({ before: false, after: false });
 
   useEffect(() => {
@@ -47,20 +48,22 @@ export function ShelfStrip({ title, heading, categories, children }: ShelfStripP
     <>
       <div className="shelf-heading">
         <div className="min-w-0">{heading}</div>
-        {(edges.before || edges.after) && (
+        {(edges.before || edges.after || showAll) && (
           <div className="flex gap-1 shrink-0">
-            <button type="button" aria-label={`Scroll ${title} left`} aria-controls={id}
+            {!categories && <button type="button" className="shelf-expand" aria-controls={id} aria-expanded={showAll}
+              aria-label={(showAll ? 'Collapse ' : 'See all ') + title} onClick={() => setShowAll(!showAll)}>{showAll ? 'Less' : 'See all'}</button>}
+            {!showAll && <><button type="button" aria-label={`Scroll ${title} left`} aria-controls={id}
               aria-disabled={!edges.before} onClick={() => edges.before && scroll(-1)}>
               <ChevronLeft aria-hidden="true" size={20} />
             </button>
             <button type="button" aria-label={`Scroll ${title} right`} aria-controls={id}
               aria-disabled={!edges.after} onClick={() => edges.after && scroll(1)}>
               <ChevronRight aria-hidden="true" size={20} />
-            </button>
+            </button></>}
           </div>
         )}
       </div>
-      <div id={id} ref={track} className="overflow-x-auto no-scrollbar"
+      <div id={id} data-all={showAll} ref={track} className="overflow-x-auto no-scrollbar"
         role={categories ? 'group' : undefined} aria-label={categories ? 'Browse categories' : undefined}>
         <div className={`flex w-max p-1 ${categories ? 'gap-2' : 'gap-3.5'}`}>{children}</div>
       </div>

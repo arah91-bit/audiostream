@@ -31,7 +31,7 @@ async function sendPushbulletAlert(
 }
 
 export class PushbulletAlerts {
-  private readonly inFlight = new Map<string | symbol, Promise<boolean>>();
+  private readonly inFlight = new Map<string | symbol, Promise<void>>();
 
   constructor(
     private readonly apiKey: () => string,
@@ -46,9 +46,9 @@ export class PushbulletAlerts {
     await Promise.all(this.inFlight.values());
   }
 
-  async send(title: string, body: string, deliveryKey?: string): Promise<boolean> {
+  async send(title: string, body: string, deliveryKey?: string): Promise<void> {
     const apiKey = this.apiKey();
-    if (!apiKey) return false;
+    if (!apiKey) return;
 
     const key = deliveryKey ?? Symbol();
     const inFlight = this.inFlight.get(key);
@@ -66,7 +66,7 @@ export class PushbulletAlerts {
     title: string,
     body: string,
     deliveryKey?: string
-  ): Promise<boolean> {
+  ): Promise<void> {
     try {
       if (
         deliveryKey &&
@@ -74,7 +74,7 @@ export class PushbulletAlerts {
           'SELECT 1 FROM delivered_grab_failure_alerts WHERE delivery_key = ?'
         ).get(deliveryKey)
       ) {
-        return true;
+        return;
       }
 
       const delivered = await sendPushbulletAlert(apiKey, title, body);
@@ -83,10 +83,8 @@ export class PushbulletAlerts {
           'INSERT OR IGNORE INTO delivered_grab_failure_alerts (delivery_key) VALUES (?)'
         ).run(deliveryKey);
       }
-      return delivered;
     } catch (err) {
       console.warn('Could not track Pushbullet alert delivery:', err);
-      return false;
     }
   }
 }

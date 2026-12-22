@@ -1,12 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, statSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { OwnerAccess } from '../lib/owner-access.js';
 import { buildApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { SESSION_COOKIE_NAME, sealSession } from '../lib/cookie.js';
@@ -42,25 +41,6 @@ function claim(code: string) {
 function session(headers: Record<string, string>) {
   return app.inject({ url: '/api/owner/session', headers });
 }
-
-it('renews the private first-run code until claimed and preserves owner access across restarts', async () => {
-  const path = join(directory, 'first-run-code.txt');
-  const owner = new OwnerAccess(config.dbPath);
-  try {
-    owner.prepareFirstRunFile(path);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    const first = readFileSync(path, 'utf8').trim();
-    owner.prepareFirstRunFile(path);
-    expect((await claim(first)).statusCode).toBe(401);
-    const result = await claim(readFileSync(path, 'utf8').trim());
-    expect(result.statusCode).toBe(204);
-    owner.prepareFirstRunFile(path);
-    expect(existsSync(path)).toBe(false);
-    expect(owner.hasAccess(result.cookies[0]?.value)).toBe(true);
-  } finally {
-    owner.close();
-  }
-});
 
 it('claims access once through the browser using a host-issued code', async () => {
   expect((await session({})).statusCode).toBe(401);
@@ -329,7 +309,7 @@ it('verifies the owner-selected audiobook library and keeps listener playback an
   expect(fetch).toHaveBeenCalledTimes(before);
 }, 10_000);
 
-it('enables the player with a verified library before optional imports are configured', async () => {
+it('requires both individually verified dependencies for initial setup readiness', async () => {
   const headers = { authorization: 'Bearer ' + host('establish') };
   const url = '/api/owner/configuration';
   const patch = (payload: Record<string, string>) => app.inject({ method: 'PATCH', url, headers, payload });
@@ -350,7 +330,7 @@ it('enables the player with a verified library before optional imports are confi
     connections: { audiobookshelf: { status: 'unconfigured' }, spokarr: { status: 'unconfigured' } },
   });
   expect((await patch({ absUrl: 'http://books.test', absLibraryId: 'audiobooks', absApiKey: 'check-key' })).json())
-    .toMatchObject({ ready: true, connections: { audiobookshelf: { status: 'connected' } } });
+    .toMatchObject({ ready: false, connections: { audiobookshelf: { status: 'connected' } } });
   expect((await patch({ spokarrUrl: 'http://spokarr.test', spokarrAdminUser: 'service', spokarrAdminPass: 'password' })).json())
     .toMatchObject({ ready: true, connections: { spokarr: { status: 'connected' } } });
 });
@@ -546,37 +526,57 @@ it('reports both connection checks for a rejected file candidate without activat
   });
 });
 
-it('verifies local SABnzbd with its API key and keeps the key out of the owner response', async () => {
-  const headers = { authorization: 'Bearer ' + host('establish') };
-  const sabnzbdApiKey = 'private-sab-api-key';
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const url = new URL(String(input));
-    expect(url.origin + url.pathname).toBe('http://sabnzbd.test/local/api');
-    expect(url.searchParams.get('mode')).toBe('queue');
-    expect(url.searchParams.get('apikey')).toBe(sabnzbdApiKey);
-    expect(init?.redirect).toBe('error');
-    return Response.json({ queue: { slots: [] } });
+it('keeps passage sync optional and verifies local models before saving owner settings', async () => {
+  const url = '/api/owner/configuration';
+  const authorization = `Bearer ${host('establish')}`;
+  const headers = { authorization };
+  const update = (payload: Record<string, string>) => app.inject({ method: 'PATCH', url, headers, payload });
+
+  expect((await app.inject({ method: 'PATCH', url, payload: { passageSyncMode: 'fine' } })).statusCode).toBe(401);
+  const before = (await app.inject({ url, headers })).json();
+  expect(before.settings.passageSyncMode).toBe('coarse');
+  expect(before.connections.speech.status).toBe('unconfigured');
+  expect(before.connections.ollama.status).toBe('unconfigured');
+
+  const fetchModels = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    switch (String(input)) {
+      case 'http://ollama.test:11434/api/tags':
+        return Response.json({ models: [{ name: 'qwen3:4b-instruct' }] });
+      case 'http://speaches.test:8000/v1/models':
+        return Response.json({ data: [{ id: 'Systran/faster-whisper-small' }] });
+      case 'http://voice.test:8001/health':
+        return Response.json({ ok: true, model: 'small' });
+      default:
+        throw new Error('Unexpected fetch');
+    }
   });
-  const result = await app.inject({
-    method: 'PATCH', url: '/api/owner/configuration', headers,
-    payload: { sabnzbdUrl: 'http://sabnzbd.test/local', sabnzbdApiKey },
+
+  const result = await update({
+    passageSyncMode: 'fine',
+    speechUrl: 'http://speaches.test:8000/',
+    ollamaUrl: 'http://ollama.test:11434',
   });
   expect(result.statusCode).toBe(200);
-  expect(result.json()).toMatchObject({
-    connections: { sabnzbd: { status: 'connected' } },
-    secretsConfigured: { sabnzbdApiKey: true },
+  expect(result.json().connections).toMatchObject({
+    speech: { status: 'connected' },
+    ollama: { status: 'connected' },
   });
-  expect(result.body).not.toContain(sabnzbdApiKey);
-});
+  expect(result.json().ready).toBe(before.ready);
+  expect(JSON.parse(readFileSync(join(directory, 'config.json'), 'utf8'))).toMatchObject({
+    passageSyncMode: 'fine', speechUrl: 'http://speaches.test:8000', ollamaUrl: 'http://ollama.test:11434',
+  });
 
-it('rejects a TorBox endpoint configured as SABnzbd before sending any credentials', async () => {
-  const headers = { authorization: 'Bearer ' + host('establish') };
-  const upstream = vi.spyOn(globalThis, 'fetch');
-  const result = await app.inject({
-    method: 'PATCH', url: '/api/owner/configuration', headers,
-    payload: { sabnzbdUrl: 'https://api.torbox.app.', sabnzbdApiKey: 'private-sab-api-key' },
+  const missingModel = await update({ ollamaModel: 'missing-model' });
+  expect(missingModel.statusCode).toBe(400);
+  expect(missingModel.json().diagnostic.setting).toBe('ollamaModel');
+  expect((await app.inject({ url, headers })).json().settings.ollamaModel).toBe('qwen3:4b-instruct');
+
+  expect((await update({ speechProvider: 'pilot-voice', speechUrl: 'http://voice.test:8001' })).json().connections.speech.status).toBe('connected');
+  const checks = fetchModels.mock.calls.length;
+  const disconnected = (await update({ passageSyncMode: 'coarse', speechUrl: '', ollamaUrl: '' })).json();
+  expect(disconnected.connections).toMatchObject({
+    speech: { status: 'unconfigured' },
+    ollama: { status: 'unconfigured' },
   });
-  expect(result.statusCode).toBe(400);
-  expect(result.body).not.toContain('private-sab-api-key');
-  expect(upstream).not.toHaveBeenCalled();
+  expect(fetchModels).toHaveBeenCalledTimes(checks);
 });

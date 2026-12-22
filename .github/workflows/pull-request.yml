@@ -8,7 +8,13 @@ permissions:
 
 jobs:
   application:
-    name: Server and web
+    name: Server and web (${{ matrix.project }})
+    strategy:
+      matrix:
+        project: ['.', 'audiobookshelf']
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -17,6 +23,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+          cache-dependency-path: ${{ matrix.project }}/package-lock.json
       - name: Install audio import test dependencies
         run: |
           sudo apt-get update
@@ -34,7 +41,13 @@ jobs:
         run: test -z "$(git ls-files '*.tsbuildinfo')"
 
   android:
-    name: Android
+    name: Android (${{ matrix.project }})
+    strategy:
+      matrix:
+        project: ['.', 'audiobookshelf']
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -43,6 +56,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+          cache-dependency-path: ${{ matrix.project }}/package-lock.json
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -53,5 +67,5 @@ jobs:
             "platforms;android-36" "build-tools;35.0.0"
       - run: npm ci
       - name: Run Android unit tests and assemble the debug APK
-        working-directory: android
+        working-directory: ${{ matrix.project }}/android
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug

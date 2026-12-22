@@ -1,27 +1,24 @@
-import { PersonalRating } from './PersonalRating';
+import { Cover } from './Cover';
 import { CheckCircle2, Star } from 'lucide-react';
 import type { CatalogBook } from '@audiostream/shared';
 import { formatDuration } from '../api';
-import { CatalogAttribution } from './CatalogAttribution';
 
 interface CatalogCardProps {
   book: CatalogBook;
-  onClick: React.MouseEventHandler<HTMLButtonElement>;
+  onClick: () => void;
   onSelectAuthor?: (author: string) => void;
   onSelectSeries?: (seriesTitle: string) => void;
-  personalRating?: number | null;
 }
 
 /**
- * Universal catalog book card displaying cover art, subtle green inLibrary checkmark,
- * GraphicAudio badge, personal star rating, and interactive author/series links.
+ * Universal catalog book card displaying cover art, an in-library checkmark,
+ * GraphicAudio badge, and interactive author/series links.
  */
 export function CatalogCard({
   book,
   onClick,
   onSelectAuthor,
   onSelectSeries,
-  personalRating = null,
 }: CatalogCardProps) {
   const primaryAuthor = book.authors[0];
   const primarySeries = book.series[0];
@@ -33,10 +30,9 @@ export function CatalogCard({
         onClick={onClick}
         className="w-full text-left cursor-pointer"
       >
-        <div className="relative aspect-square rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-          <img
-            src={book.coverUrl ?? '/icon.svg'}
-            alt=""
+        <div className="relative shelf-cover">
+          <Cover
+            src={book.coverUrl}
             loading="lazy"
             className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
           />
@@ -44,23 +40,23 @@ export function CatalogCard({
             <span
               aria-label="In library"
               title="In library"
-              className="absolute top-2 right-2 w-6 h-6 rounded-full bg-emerald-950/90 border border-emerald-500/50 text-emerald-400 flex items-center justify-center shadow-sm backdrop-blur"
+              className="cover-status library top-2 right-2 size-6 rounded-full"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
             </span>
           )}
           {book.progress?.isFinished && (
-            <span className="absolute top-2 left-2 rounded-full bg-sky-950/90 border border-sky-400/40 px-2 py-0.5 text-[10px] font-semibold text-sky-200 backdrop-blur">
+            <span className="cover-status top-2 left-2 rounded-full px-2 py-0.5">
               Finished
             </span>
           )}
           {book.defaultEdition.isGraphicAudio && (
-            <span className="absolute bottom-2 left-2 rounded-md bg-purple-950/90 border border-purple-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-purple-200 backdrop-blur">
-              GA
+            <span className="cover-status bottom-2 left-2 rounded-md px-1.5 py-0.5">
+              Dramatized
             </span>
           )}
         </div>
-        <p className="text-sm font-semibold text-[var(--text-primary)] mt-2 truncate">
+        <p className="book-title mt-2.5 line-clamp-2 [overflow-wrap:anywhere]">
           {book.title}
         </p>
       </button>
@@ -93,17 +89,12 @@ export function CatalogCard({
           {primarySeries.seq ? ` #${primarySeries.seq}` : ''}
         </button>
       )}
-      <CatalogAttribution editions={[book.defaultEdition, ...book.editions]} />
-      {(personalRating != null || book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
-        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5 flex-wrap">
-          <PersonalRating rating={personalRating} />
-          {personalRating != null && (book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
-            <span aria-hidden="true">·</span>
-          )}
+      {(book.rating != null || (book.defaultEdition.minutes ?? 0) > 0) && (
+        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5">
           {book.rating != null && (
             <span className="inline-flex items-center gap-0.5">
               <Star
-                className="w-3 h-3 fill-amber-400 text-amber-400"
+                className="w-3 h-3 fill-current text-[var(--accent)]"
                 aria-hidden="true"
               />
               <span>{book.rating}</span>

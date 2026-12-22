@@ -4,8 +4,8 @@
   "description": "Unified on-demand audiobook streaming",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#090b10",
-  "theme_color": "#090b10",
+  "background_color": "#0b1b25",
+  "theme_color": "#0b1b25",
   "icons": [
     {
       "src": "/icon.svg",

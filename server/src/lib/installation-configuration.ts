@@ -8,6 +8,20 @@ export { ConfigurationError };
 type Values = Record<string, string>;
 const CONNECTION_CHECK_INTERVAL_MS = 5000;
 
+// Keep known provider settings from the Audiobookshelf installation in their
+// original files for rollback. They are never active or writable via the API.
+const preservedFields = new Map<string, ConfigurationFile>([
+  ['audiobookDbAgreementConfirmed', 'config.json'],
+  ['audiobookDbContact', 'config.json'],
+  ['hardcoverEnabled', 'config.json'],
+  ['audnexusEnabled', 'config.json'],
+  ['librivoxEnabled', 'config.json'],
+  ['torboxApiKey', 'secrets.json'],
+  ['audiobookDbApiKey', 'secrets.json'],
+  ['hardcoverToken', 'secrets.json'],
+  ['googleBooksApiKey', 'secrets.json'],
+]);
+
 export interface InstallationConnection {
   optional?: boolean;
   preserveIncomplete?: (active: Readonly<Values>, importedAbsUrl: string | undefined) => boolean;
@@ -134,6 +148,10 @@ export class InstallationConfiguration {
     }
     return Object.fromEntries(Object.entries(input).map(([name, value]) => {
       const setting = this.settings.get(name);
+      const originalFile = preservedFields.get(name);
+      if (!setting && path && originalFile && (!file || file === originalFile) && typeof value === 'string') {
+        return [name, value];
+      }
       if (!setting || (file && fileFor(setting) !== file)) {
         throw new ConfigurationError(path ?? this.filename(file ?? 'config.json'), name, 'This setting does not belong in this file.');
       }
@@ -156,7 +174,18 @@ export class InstallationConfiguration {
   }
 
   private valuesFor(file: ConfigurationFile, values: Values): Values {
-    return Object.fromEntries(Object.entries(values).filter(([name]) => fileFor(this.settings.get(name)!) === file));
+    return Object.fromEntries(Object.entries(values).filter(([name]) => {
+      const setting = this.settings.get(name);
+      return (setting ? fileFor(setting) : preservedFields.get(name)) === file;
+    }));
+  }
+
+  private activeSettings(values: Values): Values {
+    const settings = { ...this.defaults };
+    for (const [name, value] of Object.entries(values)) {
+      if (this.settings.has(name)) settings[name] = value;
+    }
+    return settings;
   }
 
   private restoreCheckpoint(documents: InstallationDocuments, initialSettings: Readonly<Values>): void {
@@ -222,7 +251,7 @@ export class InstallationConfiguration {
     const previous = this.active;
     const restartBefore = this.restartRequired();
     this.persisted = persisted;
-    this.active = { ...this.defaults, ...persisted };
+    this.active = this.activeSettings(persisted);
     if ([...this.settings.keys()].some((name) => previous[name] !== this.active[name])) {
       for (const subscriber of this.subscribers) subscriber(this.active);
       const restartAfter = this.restartRequired();
@@ -265,7 +294,7 @@ export class InstallationConfiguration {
   }
 
   private async checkCandidate(candidate: Values): Promise<InstallationConnection[]> {
-    const settings = { ...this.defaults, ...candidate };
+    const settings = this.activeSettings(candidate);
     this.validate(settings);
     for (const connection of this.connections) {
       const changed = connection.fields.some((field) => settings[field] !== this.active[field]);

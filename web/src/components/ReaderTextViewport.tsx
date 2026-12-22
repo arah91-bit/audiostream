@@ -1,5 +1,5 @@
 import { Fragment, memo, useLayoutEffect, useRef, type RefObject } from 'react';
-import type { passageSections } from '@audiostream/shared';
+import type { PassageCue, passageSections } from '@audiostream/shared';
 import type { ReaderPreferences } from './readerPreferences';
 
 type Section = ReturnType<typeof passageSections>[number];
@@ -8,12 +8,13 @@ type TextProps = {
   sections: Section[];
   firstSection: number;
   bookId: string;
+  cue?: PassageCue;
   onLinkedPassage: (path: string, fragment: string) => void;
 };
 
 // Keep native, selectable runs of text. Only internal links and unusually long
 // paragraphs need multiple runs. A word per DOM node makes long books expensive.
-export const ReaderText = memo(function ReaderText({ sections, firstSection, bookId, onLinkedPassage }: TextProps) {
+export const ReaderText = memo(function ReaderText({ sections, firstSection, bookId, onLinkedPassage, cue }: TextProps) {
   return (
     <article className="reader-text">
       {sections.map((section, index) => {
@@ -44,8 +45,12 @@ export const ReaderText = memo(function ReaderText({ sections, firstSection, boo
               let from = 0;
               function appendText(to: number) {
                 while (from < to) {
-                  const end = Math.min(to, from + 100);
-                  content.push(<span key={from} data-start={start + from}>{words.slice(from, end).join(' ') + (end < words.length ? ' ' : '')}</span>);
+                  let end = Math.min(to, from + 100);
+                  const active = cue && start + from >= cue.word && start + from < cue.endWord;
+                  if (cue && start + from < cue.word) end = Math.min(end, cue.word - start);
+                  else if (active) end = Math.min(end, cue.endWord - start);
+                  const Run = active ? 'mark' : 'span';
+                  content.push(<Run key={from} data-start={start + from}>{words.slice(from, end).join(' ') + (end < words.length ? ' ' : '')}</Run>);
                   from = end;
                 }
               }

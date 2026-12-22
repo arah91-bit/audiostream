@@ -31,7 +31,7 @@ export function ConfirmDialog({ title, description, action, onCancel, onConfirm 
         <p className="break-words text-sm text-[var(--text-secondary)]" id={id + '-description'}>{description}</p>
         <div className="flex flex-wrap gap-3">
           <button type="button" data-cancel className="player-sheet-button grow" onClick={onCancel}>Cancel</button>
-          <button type="button" className="min-h-12 grow rounded-xl bg-red-700 px-3 text-sm font-semibold text-white" onClick={onConfirm}>{action}</button>
+          <button type="button" className="min-h-12 grow rounded-xl bg-[var(--danger-fill)] px-3 text-sm font-semibold text-white" onClick={onConfirm}>{action}</button>
         </div>
       </div>
     </dialog>

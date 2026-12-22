@@ -66,7 +66,7 @@ export async function checkAudio(
 }
 
 function companions(record: StoredOfflineDownloadRecord) {
-  return record.ebooks?.map(copy => copy.item) ?? [];
+  return record.ebook ? [record.ebook] : [];
 }
 
 export async function checkDownload(

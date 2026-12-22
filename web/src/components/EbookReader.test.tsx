@@ -1,3 +1,4 @@
+import { SyncedReader } from './SyncedReader';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { EbookImport } from '@audiostream/shared';
@@ -17,32 +18,6 @@ function openBook() {
     ],
   }));
 }
-
-it('offers available volumes from the same recording in order and describes missing volumes', async () => {
-  openBook();
-  const volume = (number: number, parentId = 'series', libraryItemId = 'audio') => ({
-    ...item,
-    book: { ...item.book, id: 'child-' + number, title: 'Book ' + number, libraryItemId },
-    volume: { number, total: 6, parentId, start: 100 * (number - 1), end: 100 * number },
-  });
-  const current = volume(4);
-  const first = volume(1);
-  const onSelect = vi.fn();
-  render(<EbookReader item={current} listenerId="reader" onHome={vi.fn()} onSelectVolume={onSelect}
-    volumes={[current, first, volume(2, 'unrelated'), volume(3, 'series', 'other-audio'),
-      { ...volume(5), status: 'failed' }, volume(6)]} />);
-  const select = screen.getByRole('combobox', { name: 'Volume' });
-  expect(select).toHaveValue('4');
-  expect(select).toHaveAccessibleDescription('3 of 6 available');
-  const options = within(select).getAllByRole('option');
-  expect(options.map(option => option.textContent)).toEqual([
-    'Volume 1 · Book 1', 'Volumes 2–3 unavailable', 'Volume 4 · Book 4', 'Volume 5 unavailable', 'Volume 6 · Book 6',
-  ]);
-  expect(options[1]).toBeDisabled();
-  expect(options[3]).toBeDisabled();
-  await userEvent.selectOptions(select, '1');
-  expect(onSelect).toHaveBeenCalledWith(first);
-});
 
 it('makes both sides of a chapter boundary readable in one scroll and resumes old chapter saves', async () => {
   openBook();
@@ -182,4 +157,84 @@ it('auto-scrolls at reading pace, pauses on a tap, and leaves the last lines cle
   expect(screen.queryByRole('button', { name: 'Exit fullscreen' })).toBeNull();
   fireEvent.click(text);
   expect(screen.getByRole('button', { name: 'Auto-scroll' })).toHaveAttribute('aria-pressed', 'false');
+});
+
+it.each([
+  { name: 'newer audio', audioAt: 21, expected: '16' },
+  { name: 'mirrored audio', audioAt: 20, expected: '3' },
+])('opens the correct passage for $name without reporting movement', async ({ audioAt, expected }) => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+    String(url).includes('/progress?') ? Response.json({
+      reading: { changedAt: 20, offset: 3, total: 20 },
+      audio: { offset: 700, total: 1000, changedAt: audioAt, lastUpdate: 90, itemId: 'audio',
+        chapter: { title: 'At sea', start: 600, end: 800 } },
+    }) : Response.json({ chapters: [
+      { title: 'Opening', paragraphs: ['Once the gardeners heard a bird sing.', 'A later paragraph in the opening.'] },
+      { title: 'At sea', paragraphs: ['A lantern marked the harbor entrance.'] },
+    ] }));
+  const pending = vi.fn();
+  render(<SyncedReader item={item} listenerId={'reader-' + audioAt} pending={pending} onHome={vi.fn()} />);
+  await screen.findByText(/gardeners/);
+  expect(screen.getByLabelText('Book text')).toHaveAttribute('data-word-position', expected);
+  expect(pending).not.toHaveBeenCalled();
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
+});
+
+it('follows aligned passages in the shared player without publishing programmatic reading changes', async () => {
+  openBook();
+  const user = userEvent.setup();
+  const onMove = vi.fn();
+  const play = vi.fn(async () => true);
+  const pause = vi.fn();
+  const alignment = {
+    revision: 'test-revision', audioRevision: 'recording', itemId: 'audio', duration: 60, words: 19,
+    cues: [
+      { word: 2, endWord: 4, start: 1, end: 2 },
+      { word: 13, endWord: 15, start: 2, end: 4 },
+    ],
+  };
+  const view = (seconds: number) => <EbookReader item={item} listenerId="following" onHome={vi.fn()}
+    initialAudio={{ offset: 1.25, total: 60, changedAt: 10 }} alignment={alignment} onMove={onMove}
+    readAlong={{ itemId:'audio', audioRevision:'recording', playing:true, seconds, play, pause }} />;
+  const root = render(view(1.25));
+  await user.click(await screen.findByRole('button', { name:'Read along' }));
+  expect(play).toHaveBeenCalledWith('audio','recording',1.25,expect.any(AbortSignal));
+  expect(root.container.querySelector('mark')).toHaveTextContent('gardeners heard');
+  root.rerender(view(2));
+  expect(screen.getByLabelText('Book text')).toHaveAttribute('data-word-position', '13');
+  expect(root.container.querySelector('mark')).toHaveTextContent('A lantern');
+  await user.click(screen.getByRole('button', { name:'Stop following' }));
+  expect(pause).toHaveBeenCalledOnce();
+  expect(root.container.querySelector('mark')).toBeNull();
+  expect(onMove).not.toHaveBeenCalled();
+});
+
+it('opens directly in Read along and seeks only when a listener explicitly chooses selected text', async () => {
+  openBook();
+  const move = vi.fn();
+  const play = vi.fn(async () => true);
+  const alignment = {
+    revision: 'test-revision', audioRevision: 'recording', itemId: 'audio', duration: 60, words: 19,
+    cues: [
+      { word: 0, endWord: 2, start: 0, end: 1 },
+      { word: 2, endWord: 4, start: 1, end: 2 },
+    ],
+  };
+  const view = render(<EbookReader followOnOpen item={item} listenerId="follow" onHome={vi.fn()}
+    alignment={alignment} onMove={move} initialAudio={{ offset: 1.25, total: 60, changedAt: 10 }}
+    readAlong={{ itemId: 'audio', audioRevision: 'recording', seconds: 1.25, playing: true, play, pause: vi.fn() }} />);
+  await screen.findByText(/gardeners heard/);
+  expect(view.container.querySelector('mark')).toHaveTextContent('gardeners heard');
+  const range = document.createRange();
+  const start = view.container.querySelector('[data-start="0"]')!.firstChild!;
+  range.setStart(start, 0);
+  range.setEnd(start, 4);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent(document, new Event('selectionchange'));
+  const button = await screen.findByRole('button', { name: 'Play from here' });
+  expect(play).not.toHaveBeenCalled();
+  expect(move).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(play).toHaveBeenCalledWith('audio', 'recording', 0, expect.any(AbortSignal));
 });

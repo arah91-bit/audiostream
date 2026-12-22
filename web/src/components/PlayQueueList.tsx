@@ -1,11 +1,12 @@
+import { Cover } from './Cover';
 import { ArrowDown, ArrowUp, GripVertical, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import type { PlayQueueItem } from '@audiostream/shared';
+import { getEditionLibraryItemId, type PlayQueueItem } from '@audiostream/shared';
 import { SwipeToRemove } from './SwipeToRemove';
 
 interface PlayQueueListProps {
   queue: PlayQueueItem[];
-  onSelectQueueItem?: (item: PlayQueueItem, launcher: HTMLButtonElement) => void;
+  onSelectQueueItem?: (item: PlayQueueItem) => void;
   onReorderQueue?: (nextQueue: PlayQueueItem[]) => void;
   onRemoveFromQueue?: (bookId: string) => void;
   itemSurfaceClassName?: string;
@@ -106,18 +107,20 @@ export function PlayQueueList({
     }
   }
 
+  const [editing, setEditing] = useState(false);
   const draggedIndex = preview ? queue.findIndex((item) => item.book.id === preview.id) : -1;
 
   return (
     <>
-    <p className="sr-only" role="status" aria-atomic="true">{announcement}</p>
+    {queue.length > 0 && <div className="flex gap-2 items-center justify-between text-sm">
+      <span className="min-w-0 truncate font-semibold">Next · {queue[0].book.title}</span>
+      <button type="button" aria-pressed={editing} onClick={() => setEditing(!editing)}
+        className="shrink-0 min-h-11 px-2 font-semibold text-[var(--accent)]">{editing ? 'Done' : 'Edit queue'}</button>
+    </div>}
+    <p className="sr-only"  role="status" aria-atomic="true">{announcement}</p>
     <div ref={list} className="space-y-2">
       {queue.map((item, idx) => {
-        const owned = Boolean(
-          item.book.libraryItemId ??
-            item.edition.libraryItemId ??
-            item.book.inLibrary
-        );
+        const owned = Boolean(getEditionLibraryItemId(item.book, item.edition));
         const dragging = preview?.id === item.book.id;
         const dropTarget = preview?.index === idx && draggedIndex !== idx;
 
@@ -134,7 +137,7 @@ export function PlayQueueList({
                 className={itemSurfaceClassName + ' flex-wrap'}
                 onRemove={onRemoveFromQueue && (() => onRemoveFromQueue(item.book.id))}
               >
-                {onReorderQueue && queue.length > 1 && (
+                {editing && onReorderQueue && queue.length > 1 && (
                   <button
                     type="button"
                     aria-label={`Drag to reorder ${item.book.title}`}
@@ -158,14 +161,13 @@ export function PlayQueueList({
                 )}
                 <button
                   type="button"
-                  onClick={(event) => onSelectQueueItem?.(item, event.currentTarget)}
+                  onClick={() => onSelectQueueItem?.(item)}
                   className="flex items-center gap-2.5 flex-auto basis-40 min-w-0 text-left cursor-pointer"
                 >
-                  <img
+                  <Cover
                     src={
-                      item.edition.coverUrl ?? item.book.coverUrl ?? '/icon.svg'
+                      item.edition.coverUrl ?? item.book.coverUrl
                     }
-                    alt=""
                     className="w-11 h-11 rounded-lg object-cover bg-[var(--bg-surface-elevated)] shrink-0"
                   />
                   <div className="min-w-0 flex-1">
@@ -183,12 +185,12 @@ export function PlayQueueList({
                         : ''}
                     </p>
                     <p className="text-[11px] text-[var(--text-muted)]">
-                      {owned ? 'In Library' : 'On Demand'}
+                      {owned ? 'In Library' : 'On Demand'} · {item.source === 'series' ? 'From series' : 'Added manually'}
                     </p>
                   </div>
                 </button>
 
-                <div className="ml-auto flex flex-wrap items-center gap-1">
+                {editing && <div className="ml-auto flex flex-wrap items-center gap-1">
                   <button
                     type="button"
                     onClick={() => moveItem(idx, idx - 1)}
@@ -211,11 +213,11 @@ export function PlayQueueList({
                     type="button"
                     onClick={() => onRemoveFromQueue?.(item.book.id)}
                     aria-label={`Remove ${item.book.title} from queue`}
-                    className="size-12 grid place-items-center rounded-lg text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
+                    className="size-12 grid place-items-center rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
-                </div>
+                </div>}
               </SwipeToRemove>
             </div>
           </div>

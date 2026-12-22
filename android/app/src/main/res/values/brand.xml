@@ -1,0 +1,17 @@
+<resources>
+    <color name="ink">#0B1B25</color>
+    <color name="gold">#FFB956</color>
+    <color name="surface">#122934</color>
+    <color name="primary_text">#FBF9F3</color>
+    <color name="secondary_text">#BDD0D7</color>
+    <style name="AudioStreamTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ink</item>
+        <item name="android:colorBackground">@color/ink</item>
+        <item name="android:colorAccent">@color/gold</item>
+        <item name="android:textColorPrimary">@color/primary_text</item>
+        <item name="android:textColorSecondary">@color/secondary_text</item>
+        <item name="android:statusBarColor">@color/ink</item>
+        <item name="android:navigationBarColor">@color/ink</item>
+        <item name="android:colorButtonNormal">@color/surface</item>
+    </style>
+</resources>

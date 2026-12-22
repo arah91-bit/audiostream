@@ -41,7 +41,7 @@ final class ServerClient {
 
     func identity(method: String = "GET", credentials: [String: String]? = nil) async throws -> [String: Any] {
         let (data, response) = try await data(
-            method, method == "GET" ? "/api/auth/me" : "/api/auth/login",
+            method, method == "GET" ? "/api/auth/me" : credentials?["code"] == nil ? "/api/auth/login" : "/api/auth/recover",
             body: try credentials.map { try JSONSerialization.data(withJSONObject: $0) }
         )
         let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]

@@ -8,7 +8,7 @@ final class ServerClient {
     let pairing: Pairing
     var sendDownload: (([String: String]) throws -> (Data, Int, [String: String]))?
     var finishDownload: (([String: String]) throws -> Void)?
-    var sendProgress: ((String, Data?) throws -> (Data, Int))?
+    var sendProgress: ((Data?) throws -> (Data, Int))?
 
     init(_ pairing: Pairing) { self.pairing = pairing }
 
@@ -26,7 +26,7 @@ final class ServerClient {
     func data(_ method: String, _ path: String, body: Data? = nil, listener: String? = nil)
         async throws -> (Data, HTTPURLResponse) {
         guard let sendProgress else { throw URLError(.notConnectedToInternet) }
-        let (data, status) = try sendProgress(path, body)
+        let (data, status) = try sendProgress(body)
         let response = HTTPURLResponse(url: try pairing.endpoint(path), statusCode: status,
                                        httpVersion: nil, headerFields: nil)!
         return (data, response)
@@ -57,53 +57,26 @@ struct OfflineSupportTests {
         try await checkWeakValidator(client)
         await checkJournal(client, other: ServerClient(other))
         await checkIndependentUploads(client)
-        await checkRewindAfterReconnect(client)
-        try await checkListeningAfterReconnect(client)
     }
 
     private static func checkReader() {
-        for (method, path) in [
-            ("GET", "/api/ebooks"), ("POST", "/api/ebooks"),
-            ("GET", "/api/ebooks/attached?itemId=book"),
-            ("GET", "/api/ebooks/chapters?id=abs%3A%3Abook%2Fvolume"),
-            ("POST", "/api/ebooks/retry?id=book"), ("POST", "/api/passages/checkpoint"),
-            ("POST", "/api/passages/resolve")
-        ] {
-            precondition(ReaderEndpoint(method: method, path: path) == .json)
+        let chapters = "/api/ebooks/chapters?id=abs%3A%3Abook%2Fvolume"
+        let file = "/api/ebooks/file?id=book"
+        precondition(ReaderEndpoint(method: "GET", path: chapters) == .chapters)
+        precondition(ReaderEndpoint(method: "GET", path: file) == .pdf)
+        for path in [chapters, file] {
+            precondition(ReaderEndpoint(method: "POST", path: path) == nil)
+            precondition(ReaderEndpoint(method: "GET", path: path + "&id=other") == nil)
+            precondition(ReaderEndpoint(method: "GET", path: path + "#fragment") == nil)
+            precondition(ReaderEndpoint(method: "GET", path: "https://other.example" + path) == nil)
         }
-        let image = "/api/ebooks/image?id=abs%3Abook&chapter=0&index=12"
-        precondition(ReaderEndpoint(method: "GET", path: image) == .image)
-        precondition(ReaderEndpoint(method: "GET", path: "/api/ebooks/file?id=a") == .pdf)
-        for (method, path) in [
-            ("DELETE", "/api/ebooks"), ("GET", "/api/ebooks/owner"),
-            ("GET", "/api/passages/resolve"), ("POST", "/api/passages/other"),
-            ("POST", image), ("GET", image + "&index=1"), ("GET", image + "0000"),
-            ("GET", image + "#bad"), ("GET", image + "&url=other"), ("GET", image + "x"),
-            ("GET", "/api/ebooks/file?id="), ("POST", "/api/ebooks/file?id=a"),
-            ("GET", "/api/ebooks/file?id=a&id=b"), ("GET", "/api/ebooks/../admin?id=a"),
-            ("GET", "https://other.example/api/ebooks/file?id=a")
-        ] {
-            precondition(ReaderEndpoint(method: method, path: path) == nil)
-        }
-        precondition(ReaderEndpoint.json.accepts(status: 202, mime: "application/json"))
-        precondition(ReaderEndpoint.json.accepts(status: 401, mime: "application/json"))
-        precondition(!ReaderEndpoint.json.accepts(status: 200, mime: "text/html"))
+        precondition(ReaderEndpoint(method: "GET", path: "/api/ebooks/file?id=") == nil)
+        precondition(ReaderEndpoint(method: "GET", path: "/api/ebooks/owner?id=book") == nil)
+        precondition(ReaderEndpoint.chapters.accepts(status: 200, mime: "application/json"))
+        precondition(!ReaderEndpoint.chapters.accepts(status: 200, mime: "text/html"))
         precondition(ReaderEndpoint.pdf.accepts(status: 200, mime: "application/pdf"))
         precondition(!ReaderEndpoint.pdf.accepts(status: 206, mime: "application/pdf"))
         precondition(!ReaderEndpoint.pdf.accepts(status: 200, mime: "application/epub+zip"))
-        precondition(ReaderEndpoint.image.accepts(status: 200, mime: "image/jpeg"))
-        precondition(!ReaderEndpoint.image.accepts(status: 404, mime: "image/jpeg"))
-        precondition(!ReaderEndpoint.image.accepts(status: 200, mime: "image/svg+xml"))
-        precondition(ReaderEndpoint.validPrefix(Data("%PDF-1.4".utf8), mime: "application/pdf"))
-        precondition(ReaderEndpoint.validPrefix(Data("RIFF1234WEBP".utf8), mime: "image/webp"))
-        precondition(!ReaderEndpoint.validPrefix(Data("<html>".utf8), mime: "application/pdf"))
-        precondition(!ReaderEndpoint.validPrefix(Data("<svg>".utf8), mime: "image/png"))
-
-        precondition(ProgressJournal.passageTime(0, duration: 100) == 0)
-        precondition(ProgressJournal.passageTime(12.5, duration: 100) == 12.5)
-        for value: Any in [false, true, NSNull(), "12", -1, 101, Double.infinity, Double.nan] {
-            precondition(ProgressJournal.passageTime(value, duration: 100) == nil)
-        }
     }
 
     private static func checkDownload(_ client: ServerClient, other: ServerClient) async throws {
@@ -150,10 +123,7 @@ struct OfflineSupportTests {
         precondition(restored.manifest("book") == nil)
         precondition(handoffs.isEmpty)
         invalid = false
-        var handoff = session
-        handoff["passageTime"] = 0
-        _ = try await restored.save(handoff)
-        precondition(restored.manifest("book")?["passageTime"] == nil)
+        _ = try await restored.save(session)
         restored.onCompleted = nil
         let completed = restored.localTrack(session, index: 0)!
         precondition(handoffs == [completed])
@@ -220,7 +190,19 @@ struct OfflineSupportTests {
     }
 
     private static func checkJournal(_ client: ServerClient, other: ServerClient) async {
+        var clock = PlaybackClock()
+        clock.start(10, rate: 2, now: 0)
+        clock.sample(20, now: 5)
+        clock.sample(20, now: 60)
+        clock.suspend()
+        clock.sample(95, now: 70)
+        clock.start(95, rate: 0.5, now: 71)
+        clock.sample(96, now: 73)
+        precondition(clock.pending == 7)
+
         let offline = ProgressJournal(client: client, listener: "alice")
+        offline.save(item: "book", session: "offline-book", position: 5, duration: 100,
+                     listened: 4, finished: false)
         offline.save(item: "book", session: "offline-book", position: 25, duration: 100,
                      listened: 20, finished: false)
         await offline.flush()?.value
@@ -228,9 +210,25 @@ struct OfflineSupportTests {
 
         let restored = ProgressJournal(client: client, listener: "alice")
         precondition(position(restored) == 25)
-        client.sendProgress = { _, data in
+        let passage = restored.resumePosition("book", fallback: 0, offline: true, changedAt: 1,
+                                             lastUpdate: 1, readAlong: true)
+        precondition(passage.currentTime == 0 && passage.readAlong, "A pending upload displaced an explicit passage")
+        precondition(position(restored) == 25, "Opening a passage rewrote pending progress")
+        let mirrored = passage.mirroring(time: 14, changedAt: 5)!
+        precondition(mirrored.currentTime == 14 && mirrored.changedAt == 5 && !mirrored.readAlong)
+        precondition(mirrored.mirroring(time: 42, changedAt: 4) == nil)
+        let jump = mirrored.mirroring(time: 0, changedAt: 0)!
+        precondition(jump.currentTime == 0 && jump.changedAt == 5 && jump.readAlong)
+        precondition(jump.mirroring(time: 2, changedAt: -1) == nil)
+        precondition(jump.mirroring(time: 2, changedAt: Int64.max) == nil)
+        precondition(jump.mirroring(time: .nan, changedAt: 6) == nil)
+        var acceptedAt: Int64?
+        restored.onReconciled = { _, _, stamp in acceptedAt = stamp }
+        client.sendProgress = { data in
             let sent = try JSONSerialization.jsonObject(with: data!) as! [String: Any]
             precondition(sent["currentTime"] as? Double == 25)
+            let activity = sent["listening"] as! [[String: Any]]
+            precondition(activity.map { $0["seconds"] as! Double } == [4, 20])
             let changedAt = sent["changedAt"] as! Int64 + 1
             let result: [String: Any] = [
                 "applied": false, "changedAt": changedAt,
@@ -239,6 +237,7 @@ struct OfflineSupportTests {
             return (try JSONSerialization.data(withJSONObject: result), 200)
         }
         await restored.flush()?.value
+        precondition(acceptedAt == restored.localPosition("book")["changedAt"] as? Int64)
         restored.close()
 
         let acknowledged = ProgressJournal(client: client, listener: "alice")
@@ -248,83 +247,11 @@ struct OfflineSupportTests {
         precondition(position(ProgressJournal(client: other, listener: "alice")) == 1)
     }
 
-    private static func checkRewindAfterReconnect(_ client: ServerClient) async {
-        let journal = ProgressJournal(client: client, listener: "alice")
-        var rewindAt: Int64 = 0
-        client.sendProgress = { path, body in
-            precondition(path == "/api/player/session/rewind-session/sync")
-            let sent = try JSONSerialization.jsonObject(with: body!) as! [String: Any]
-            precondition(sent["currentTime"] as? Double == 10)
-            rewindAt = sent["changedAt"] as! Int64
-            throw URLError(.networkConnectionLost)
-        }
-        journal.save(item: "rewind", session: "rewind-session", position: 10, duration: 100,
-                     listened: 0, finished: false)
-        await journal.flush()?.value
-        journal.close()
-        precondition(rewindAt > 0)
-
-        let restored = ProgressJournal(client: client, listener: "alice")
-        precondition(restored.resumePosition("rewind", fallback: 85, offline: false,
-                                            changedAt: rewindAt - 1, lastUpdate: rewindAt - 1) == 10)
-        precondition(restored.resumePosition("rewind", fallback: 80, offline: false,
-                                            changedAt: rewindAt + 1, lastUpdate: rewindAt + 1) == 80)
-        client.sendProgress = { path, body in
-            precondition(path == "/api/player/session/rewind-session/sync")
-            let sent = try JSONSerialization.jsonObject(with: body!) as! [String: Any]
-            precondition(sent["currentTime"] as? Double == 10 && sent["changedAt"] as? Int64 == rewindAt)
-            let result: [String: Any] = [
-                "applied": true, "changedAt": rewindAt,
-                "position": ["currentTime": 10, "lastUpdate": rewindAt, "isFinished": false]
-            ]
-            return (try JSONSerialization.data(withJSONObject: result), 200)
-        }
-        await restored.flush()?.value
-        precondition(restored.flush() == nil)
-    }
-
-    private static func checkListeningAfterReconnect(_ client: ServerClient) async throws {
-        client.sendProgress = nil
-        let journal = ProgressJournal(client: client, listener: "alice")
-        journal.save(item: "stream", session: "session", position: 5, duration: 20,
-                     listened: 5, finished: false)
-        await journal.flush()?.value
-        journal.save(item: "stream", session: "session", position: 12, duration: 20,
-                     listened: 7, finished: false)
-        journal.save(item: "stream", session: "session", position: 20, duration: 20,
-                     listened: 8, finished: true)
-        await journal.flush()?.value
-        journal.close()
-
-        let restored = ProgressJournal(client: client, listener: "alice")
-        var listened = 0.0
-        var markedFinished = false
-        client.sendProgress = { path, body in
-            let sent = try JSONSerialization.jsonObject(with: body!) as! [String: Any]
-            let changedAt = sent["changedAt"] as! Int64
-            if path == "/api/items/stream/progress/finish" {
-                precondition(listened == 20, "Finishing discarded part of the native listening total")
-                markedFinished = true
-            } else {
-                precondition(path == "/api/player/session/session/sync" && !markedFinished)
-                listened += sent["timeListened"] as! Double
-            }
-            let result: [String: Any] = [
-                "applied": true, "changedAt": changedAt,
-                "position": ["currentTime": sent["currentTime"] ?? 20,
-                             "lastUpdate": changedAt, "isFinished": markedFinished]
-            ]
-            return (try JSONSerialization.data(withJSONObject: result), 200)
-        }
-        await restored.flush()?.value
-        precondition(markedFinished && restored.flush() == nil)
-    }
-
     private static func checkIndependentUploads(_ client: ServerClient) async {
         let journal = ProgressJournal(client: client, listener: "alice")
         var attempts: [Double] = []
         var retry = false
-        client.sendProgress = { _, data in
+        client.sendProgress = { data in
             let sent = try JSONSerialization.jsonObject(with: data!) as! [String: Any]
             let time = sent["currentTime"] as! Double
             let stamp = sent["changedAt"] as! Int64
@@ -356,6 +283,6 @@ struct OfflineSupportTests {
     }
 
     private static func position(_ journal: ProgressJournal) -> Double {
-        journal.resumePosition("book", fallback: 1, offline: true, changedAt: 0, lastUpdate: 0)
+        journal.resumePosition("book", fallback: 1, offline: true, changedAt: 0, lastUpdate: 0).currentTime
     }
 }

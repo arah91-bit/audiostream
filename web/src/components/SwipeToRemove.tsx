@@ -71,7 +71,7 @@ export function SwipeToRemove({
       {offset > 0 && (
         <div
           aria-hidden="true"
-          className="absolute inset-y-0 right-0 flex items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-xl bg-red-700 text-xs font-semibold text-white"
+          className="absolute inset-y-0 right-0 flex items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-xl bg-[var(--danger-fill)] text-xs font-semibold text-white"
           style={{ width: offset, maxWidth: '100%' }}
         >
           <Trash2 className="size-4 shrink-0" />

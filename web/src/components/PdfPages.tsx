@@ -1,25 +1,14 @@
-import { PDF_SCALE } from '@audiostream/shared';
+import { projectPoint, type ResumePoint } from '@audiostream/shared';
 import {
   useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type Ref, type RefObject,
 } from 'react';
 import ReaderSpeed from './ReaderSpeed';
-import type { PDFDocumentProxy, getDocument } from 'pdfjs-dist';
-import { nativeListener } from '../androidListener';
+import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from 'pdfjs-dist';
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { loadReaderValue, saveReaderValue } from './readerPreferences';
 
-function DownloadPdf({ url }: { url: string }) {
-  return nativeListener ? null : <a className="underline" href={url}>Download PDF</a>;
-}
-
-async function nativePdfBytes(url: string, signal: AbortSignal) {
-  // The native URL handlers supply authenticated binary data. The listener
-  // message bridge is for text and cannot preserve arbitrary PDF bytes.
-  const response = await fetch(url, { credentials: 'include', redirect: 'error', cache: 'no-store', signal });
-  if (!response.ok) throw new Error('PDF unavailable');
-  return new Uint8Array(await response.arrayBuffer());
-}
+GlobalWorkerOptions.workerSrc = worker;
 
 type PdfPage = Awaited<ReturnType<PDFDocumentProxy['getPage']>>;
 
@@ -75,7 +64,7 @@ function PageCanvas({ pdf, page, onMeasure, url }: {
     return () => { cancelled = true; stopRender?.(); };
   }, [pdf, page, onMeasure]);
 
-  if (failed) return <p role="alert">Could not display page {page}. <DownloadPdf url={url} /></p>;
+  if (failed) return <p role="alert">Could not display page {page}. <a className="underline" href={url}>Download PDF</a></p>;
   return <canvas ref={canvas} aria-label={`Page ${page} of ${pdf.numPages}`} className="block size-full object-contain" />;
 }
 
@@ -92,13 +81,15 @@ function pageAt(offsets: number[], y: number) {
 
 const gap = 12;
 
-export default function PdfPages({ url, loadData, initialFraction, onPosition, resumeKey, viewport, zoom, ref, onPage, speedRead, running, wpm,
+export default function PdfPages({ url, initialOffset, initialAudio, initialPageWord, onMove, loadData, resumeKey, viewport, zoom, ref, onPage, speedRead, running, wpm,
   onSpeedAvailability, onRunningChange, onPace, onExitSpeed }: {
   url: string;
   resumeKey: string;
-  loadData?: () => Promise<Uint8Array>;
-  initialFraction?: number;
-  onPosition?: (value: number) => void;
+  initialOffset?: number;
+  initialPageWord?: number;
+  onMove?: (point: ResumePoint) => void;
+  initialAudio?: ResumePoint;
+  loadData?: () => Promise<ArrayBuffer>;
   viewport: RefObject<HTMLDivElement | null>;
   zoom: number;
   ref: Ref<{ goTo: (page: number) => void }>;
@@ -114,9 +105,11 @@ export default function PdfPages({ url, loadData, initialFraction, onPosition, r
   const [pdf, setPdf] = useState<PDFDocumentProxy>();
   const [failed, setFailed] = useState(false);
   const [page, setPage] = useState(() => {
+    if (initialOffset !== undefined) return initialOffset + 1;
     const saved = loadReaderValue(resumeKey);
     return typeof saved === 'number' && Number.isSafeInteger(saved) ? Math.max(1, saved) : 1;
   });
+  const restoredWord = useRef(initialPageWord);
   const [pageWords, setPageWords] = useState<string[]>([]);
   const [word, setWord] = useState(0);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -128,40 +121,29 @@ export default function PdfPages({ url, loadData, initialFraction, onPosition, r
   const current = Math.min(total, page);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
     let task: ReturnType<typeof getDocument> | undefined;
+    let active = true;
     async function open() {
-      if (nativeListener) {
-        const [{ openNativePdf }, bytes] = await Promise.all([
-          import('./nativePdf'), loadData ? loadData() : nativePdfBytes(url, signal),
-        ]);
-        if (signal.aborted) return;
-        task = openNativePdf(bytes);
-      } else {
-        const pdfjs = await import('pdfjs-dist');
-        if (signal.aborted) return;
-        pdfjs.GlobalWorkerOptions.workerSrc = worker;
-        const data = loadData && await loadData();
-        if (signal.aborted) return;
-        task = pdfjs.getDocument(data ? { data, enableXfa: false } : { url, withCredentials: true, enableXfa: false });
-      }
+      const source = loadData ? { data: await loadData() } : { url, withCredentials: true };
+      if (!active) return;
+      task = getDocument({ ...source, enableXfa: false });
       const document = await task.promise;
-      if (signal.aborted) return;
+      if (!active) return;
       const first = await document.getPage(1);
-      if (signal.aborted) return;
+      if (!active) return;
       const { width, height } = first.getViewport({ scale: 1 });
       setRatios(new Map([[1, height / width]]));
-      if (initialFraction !== undefined) {
-        const number = Math.min(document.numPages, 1 + Math.floor(initialFraction / PDF_SCALE * document.numPages + .00001));
-        position.current = { page: number, fraction: 0 };
-        setPage(number);
+      const offset = initialAudio && projectPoint(initialAudio, document.numPages, []);
+      if (offset !== undefined) {
+        const resume = Math.min(document.numPages, Math.floor(offset) + 1);
+        position.current = { page: resume, fraction: 0 };
+        setPage(resume);
       }
       setPdf(document);
     }
-    void open().catch(() => { if (!signal.aborted) setFailed(true); });
-    return () => { controller.abort(); void task?.destroy().catch(() => {}); };
-  }, [url, loadData, initialFraction]);
+    void open().catch(() => { if (active) setFailed(true); });
+    return () => { active = false; void task?.destroy().catch(() => {}); };
+  }, [url, loadData, initialAudio]);
 
   useEffect(() => {
     const element = viewport.current;
@@ -229,15 +211,11 @@ export default function PdfPages({ url, loadData, initialFraction, onPosition, r
     return () => element.removeEventListener('scroll', onScroll);
   }, [viewport, total, width, speedRead, jump, offsets, updateRange]);
 
-  const lastPage = useRef(0);
-  const reportPosition = useEffectEvent((value: number) => onPosition?.(value));
   const reportPage = useEffectEvent(onPage);
   const reportSpeedAvailability = useEffectEvent(onSpeedAvailability);
   useEffect(() => {
     if (!pdf) return;
     reportPage(current, pdf.numPages);
-    if (lastPage.current && lastPage.current !== current) reportPosition(Math.ceil((current - 1) / pdf.numPages * PDF_SCALE));
-    lastPage.current = current;
     saveReaderValue(resumeKey, current);
     let cancelled = false;
     setPageWords([]);
@@ -246,7 +224,9 @@ export default function PdfPages({ url, loadData, initialFraction, onPosition, r
       if (cancelled) return;
       const saved = loadReaderValue(resumeKey + ':speed');
       const point = saved && typeof saved === 'object' ? saved as { page?: number; word?: number } : null;
-      setWord(point?.page === current && Number.isSafeInteger(point.word) ? Math.max(0, Math.min(point.word!, words.length - 1)) : 0);
+      const at = restoredWord.current ?? (point?.page === current && Number.isSafeInteger(point.word) ? point.word! : 0);
+      restoredWord.current = undefined;
+      setWord(Math.max(0, Math.min(at, words.length - 1)));
       setPageWords(words);
       reportSpeedAvailability(words.length > 0);
     }).catch(() => {});
@@ -255,12 +235,13 @@ export default function PdfPages({ url, loadData, initialFraction, onPosition, r
 
   function moveWord(delta: number) {
     const next = Math.max(0, Math.min(pageWords.length - 1, word + delta));
-    if (word !== next) onPosition?.(Math.round((current - 1 + next / pageWords.length) / total * PDF_SCALE));
+    if (word === next) return;
     setWord(next);
+    onMove?.({ offset: current - 1, total, changedAt: Date.now(), pageWord: { index: next, count: pageWords.length } });
     saveReaderValue(resumeKey + ':speed', { page: current, word: next });
   }
 
-  if (failed) return <p role="alert">Could not display this PDF. <DownloadPdf url={url} /></p>;
+  if (failed) return <p role="alert">Could not display this PDF. <a className="underline" href={url}>Download PDF</a></p>;
   if (!pdf) return <p role="status" className="reader-status">Opening PDF…</p>;
   if (speedRead && pageWords.length) {
     return <ReaderSpeed words={pageWords} word={word} running={running} wpm={wpm} onMove={moveWord}

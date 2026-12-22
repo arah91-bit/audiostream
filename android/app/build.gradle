@@ -9,8 +9,8 @@ android {
         applicationId 'app.audiostream.listener'
         minSdk 26
         targetSdk 36
-        versionCode 8
-        versionName '0.1.7'
+        versionCode 9
+        versionName '0.1.8'
     }
     testOptions.unitTests.returnDefaultValues = true
     compileOptions {
@@ -39,5 +39,5 @@ tasks.named('preBuild').configure { dependsOn listenerAssets }
 dependencies {
     implementation 'com.google.zxing:core:3.5.3'
     testImplementation 'junit:junit:4.13.2'
-    testImplementation "org.json:json:20250517"
+    testImplementation 'org.json:json:20250517'
 }

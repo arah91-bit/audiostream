@@ -3,7 +3,7 @@ import type { ConfigurationView } from '@audiostream/shared';
 import { api } from '../api';
 
 const statusLabels = {
-  unconfigured: 'Setup required',
+  unconfigured: 'Optional. Book requests are off.',
   checking: 'Checking connection…',
   connected: 'Spokarr connection verified.',
   unavailable: 'Unavailable',
@@ -103,10 +103,10 @@ export function SpokarrConfiguration({ configuration, onSaved }: Props) {
             className={inputClass}
           />
         </label>
-        <button
+        {((url !== undefined && url !== currentUrl) || username || password) && <span className="status-pill status-pending">Unsaved changes</span>}        <button
           type="submit"
           disabled={saving || ((url === undefined || url === currentUrl) && !username && !password)}
-          className="min-h-11 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60"
+          className="min-h-11 rounded-lg brand-action px-4 text-sm font-semibold disabled:opacity-60"
         >
           {saving ? 'Checking Spokarr…' : 'Save Spokarr connection'}
         </button>

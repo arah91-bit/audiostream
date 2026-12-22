@@ -3,13 +3,16 @@ import type { AuthUser, PlaybackSession } from '@audiostream/shared';
 export interface AndroidPlayback {
   itemId: string;
   position: number;
+  positionChangedAt?: number;
   playing: boolean;
   fromDownload?: boolean;
+  starting?: boolean;
+  speed?: number;
+  sleepUntil?: number;
+  sleepChapterEnd?: number;
   finished: boolean;
   error: string | null;
   session?: PlaybackSession;
-  autoplayBlocked?: boolean;
-  started?: boolean;
 }
 
 interface AndroidListener {
@@ -19,13 +22,18 @@ interface AndroidListener {
   changeServer: () => void;
   playback: () => string;
   identity: () => string;
-  openBook: (itemId: string, title: string, autoPlay: boolean, connected: boolean, acquisitionSession: string) => void;
-  foreground?: () => boolean;
+  serverConnected?: (connected: boolean) => void;
+  openAt?: (itemId: string, title: string, autoPlay: boolean, connected: boolean, time: number, changedAt: number) => void;
+  openBook?: (itemId: string, title: string, autoPlay: boolean, connected: boolean) => void;
+  openPlayback?: (session: string, autoPlay: boolean, connected: boolean) => void;
+  mirrorPosition?: (itemId: string, time: number, changedAt: number) => void;
+  setSkipIntervals?: (itemId: string, back: number, forward: number) => void;
+  takeShowPlayer?: () => boolean;
   control: (itemId: string, command: string, value: number) => void;
 }
 
 interface IOSListener extends AndroidListener {
-  openSession: (session: PlaybackSession, autoPlay: boolean, acquisition: boolean) => void;
+  openSession: (session: PlaybackSession, autoPlay: boolean) => void;
   abort: (id: number) => void;
   readOfflineValue: (key: string) => string | null;
   rememberOfflineValue: (key: string, value: string) => void;
@@ -34,14 +42,11 @@ interface IOSListener extends AndroidListener {
 
 declare global {
   interface Window {
-    AudioStreamAndroid?: AndroidListener & {
-      openSession?: (sessionJson: string, autoPlay: boolean, connected: boolean) => void;
-    };
+    AudioStreamAndroid?: AndroidListener;
     AudioStreamIOS?: IOSListener;
     completeAndroidRequest?: (id: number, status: number, body: string) => void;
     handleAndroidBack?: () => boolean;
-    updateAndroidForeground?: (foreground: boolean) => void;
-    updateAndroidPlayback?: (state: AndroidPlayback) => void;
+    updateAndroidPlayback?: (state: AndroidPlayback | { stopped: true; itemId: string }) => void;
   }
 }
 
@@ -61,17 +66,6 @@ export function readAndroidPlayback(): AndroidPlayback | undefined {
 }
 
 const playbackEvents = new EventTarget();
-const foregroundEvents = new EventTarget();
-
-export function isListenerVisible() {
-  return document.visibilityState === 'visible' && (nativeListener?.foreground?.() ?? true);
-}
-
-export function subscribeAndroidForeground(listener: (foreground: boolean) => void) {
-  const update = (event: Event) => listener((event as CustomEvent<boolean>).detail);
-  foregroundEvents.addEventListener('foreground', update);
-  return () => foregroundEvents.removeEventListener('foreground', update);
-}
 
 export function subscribeAndroidPlayback(listener: (state: AndroidPlayback) => void) {
   const update = (event: Event) => listener((event as CustomEvent<AndroidPlayback>).detail);
@@ -79,12 +73,19 @@ export function subscribeAndroidPlayback(listener: (state: AndroidPlayback) => v
   return () => playbackEvents.removeEventListener('playback', update);
 }
 
+export function subscribeAndroidStop(listener: (itemId: string) => void) {
+  const stop = (event: Event) => listener((event as CustomEvent<string>).detail);
+  playbackEvents.addEventListener('stop', stop);
+  return () => playbackEvents.removeEventListener('stop', stop);
+}
+
 let nextRequest = 0;
 const pending = new Map<number, (response: Response) => void>();
 if (nativeListener) {
-  window.updateAndroidForeground = (foreground) =>
-    foregroundEvents.dispatchEvent(new CustomEvent('foreground', { detail: foreground }));
-  window.updateAndroidPlayback = (state) => playbackEvents.dispatchEvent(new CustomEvent('playback', { detail: state }));
+  window.updateAndroidPlayback = (state) => {
+    if ('stopped' in state) playbackEvents.dispatchEvent(new CustomEvent('stop', { detail: state.itemId }));
+    else playbackEvents.dispatchEvent(new CustomEvent('playback', { detail: state }));
+  };
   window.completeAndroidRequest = (id, status, body) => {
     const callback = pending.get(id);
     pending.delete(id);

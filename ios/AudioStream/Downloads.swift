@@ -12,7 +12,6 @@ final class Downloads {
 
     private struct RestartFromZero: Error {}
 
-    private static let maximumCoverBytes = 8 * 1024 * 1024
     private static let chunkBytes: Int64 = 4 * 1024 * 1024
     let client: ServerClient
     let listener: String
@@ -30,6 +29,17 @@ final class Downloads {
     }
 
     private func folder(_ id: String) -> URL { directory.appendingPathComponent(Pairing.digest(id), isDirectory: true) }
+
+    func cover(_ id: String, path: String) async -> Data? {
+        guard path.hasPrefix("/api/covers/") else { return nil }
+        let target = folder(id).appendingPathComponent("artwork")
+        if let saved = try? Data(contentsOf: target) { return saved }
+        guard let (data, response) = try? await client.data("GET", path, listener: listener),
+              !Task.isCancelled, response.statusCode == 200, response.mimeType?.hasPrefix("image/") == true,
+              data.count <= 8 * 1024 * 1024 else { return nil }
+        if files.fileExists(atPath: folder(id).path) { try? data.write(to: target, options: .atomic) }
+        return data
+    }
 
     func matchingTracks(_ session: [String: Any]) -> [[String: Any]]? {
         guard let id = session["libraryItemId"] as? String, let saved = manifest(id),
@@ -58,32 +68,6 @@ final class Downloads {
               local.indices.contains(index) else { return nil }
         let file = trackURL(id, index: index, pathExtension: Self.fileExtension(local[index]))
         return files.fileExists(atPath: file.path) ? file : nil
-    }
-
-    func artwork(_ id: String, path: String, connected: Bool) async -> Data? {
-        guard path.hasPrefix("/api/covers/") else { return nil }
-        if connected, let remote = try? await fetchArtwork(path) { return remote }
-        return try? Data(contentsOf: coverFile(id, path: path))
-    }
-
-    private func coverFile(_ id: String, path: String) -> URL {
-        folder(id).appendingPathComponent("cover-" + Pairing.digest(path))
-    }
-
-    private func fetchArtwork(_ path: String) async throws -> Data? {
-        var data = Data()
-        try await client.transfer(path, listener: listener, response: { response in
-            guard response.statusCode == 200, response.mimeType?.hasPrefix("image/") == true,
-                  response.expectedContentLength <= Int64(Self.maximumCoverBytes) else {
-                throw ListenerError("Invalid cover image response")
-            }
-        }, chunk: { chunk in
-            guard data.count + chunk.count <= Self.maximumCoverBytes else {
-                throw ListenerError("The cover image is too large")
-            }
-            data.append(chunk)
-        })
-        return data.isEmpty ? nil : data
     }
 
     private func trackURL(_ id: String, index: Int, pathExtension: String) -> URL {
@@ -200,19 +184,16 @@ final class Downloads {
             bytes += try fileSize(target)
             active[id] = min(99, max(1, (index + 1) * 100 / tracks.count))
         }
-        if let path = session["coverUrl"] as? String, path.hasPrefix("/api/covers/"),
-           let artwork = try? await fetchArtwork(path) {
-            try? artwork.write(to: coverFile(id, path: path), options: .atomic)
-        }
         try Task.checkCancellation()
-        var savedSession = session
-        savedSession.removeValue(forKey: "passageTime")
         let record: [String: Any] = [
-            "session": savedSession, "totalBytes": bytes,
+            "session": session, "totalBytes": bytes,
             "downloadedAt": Int64(Date().timeIntervalSince1970 * 1000)
         ]
         try JSONSerialization.data(withJSONObject: record)
             .write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
+        if let path = session["coverUrl"] as? String {
+            Task { _ = await self.cover(id, path: path) }
+        }
         onCompleted?(id)
         return record
     }

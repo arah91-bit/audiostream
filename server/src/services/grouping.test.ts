@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupCatalogBooks, stripReleaseNoise } from './grouping.js';
+import { groupCatalogBooks, normalizeKey, stripReleaseNoise } from './grouping.js';
 import type { SpokarrBook } from '../clients/spokarr.js';
 
 describe('grouping', () => {
@@ -8,26 +8,6 @@ describe('grouping', () => {
       stripReleaseNoise('Onyx Storm (Part 1 of 2) (Dramatized Adaptation)')
     ).toBe('Onyx Storm');
     expect(stripReleaseNoise('Fourth Wing (Unabridged)')).toBe('Fourth Wing');
-  });
-
-  it('keeps unrelated Japanese works distinct while grouping alternate editions', () => {
-    const grouped = groupCatalogBooks([
-      { asin: 'SNOW000001', title: '雪国', authors: ['川端康成'] },
-      { asin: 'GATE000001', title: '羅生門', authors: ['芥川龍之介'] },
-      { asin: 'SNOW000002', title: '雪国 (Unabridged)', authors: ['川端康成'] },
-    ], [
-      { id: 'abs-gate', title: '羅生門', authorName: '芥川龍之介' },
-    ]);
-
-    expect(grouped.map((book) => ({
-      title: book.title,
-      libraryItemId: book.libraryItemId,
-      editions: book.editions.map((edition) => edition.primaryAsin),
-    }))).toEqual([
-      { title: '雪国', libraryItemId: null, editions: ['SNOW000001', 'SNOW000002'] },
-      { title: '羅生門', libraryItemId: 'abs-gate', editions: ['GATE000001'] },
-    ]);
-    expect(new Set(grouped.map((book) => book.id)).size).toBe(2);
   });
 
   it('groups multi-part GraphicAudio splits and ranks GA > Unabridged > Newest', () => {
@@ -94,9 +74,9 @@ describe('grouping', () => {
 
   it.each([
     { availableParts: [2], libraryItemId: null },
-    { availableParts: [1], libraryItemId: null },
-    { availableParts: [2, 1], libraryItemId: null },
-  ])('keeps catalog edition unowned with separate parts $availableParts available', ({ availableParts, libraryItemId }) => {
+    { availableParts: [1], libraryItemId: 'abs-part-1' },
+    { availableParts: [2, 1], libraryItemId: 'abs-part-1' },
+  ])('uses Part 1 for catalog availability with parts $availableParts available', ({ availableParts, libraryItemId }) => {
     const books = graphicAudioParts.map((book, index): SpokarrBook => {
       const part = 2 - index;
       return availableParts.includes(part)
@@ -112,9 +92,9 @@ describe('grouping', () => {
 
   it.each([
     { libraryParts: [2], libraryItemId: null },
-    { libraryParts: [1], libraryItemId: null },
-    { libraryParts: [2, 1], libraryItemId: null },
-  ])('keeps catalog edition unowned with Audiobookshelf parts $libraryParts present', ({ libraryParts, libraryItemId }) => {
+    { libraryParts: [1], libraryItemId: 'abs-part-1' },
+    { libraryParts: [2, 1], libraryItemId: 'abs-part-1' },
+  ])('matches Part 1 in Audiobookshelf with parts $libraryParts present', ({ libraryParts, libraryItemId }) => {
     const candidates = libraryParts.map((part) => ({
       id: `abs-part-${part}`,
       title: `Fourth Wing (Part ${part} of 2)`,
@@ -127,13 +107,13 @@ describe('grouping', () => {
     expect(book.inLibrary).toBe(Boolean(libraryItemId));
   });
 
-  it('keeps catalog edition unowned when Audiobookshelf omits the part number from Part 1', () => {
+  it('matches Part 1 by ASIN when Audiobookshelf omits the part number', () => {
     const [book] = groupCatalogBooks(graphicAudioParts, [
       { id: 'abs-other-edition', title: 'Fourth Wing', authorName: 'Rebecca Yarros' },
       { id: 'abs-part-1', title: 'Fourth Wing', authorName: 'Rebecca Yarros', asin: 'B000GA0001' },
     ]);
 
-    expect(book.defaultEdition.libraryItemId).toBeNull();
+    expect(book.defaultEdition.libraryItemId).toBe('abs-part-1');
   });
 
   it('does not offer a multipart edition when Part 1 metadata is missing', () => {
@@ -191,4 +171,42 @@ describe('grouping', () => {
     ]);
     expect(grouped[0].rating).toBe(5);
   });
+});
+
+it('keeps distinct non-Latin works and matches their own library items', () => {
+  const books = [
+    { asin: 'SNOW', title: '雪国', authors: ['川端康成'] },
+    { asin: 'GATE', title: '羅生門', authors: ['芥川龍之介'] },
+  ];
+  const grouped = groupCatalogBooks(books, [
+    { id: 'snow-copy', title: '雪国', authorName: '川端康成' },
+    { id: 'gate-copy', title: '羅生門', authorName: '芥川龍之介' },
+  ]);
+  expect(grouped.map(book => [book.title, book.libraryItemId])).toEqual([
+    ['雪国', 'snow-copy'], ['羅生門', 'gate-copy'],
+  ]);
+});
+
+it('keeps a known library recording from being assigned to a different edition', () => {
+  const editions = [
+    { asin: 'ORIGINAL', title: 'The Hobbit', authors: ['Tolkien'] },
+    { asin: 'UPCOMING', title: 'The Hobbit', authors: ['Tolkien'] },
+  ];
+  const [book] = groupCatalogBooks(editions, [
+    { id: 'owned', title: 'The Hobbit', authorName: 'Tolkien', asin: 'ORIGINAL' },
+  ]);
+  expect(book.editions.map(edition => edition.libraryItemId)).toEqual(['owned', null]);
+});
+
+it('does not choose an unidentified library recording when matches are ambiguous', () => {
+  const [book] = groupCatalogBooks([{ asin: 'HOBBIT', title: 'The Hobbit', authors: ['Tolkien'] }], [
+    { id: 'one', title: 'The Hobbit', authorName: 'Tolkien' },
+    { id: 'two', title: 'The Hobbit', authorName: 'Tolkien' },
+  ]);
+  expect(book.libraryItemId).toBeNull();
+});
+
+it('folds Latin accents without merging different Cyrillic letters', () => {
+  expect(normalizeKey('JOSÉ')).toBe(normalizeKey('Jose'));
+  expect(normalizeKey('й')).not.toBe(normalizeKey('и'));
 });

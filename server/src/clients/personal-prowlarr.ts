@@ -1,4 +1,3 @@
-import { RecordingMismatch } from '../lib/acquisition-error.js';
 import { firstPassSeeders } from './public-prowlarr.js';
 import { ConfigurationError, connectionUrlSetting, type ConfigurationSetting,
   type InstallationConnection } from '../lib/installation-configuration.js';
@@ -150,7 +149,7 @@ export class PersonalProwlarr {
       if (isMagnet(magnet)) return magnet;
       await response.body?.cancel();
       const destination = await this.nzbUrl(release, magnet);
-      if (!destination) throw new RecordingMismatch('The selected release requires an unsupported download redirect.');
+      if (!destination) throw new Error('The selected release requires an unsupported download redirect.');
       const timeout = AbortSignal.timeout(60_000);
       response = await fetch(destination, { redirect: 'error',
         signal: this.signal ? AbortSignal.any([timeout, this.signal]) : timeout });

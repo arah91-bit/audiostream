@@ -14,7 +14,9 @@ final class OfflineState {
         self.file = file
         allowed = [
             "audiostream:offline:last-user",
+            "audiostream:offline:reading-time:" + listener,
             "audiostream:offline:snapshot:" + listener,
+            "audiostream:offline:bookmarks:" + listener,
             "audiostream:offline:mutations:" + listener
         ]
         values = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))) ?? [:]

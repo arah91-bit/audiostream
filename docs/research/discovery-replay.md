@@ -27,7 +27,7 @@ Three synthetic windows run separately from the observed sample. With *Engaging 
 
 ## Reproduce
 
-From the repository root with workspace dependencies installed and the shared package built, run:
+Run these commands from `audiobookshelf/` after installing dependencies and building the shared package.
 
 ```sh
 set -o pipefail

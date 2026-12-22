@@ -1,8 +1,6 @@
 import { uploadReading } from './readingSync';
 import type {
   PlayQueueState,
-  BookNoteSyncEntry,
-  BookSpeedSyncEntry,
   SavedBook,
   SavedGrabDismissal,
   SavedSyncDeletion,
@@ -12,7 +10,6 @@ import type {
 import { api, ApiError, type PlaybackProgressResponse } from '../api';
 import {
   type OfflineMutation,
-  rememberBookNotes,
   readOfflineMutations,
   readOfflineSnapshot,
   writeOfflinePlaybackPosition,
@@ -25,14 +22,10 @@ export interface FlushSyncParams {
   preferences: UserPreferences;
   queue: PlayQueueState;
   saved: SavedBook[];
-  applyPosition?: (libraryItemId: string, currentTime: number, rejectedAt: number) => void;
+  applyPosition?: (libraryItemId: string, currentTime: number, rejectedAt: number, changedAt: number) => void;
 }
 
 const flushes = new Map<string, Promise<SyncReconcileResponse>>();
-
-export function offlineSyncRetryDelay(attempt: number): number {
-  return attempt === 0 ? 250 : Math.min(300_000, 5000 * 2 ** (attempt - 1));
-}
 
 export function flushOfflineSync(params: FlushSyncParams): Promise<SyncReconcileResponse> {
   const active = flushes.get(params.userId);
@@ -51,16 +44,14 @@ async function uploadPlaybackProgress(
   if (sessionId && !sessionId.startsWith('offline-')) {
     try {
       return await api.syncSession(sessionId, currentTime, timeListened, duration, {
-        libraryItemId, changedAt: timestamp, listenerId: userId,
-        ...(mutation.isFinished && { finishedLibraryItemId: libraryItemId }),
+        libraryItemId, changedAt: timestamp, listenerId: userId, listening: mutation.listening,
       });
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 409)) throw err;
       // Audiobookshelf may have closed this playback session in the meantime.
     }
   }
-  if (mutation.isFinished) return api.markFinished(libraryItemId, timestamp, userId);
-  return api.syncItemProgress(libraryItemId, currentTime, duration, timestamp, userId);
+  return api.syncItemProgress(libraryItemId, currentTime, duration, timestamp, userId, false, timeListened, mutation.listening);
 }
 
 // The snapshot can lag a queued change, and another edit can arrive while
@@ -75,10 +66,6 @@ function applyPendingEdits(
       queue = { items: change.items, overridden: change.overridden, updatedAt };
     } else if (change.type === 'preferences' && updatedAt >= preferences.updatedAt) {
       preferences = { ...preferences, ...change.patch, updatedAt };
-    } else if (change.type === 'pin_book') {
-      saved = saved.map(item => item.id === change.bookId && item.updatedAt <= updatedAt
-        ? { ...item, isPinned: change.pinned, pinnedAt: change.pinned ? updatedAt : null, updatedAt }
-        : item);
     } else if (change.type === 'save_book' || change.type === 'unsave_book') {
       const id = change.type === 'save_book' ? change.book.id : change.bookId;
       const item = saved.find(entry => entry.id === id);
@@ -110,30 +97,17 @@ async function reconcileOfflineSync({
   const acknowledged = new Set<string>();
   const deleted: SavedSyncDeletion[] = [];
   const dismissedGrabs: SavedGrabDismissal[] = [];
-  const bookSpeeds: BookSpeedSyncEntry[] = [];
-  const bookNotes: BookNoteSyncEntry[] = [];
 
   for (const mutation of mutations) {
     const version = JSON.stringify(mutation);
     if (mutation.type === 'reading_progress') {
       await uploadReading(userId, mutation);
-    } else if (mutation.type === 'book_speed') {
-      bookSpeeds.push({ libraryItemId: mutation.libraryItemId, speed: mutation.speed, updatedAt: mutation.timestamp });
-    } else if (mutation.type === 'book_note') {
-      bookNotes.push({ bookId: mutation.bookId, text: mutation.text, updatedAt: mutation.timestamp });
     } else if ('libraryItemId' in mutation) {
       const { libraryItemId: item, timestamp } = mutation;
       try {
         let result: PlaybackProgressResponse;
         if (mutation.type === 'playback_progress') {
           result = await uploadPlaybackProgress(userId, mutation);
-        } else if (mutation.type === 'playback_close') {
-          const { checkpoint, sessionId } = mutation;
-          result = await api.closeSession(sessionId, userId, checkpoint && {
-            currentTime: checkpoint.currentTime, timeListened: checkpoint.timeListened,
-            duration: checkpoint.duration, libraryItemId: item, changedAt: timestamp,
-            ...(checkpoint.isFinished && { finishedLibraryItemId: item }),
-          });
         } else if (mutation.type === 'mark_finished') {
           result = await api.markFinished(item, timestamp, userId);
         } else {
@@ -145,11 +119,10 @@ async function reconcileOfflineSync({
             currentTime, lastUpdate, changedAt: result.changedAt,
           });
           const newerPending = readOfflineMutations(userId).some((queued) =>
-            'libraryItemId' in queued && queued.type !== 'book_speed' && queued.libraryItemId === item &&
-            (queued.type !== 'playback_close' || queued.checkpoint !== undefined) &&
+            'libraryItemId' in queued && queued.libraryItemId === item &&
             JSON.stringify(queued) !== version && queued.timestamp >= timestamp
           );
-          if (!newerPending && result.applied === false) applyPosition?.(item, currentTime, timestamp);
+          if (!newerPending && result.applied === false) applyPosition?.(item, currentTime, timestamp, result.changedAt);
         }
         acknowledged.add(version);
       } catch {
@@ -180,8 +153,6 @@ async function reconcileOfflineSync({
   const outgoing = applyPendingEdits({ preferences, queue, saved }, mutations);
   const reconciled = await api.sync({
     preferences: outgoing.preferences,
-    ...(bookSpeeds.length ? { bookSpeeds } : {}),
-    ...(bookNotes.length ? { bookNotes } : {}),
     queue: outgoing.queue,
     saved: {
       items: outgoing.saved,
@@ -191,35 +162,17 @@ async function reconcileOfflineSync({
   }, userId);
 
   for (const mutation of mutations) {
-    if (mutation.type === 'book_note') {
-      if (reconciled.bookNotes?.some(note => note.bookId === mutation.bookId)) acknowledged.add(JSON.stringify(mutation));
-    } else if (mutation.type === 'book_speed') {
-      if (reconciled.bookSpeeds) acknowledged.add(JSON.stringify(mutation));
-    } else if (mutation.type !== 'reading_progress' && !('libraryItemId' in mutation)) {
-      acknowledged.add(JSON.stringify(mutation));
-    }
+    if (mutation.type !== 'reading_progress' && !('libraryItemId' in mutation)) acknowledged.add(JSON.stringify(mutation));
   }
   removeAcknowledged();
 
-  const remaining = readOfflineMutations(userId);
-  const latest = applyPendingEdits(reconciled, remaining);
-  if (reconciled.bookNotes?.length) {
-    rememberBookNotes(userId, reconciled.bookNotes.filter(note =>
-      !remaining.some(change => change.type === 'book_note' && change.bookId === note.bookId)));
-  }
-  if (reconciled.bookSpeeds) {
-    for (const change of remaining) {
-      if (change.type !== 'book_speed') continue;
-      if (change.speed === null) delete reconciled.bookSpeeds[change.libraryItemId];
-      else reconciled.bookSpeeds[change.libraryItemId] = change.speed;
-    }
-  }
+  const latest = applyPendingEdits(reconciled, readOfflineMutations(userId));
   // The listener may also have completed an online save in another tab.
   const current = readOfflineSnapshot(userId);
   if (current.queue.updatedAt > latest.queue.updatedAt) latest.queue = current.queue;
   if (current.preferences && current.preferences.updatedAt > latest.preferences.updatedAt) {
     latest.preferences = current.preferences;
   }
-  await writeOfflineSnapshot(userId, { ...latest, ...(reconciled.bookSpeeds && { bookSpeeds: reconciled.bookSpeeds }), lastSyncedAt: reconciled.syncedAt });
+  void writeOfflineSnapshot(userId, { ...latest, lastSyncedAt: reconciled.syncedAt });
   return { ...reconciled, ...latest };
 }

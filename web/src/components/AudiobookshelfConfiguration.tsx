@@ -108,8 +108,8 @@ export function AudiobookshelfConfiguration({
               </select>
             </label>
           )}
-          <button type="submit" disabled={!libraryId || (serverUrl === absUrl && libraryId === absLibraryId && !apiKey)}
-            className="min-h-11 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-contrast)] disabled:opacity-60">
+          {(serverUrl !== absUrl || (libraryId && libraryId !== absLibraryId) || apiKey) && <span className="status-pill status-pending">Unsaved changes</span>}          <button type="submit" disabled={!libraryId || (serverUrl === absUrl && libraryId === absLibraryId && !apiKey)}
+            className="min-h-11 rounded-lg brand-action px-4 text-sm font-semibold disabled:opacity-60">
             {saving ? 'Checking…' : 'Verify and save Audiobookshelf'}
           </button>
         </fieldset>

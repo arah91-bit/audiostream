@@ -4,7 +4,7 @@ The iPhone app bundles the same React listener as the web and Android apps. It c
 
 ## Read a companion ebook
 
-Connect to a [reader-enabled server](../docs/self-hosting/ereader.md) and choose **Import & Read** from a book’s details. The app can open EPUBs and PDFs while online. [Read and listen to the same book](https://github.com/arah91-bit/audiostream/wiki/Read-and-listen) covers the controls, available volumes and EPUB position sync.
+Connect to a [reader-enabled server](../../docs/self-hosting/ereader.md) and choose **Import & Read** from a book’s details. The app can open EPUBs and PDFs while online. [Read and listen to the same book](https://github.com/arah91-bit/audiostream/wiki/Read-and-listen) covers the controls, available volumes and EPUB position sync.
 
 ## Build and install
 
