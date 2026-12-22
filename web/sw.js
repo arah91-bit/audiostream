@@ -199,10 +199,8 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   // Serve cached offline audio streams and covers
-  if (
-    url.pathname.startsWith('/api/player/stream/') ||
-    url.pathname.startsWith('/api/covers/')
-  ) {
+  const isStream = url.pathname.startsWith('/api/player/stream/');
+  if (isStream || url.pathname.startsWith('/api/covers/')) {
     event.respondWith(
       (async () => {
         const cache = await openOfflineMediaCache(url.pathname);
@@ -210,6 +208,9 @@ self.addEventListener('fetch', (event) => {
         if (cached) {
           return serveCachedRange(cache, url.pathname, cached, request.headers.get('range'));
         }
+        // Request options strip the browser's Range header on no-cors audio seeks.
+        // The stream endpoint already sends Cache-Control: private, no-store.
+        if (isStream) return fetch(request);
         return fetch(request, { cache: 'no-store' });
       })()
     );

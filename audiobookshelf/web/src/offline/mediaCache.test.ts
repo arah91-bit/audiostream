@@ -134,10 +134,10 @@ function startWorker(fetch: typeof globalThis.fetch) {
         handleFetch({ request, respondWith: resolve });
       });
     },
-    fetch(url: string, headers?: HeadersInit) {
+    fetch(url: string | Request, headers?: HeadersInit) {
       return new Promise<Response>((resolve) => {
         handleFetch({
-          request: new Request(new URL(url, origin), { headers }),
+          request: typeof url === 'string' ? new Request(new URL(url, origin), { headers }) : url,
           respondWith: resolve,
         });
       });
@@ -147,6 +147,27 @@ function startWorker(fetch: typeof globalThis.fetch) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it('forwards an uncached audio seek with the original browser request', async () => {
+  vi.stubGlobal('indexedDB', createIndexedDb());
+  vi.stubGlobal('caches', createCacheStorage());
+  const network = vi.fn(async () => new Response('tail', {
+    status: 206,
+    headers: { 'Content-Range': 'bytes 100-103/104' },
+  }));
+  const worker = startWorker(network);
+  await worker.ready();
+  const request = new Request(new URL(trackUrl, origin), {
+    mode: 'no-cors',
+    headers: { Range: 'bytes=100-' },
+  });
+
+  const response = await worker.fetch(request);
+
+  expect(network).toHaveBeenCalledWith(request);
+  expect(response.status).toBe(206);
+  expect(response.headers.get('Content-Range')).toBe('bytes 100-103/104');
 });
 
 it('opens the offline shell during a proxy outage and keeps authorization errors intact', async () => {
